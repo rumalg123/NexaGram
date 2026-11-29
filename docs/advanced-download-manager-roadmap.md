@@ -45,7 +45,7 @@ Use the native Downloads area for queue actions, speed and ETA. Treat the
 | Milestone | Work and acceptance evidence |
 | --- | --- |
 | M1 · Diagnose baseline | Correlate exact dispatch/receipt totals with sampled readiness, DC windows, source lookup, sink and UI. Reproduce or explain the reported stall on the current scheduler, record live app-config readings, and document missing observations. See the [diagnostics](advanced-download-manager-m1-diagnostics.md) and [Windows scenarios](advanced-download-manager-manual-validation.md). |
-| M2 · Persist queue intent | Preserve old registry records, partial data and startup policy. Prove upgrade, rejection by an older reader, return to compatible code, atomic writes, explicit pause and hold, and crash boundaries. |
+| M2 · Persist queue intent | Maintainer tested and accepted the V4 codec, deferred queue registration and internal operations. See the [persistence design](advanced-download-manager-m2-persistence.md) and [Windows procedure](advanced-download-manager-m2-validation-windows.md). |
 | M3 · Admit and dispatch fairly | Prove real overlap on same-DC files, mixed sizes, multiple DCs and accounts, runtime cap changes, aged file admission and bounded Low-priority chunk service without changing existing request window or session ceilings. |
 | M4 · Integrate actions and UI | Validate native Download and Add to Queue, Download Now, bulk actions after Smart Select, Manual mode, reorder, priorities, filters, keyboard access, duplicate handling and name/path protection. |
 | M5 · Limit payload and report speed | Verify global and per-job byte budgets, runtime limit changes, fair token use, replay accounting, shared offset charging, aggregate and per-file rates and ETA at low speeds. |
@@ -56,3 +56,6 @@ Use the native Downloads area for queue actions, speed and ETA. Treat the
 M1 was tested and accepted by the maintainer. Individual build and test
 results, diagnostic captures, measurements and live configuration values
 were not supplied. The maintainer approved starting M2.
+
+The maintainer reported successful M2 manual testing, accepted M2, and
+approved M3. Individual results, measurements and captures were not supplied.

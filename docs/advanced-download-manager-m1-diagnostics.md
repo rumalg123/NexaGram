@@ -65,6 +65,10 @@ observer cost. M1 reports observations of the current scheduler.
 | `stream_attach`, `stream_detach`, `task_totals.playback/save/shared` | Persistent save attachment and release, plus cumulative remote offset ownership observations on the shared task. Ownership counters count demand, including coalesced offsets. Use the separate transport counters for bytes and requests. |
 | `row_registered`, `row_unhidden`, `row_progress`, `row_removed`, `pending_row_shown`, `pending_row_hidden`, `pending_ui_flush` | Native row bookkeeping, accumulated change notifications, synthetic pending row lifetime and the coalesced pending update signal. These observe the model. Actual widget painting and whether a row is on screen need the scenario notes. |
 
+M2 reuses the same capture for durable queue events. See the
+[M2 event descriptions](advanced-download-manager-m2-persistence.md#diagnostics)
+for the queue metadata fields and the registry write outcome.
+
 ## Reading the evidence
 
 - Repeated `candidate` rows with stable `sent`, `ready=1`, and a different

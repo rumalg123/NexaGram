@@ -69,8 +69,8 @@ struct PendingDownloadFile {
 	MTP::AuthKeyPtr key;
 	quint64 account = 0;
 
-	[[nodiscard]] std::optional<PendingDownloadList> read() const;
-	[[nodiscard]] bool write(const PendingDownloadList &jobs) const;
+	[[nodiscard]] std::optional<PendingDownloadRegistry> read() const;
+	[[nodiscard]] bool write(const PendingDownloadRegistry &registry) const;
 };
 
 struct WalletEngineValue {

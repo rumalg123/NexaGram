@@ -109,6 +109,37 @@ struct DownloadActionResult {
 	int failed = 0;
 };
 
+struct EnqueueDownloadRequest {
+	FullMsgId source;
+	uint64 document = 0;
+	QString destination;
+};
+
+struct EnqueueDownloadResult {
+	Storage::DownloadQueueResult result = Storage::DownloadQueueResult::Invalid;
+	std::vector<Storage::PendingDownloadId> ids;
+};
+
+struct QueuedDownload {
+	Storage::PendingDownloadId id;
+	Storage::PendingDownloadState state;
+	Storage::PendingDownloadQueue queue;
+	FullMsgId source;
+	uint64 document = 0;
+	QString destination;
+	int64 size = 0;
+	bool eligible = false;
+	bool startupHeld = false;
+};
+
+struct DownloadQueueUpdate {
+	std::optional<Storage::DownloadQueuePriority> priority;
+	std::optional<Storage::DownloadQueueDisposition> disposition;
+	std::optional<int64> bytesPerSecond;
+};
+
+enum class DownloadQueueMove { Up, Down, First, Last };
+
 class DownloadManager final : public base::has_weak_ptr {
 public:
 	DownloadManager();
@@ -123,6 +154,20 @@ public:
 		const QString &destination,
 		bool replace);
 	[[nodiscard]] bool resumePending(not_null<DocumentData*> document, FullMsgId origin);
+	[[nodiscard]] EnqueueDownloadResult enqueueDownload(
+		uint64 account, EnqueueDownloadRequest request);
+	[[nodiscard]] EnqueueDownloadResult enqueueDownloads(
+		uint64 account, const std::vector<EnqueueDownloadRequest> &requests);
+	[[nodiscard]] std::vector<QueuedDownload> queuedDownloads(uint64 account) const;
+	[[nodiscard]] Storage::DownloadQueueResult updateQueuedDownload(
+		const Storage::PendingDownloadId &id, const DownloadQueueUpdate &update);
+	[[nodiscard]] Storage::DownloadQueueResult reorderQueuedDownloads(
+		uint64 account, Storage::DownloadQueuePriority priority,
+		const std::vector<QUuid> &order);
+	[[nodiscard]] Storage::DownloadQueueResult moveQueuedDownload(
+		const Storage::PendingDownloadId &id, DownloadQueueMove move);
+	[[nodiscard]] Storage::DownloadQueueResult cancelQueuedDownload(
+		const Storage::PendingDownloadId &id);
 	[[nodiscard]] bool identifyPending(
 		not_null<Main::Session*> session, const QUuid &id, QByteArray identity);
 	[[nodiscard]] bool updatePending(
@@ -223,6 +268,7 @@ private:
 	struct DeleteFilesDescriptor;
 	struct PendingBatch;
 	struct PendingRuntime {
+		bool queueStartupHeld = false;
 		HistoryItem *row = nullptr;
 		DocumentData *active = nullptr;
 		std::shared_ptr<std::atomic<bool>> stopPublication;
@@ -240,7 +286,7 @@ private:
 		Storage::DownloadIssue issue = Storage::DownloadIssue::None;
 	};
 	struct SessionData {
-		Storage::PendingDownloadList pending;
+		Storage::PendingDownloadRegistry pending;
 		base::flat_map<QUuid, PendingRuntime> pendingRuntime;
 		std::shared_ptr<QLockFile> pendingLock;
 		std::shared_ptr<std::atomic<bool>> stopInspection;
@@ -286,7 +332,10 @@ private:
 	void showPendingRow(not_null<Main::Session*> session, const Storage::PendingDownload &job);
 	void hidePendingRow(not_null<Main::Session*> session, const QUuid &id);
 	[[nodiscard]] bool savePending(
-		not_null<Main::Session*> session, Storage::PendingDownloadList changed);
+		not_null<Main::Session*> session, Storage::PendingDownloadList changed,
+		bool queueFormat = false);
+	[[nodiscard]] bool pendingDestinationActive(const QString &clean) const;
+	[[nodiscard]] bool pendingRegistryWritable(Main::Session *session) const;
 	[[nodiscard]] const Storage::PendingDownload *findPending(
 		not_null<Main::Session*> session, const QUuid &id) const;
 	[[nodiscard]] bool hasCompletedPending(

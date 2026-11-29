@@ -1001,14 +1001,14 @@ PendingDownloadFile Account::pendingDownloadFile(quint64 account) const {
 	};
 }
 
-std::optional<PendingDownloadList> PendingDownloadFile::read() const {
+std::optional<PendingDownloadRegistry> PendingDownloadFile::read() const {
 	if (!key || !SafePersistentDownloadPath(path)) {
 		return std::nullopt;
 	}
 	auto file = QFile(path);
 	if (!QFileInfo(path).isFile()) {
 		if (PersistentDownloadPathMissing(path)) {
-			return PendingDownloadList();
+			return PendingDownloadRegistry();
 		}
 		return std::nullopt;
 	}
@@ -1027,8 +1027,8 @@ std::optional<PendingDownloadList> PendingDownloadFile::read() const {
 	return ParsePendingDownloads(account, data.buffer.readAll());
 }
 
-bool PendingDownloadFile::write(const PendingDownloadList &jobs) const {
-	const auto bytes = SerializePendingDownloads(account, jobs);
+bool PendingDownloadFile::write(const PendingDownloadRegistry &registry) const {
+	const auto bytes = SerializePendingDownloads(account, registry.jobs, registry.queueFormat);
 	if (!key || bytes.isEmpty()) {
 		return false;
 	}

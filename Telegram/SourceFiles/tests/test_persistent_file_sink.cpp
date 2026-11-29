@@ -19,11 +19,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 #include <QtCore/QMap>
 #include <QtCore/QProcess>
+#include <QtCore/QSaveFile>
 #include <QtCore/QTemporaryDir>
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <random>
 
@@ -576,9 +578,10 @@ void TestRegistry(const QTemporaryDir &dir) {
 	keyed.file.checkpointKey = QByteArray(32, 'k');
 	const auto mixed = Storage::SerializePendingDownloads(owner, { job, keyed });
 	const auto loaded = Storage::ParsePendingDownloads(owner, mixed);
-	Check(loaded && loaded->size() == 2 && loaded->front().file.checkpointKey.isEmpty()
-		&& loaded->back().file.checkpointKey == keyed.file.checkpointKey
-		&& Storage::SerializePendingDownloads(owner, *loaded) == mixed,
+	Check(loaded && !loaded->queueFormat && loaded->jobs.size() == 2
+		&& loaded->jobs.front().file.checkpointKey.isEmpty()
+		&& loaded->jobs.back().file.checkpointKey == keyed.file.checkpointKey
+		&& Storage::SerializePendingDownloads(owner, loaded->jobs) == mixed,
 		"legacy and authenticated jobs share an encrypted registry payload");
 	Check(!Storage::ParsePendingDownloads(owner + 1, mixed)
 		&& !Storage::ParsePendingDownloads(owner, mixed.chopped(1)), "keyed registry bounds and account");
@@ -591,8 +594,8 @@ void TestRegistry(const QTemporaryDir &dir) {
 	duplicate.append(data.sliced(20));
 	Check(!Storage::ParsePendingDownloads(owner, duplicate), "reject duplicate identity on input");
 	const auto read = Storage::ParsePendingDownloads(owner, data);
-	Check(read && read->size() == 1, "load one registry entry");
-	Check(Storage::SerializePendingDownloads(owner, *read) == data,
+	Check(read && !read->queueFormat && read->jobs.size() == 1, "load one registry entry");
+	Check(Storage::SerializePendingDownloads(owner, read->jobs) == data,
 		"registry complete round trip");
 	Check(!Storage::ParsePendingDownloads(owner + 1, data), "reject different account");
 	Check(!Storage::ParsePendingDownloads(testOwner, data), "reject different network");
@@ -651,6 +654,306 @@ void TestRegistry(const QTemporaryDir &dir) {
 	Check(Read(path) == oldPayload, "previous registry still valid");
 	Check(Storage::ReplacePendingDownloadRegistry(path, newPayload)
 		&& Read(path) == newPayload, "replacement succeeds after retry");
+}
+
+Storage::PendingDownload QueueFixture(const QTemporaryDir &dir, int index) {
+	return {
+		.file = Job(dir, u"queue-%1.bin"_s.arg(index), 2 * kPart),
+		.peer = 444,
+		.message = index,
+		.document = quint64(index),
+		.displayName = u"queue fixture"_s,
+		.started = index,
+		.updated = index,
+	};
+}
+
+void TestQueueRegistry(const QTemporaryDir &dir) {
+	using State = Storage::PendingDownloadState;
+	using Disposition = Storage::DownloadQueueDisposition;
+	using Priority = Storage::DownloadQueuePriority;
+	const auto owner = quint64(9182);
+	auto legacy = Storage::PendingDownloadList();
+	for (auto value = int(State::Initializing); value <= int(State::Cancelling); ++value) {
+		auto job = QueueFixture(dir, value);
+		job.state = State(value);
+		if (job.state != State::Initializing) {
+			job.stagingIdentity = QByteArray(24, 'i');
+		}
+		legacy.push_back(std::move(job));
+	}
+	legacy[1].started = legacy[2].started;
+	legacy[1].file.id = QUuid(u"{00000000-0000-0000-0000-000000000002}"_s);
+	legacy[2].file.id = QUuid(u"{00000000-0000-0000-0000-000000000001}"_s);
+	std::reverse(begin(legacy), end(legacy));
+	for (auto version = 1; version <= 3; ++version) {
+		if (version >= 2) {
+			legacy.front().file.checkpointKey = QByteArray(32, 'k');
+		}
+		if (version >= 3) {
+			legacy.front().backupPeer = 321;
+			legacy.front().backupMessage = 123;
+			legacy.front().backupChannelAccess = 789;
+		}
+		const auto payload = Storage::SerializePendingDownloads(owner, legacy);
+		const auto parsed = Storage::ParsePendingDownloads(owner, payload);
+		Check(payload.size() > 7 && payload.at(7) == version && parsed
+			&& !parsed->queueFormat && parsed->jobs.size() == legacy.size(),
+			"read legacy versions with mixed lifecycle states");
+		Check(Storage::SerializePendingDownloads(owner, parsed->jobs) == payload,
+			"legacy records need no rewrite or implicit queue metadata");
+		const auto ordered = Storage::OrderedPendingDownloads(parsed->jobs);
+		Check(ordered[0]->state == State::Initializing && ordered[1]->state == State::Paused
+			&& ordered[2]->state == State::Downloading
+			&& Storage::PendingDownloadManuallyPaused(*ordered[1])
+			&& !Storage::PendingDownloadQueueEligible(*ordered[2]), "legacy start and UUID order");
+	}
+
+	auto first = QueueFixture(dir, 101);
+	first.file.checkpointKey = QByteArray(32, 'a');
+	first.backupPeer = 102;
+	first.backupMessage = 103;
+	first.backupChannelAccess = 104;
+	first.queue = Storage::PendingDownloadQueue{
+		.order = 3,
+		.priority = Priority::High,
+		.disposition = Disposition::Held,
+		.bytesPerSecond = Storage::kMinDownloadQueueRate,
+		.deferred = true,
+	};
+	auto second = QueueFixture(dir, 102);
+	second.state = State::Paused;
+	second.stagingIdentity = QByteArray(24, 's');
+	second.queue = Storage::PendingDownloadQueue{
+		.order = 1,
+		.priority = Priority::Low,
+		.disposition = Disposition::Paused,
+	};
+	auto jobs = legacy;
+	jobs.push_back(first);
+	jobs.push_back(second);
+	const auto payload = Storage::SerializePendingDownloads(owner, jobs);
+	const auto parsed = Storage::ParsePendingDownloads(owner, payload);
+	Check(parsed && parsed->queueFormat && payload.at(7) == 4 && parsed->jobs.size() == jobs.size()
+		&& Storage::SerializePendingDownloads(owner, parsed->jobs, parsed->queueFormat) == payload,
+		"V4 round trip with legacy records and sparse ranks");
+	const auto &held = parsed->jobs[legacy.size()];
+	const auto &paused = parsed->jobs.back();
+	Check(held.file.id == first.file.id && held.file.checkpointKey == first.file.checkpointKey
+		&& held.backupPeer == first.backupPeer && held.backupMessage == first.backupMessage
+		&& held.backupChannelAccess == first.backupChannelAccess
+		&& held.file.destination == first.file.destination && held.document == first.document
+		&& held.queue->priority == Priority::High && held.queue->order == 3
+		&& held.queue->bytesPerSecond == Storage::kMinDownloadQueueRate
+		&& held.queue->disposition == Disposition::Held && held.queue->deferred
+		&& !Storage::PendingDownloadNeedsInspection(held)
+		&& !Storage::PendingDownloadQueueEligible(held), "restore deferred hold with key and backup");
+	Check(paused.stagingIdentity == second.stagingIdentity && paused.queue->priority == Priority::Low
+		&& paused.queue->bytesPerSecond == 0 && Storage::PendingDownloadManuallyPaused(paused)
+		&& !Storage::PendingDownloadQueueEligible(paused)
+		&& Storage::PendingDownloadNeedsInspection(paused), "restore manual pause and unlimited rate");
+	Check(!Storage::ParsePendingDownloads(owner + 1, payload)
+		&& !Storage::ParsePendingDownloads(owner, payload + 'x')
+		&& !Storage::ParsePendingDownloads(owner, QByteArray(Storage::kPendingDownloadRegistrySize + 1, 'x')),
+		"V4 owner and registry byte limits");
+
+	constexpr auto kEntryBytes = 16 + 4 + 1 + 1 + 1 + 8;
+	const auto entry = payload.size() - 2 * kEntryBytes;
+	const auto corrupted = [&](qsizetype offset, auto value, const char *message) {
+		auto invalid = payload;
+		auto stream = QDataStream(&invalid, QIODevice::ReadWrite);
+		stream.setVersion(QDataStream::Qt_5_1);
+		Check(stream.device()->seek(offset), "seek V4 test field");
+		stream << value;
+		Check(!Storage::ParsePendingDownloads(owner, invalid), message);
+	};
+	corrupted(4, quint32(5), "future version rejected");
+	corrupted(4, quint32(3), "legacy layout rejects V4 appendix");
+	corrupted(16, quint32(65), "reject oversized inventory");
+	corrupted(entry - 4, quint32(65), "reject oversized queue metadata count");
+	corrupted(entry, QUuid::createUuid(), "metadata must refer to a registry job");
+	corrupted(entry + kEntryBytes, first.file.id, "reject duplicate queue entry UUID");
+	corrupted(entry + 16, quint32(0), "reject rank zero");
+	corrupted(entry + 16, quint32(65), "reject rank outside inventory");
+	corrupted(entry + kEntryBytes + 16, quint32(3), "reject duplicate rank across bands");
+	corrupted(entry + 20, quint8(4), "reject unknown priority");
+	corrupted(entry + 21, quint8(0), "reject unknown disposition");
+	corrupted(entry + 22, quint8(2), "reject unknown flags");
+	corrupted(entry + 23, qint64(-1), "reject negative limit");
+	corrupted(entry + 23, Storage::kMinDownloadQueueRate - 1, "reject too-small limit");
+	corrupted(entry + 23, Storage::kMaxDownloadQueueRate + 1, "reject too-large limit");
+	corrupted(entry + 23, std::numeric_limits<quint64>::max(), "reject overflowed limit");
+	corrupted(entry + kEntryBytes + 21, quint8(Disposition::Ready), "paused lifecycle requires pause intent");
+	corrupted(entry + kEntryBytes + 22, quint8(1), "deferred job cannot own stages");
+	for (auto size = entry - 4; size < payload.size(); ++size) {
+		Check(!Storage::ParsePendingDownloads(owner, payload.first(size)), "reject every truncated V4 appendix");
+	}
+}
+
+void TestQueueOperations(const QTemporaryDir &dir) {
+	using State = Storage::PendingDownloadState;
+	using Disposition = Storage::DownloadQueueDisposition;
+	using Priority = Storage::DownloadQueuePriority;
+	using QueueResult = Storage::DownloadQueueResult;
+	const auto owner = quint64(333);
+	const auto make = [&](int index) {
+		auto job = QueueFixture(dir, index);
+		job.queue = Storage::PendingDownloadQueue{ .deferred = true };
+		return job;
+	};
+	auto jobs = Storage::PendingDownloadList();
+	const auto first = make(111);
+	const auto second = make(112);
+	const auto third = make(113);
+	Check(Storage::AppendPendingDownloadQueue(jobs, { first }) == QueueResult::Applied
+		&& Storage::AppendPendingDownloadQueue(jobs, { second, third }) == QueueResult::Applied
+		&& jobs.size() == 3 && jobs[0].queue->order == 1 && jobs[2].queue->order == 3
+		&& Storage::PendingDownloadQueueEligible(jobs[0]), "single and bulk queue append");
+	const auto before = Storage::SerializePendingDownloads(owner, jobs);
+	auto collision = make(114);
+	collision.file.destination = first.file.destination;
+	Check(Storage::AppendPendingDownloadQueue(jobs, { make(115), collision }) == QueueResult::Conflict
+		&& Storage::AppendPendingDownloadQueue(jobs, { second }) == QueueResult::Conflict
+		&& Storage::SerializePendingDownloads(owner, jobs) == before,
+		"duplicate or destination collision rolls back entire bulk mutation");
+	auto duplicate = make(116);
+	duplicate.document = first.document;
+	Check(Storage::AppendPendingDownloadQueue(jobs, { duplicate }) == QueueResult::Conflict,
+		"reject duplicate document from another source");
+	duplicate.document = 117;
+	duplicate.message = first.message;
+	Check(Storage::AppendPendingDownloadQueue(jobs, { duplicate }) == QueueResult::Conflict,
+		"reject duplicate source across quality variants");
+	Check(!Storage::ReorderPendingDownloadQueue(jobs, Priority::Normal,
+		{ second.file.id, second.file.id, first.file.id })
+		&& Storage::SerializePendingDownloads(owner, jobs) == before,
+		"ambiguous reorder leaves snapshot intact");
+	Check(Storage::ReorderPendingDownloadQueue(jobs, Priority::Normal,
+		{ third.file.id, second.file.id, first.file.id }), "reorder a full priority band");
+	jobs[1].queue->priority = Priority::High;
+	auto ordered = Storage::OrderedPendingDownloads(jobs);
+	Check(ordered[0]->file.id == second.file.id && ordered[1]->file.id == third.file.id
+		&& ordered[2]->file.id == first.file.id, "priority order keeps relative order within a band");
+	auto &held = jobs[0];
+	Check(Storage::SetPendingDownloadDisposition(held, Disposition::Held)
+		&& !Storage::PendingDownloadQueueEligible(held)
+		&& Storage::SetPendingDownloadDisposition(held, Disposition::Ready)
+		&& Storage::PendingDownloadQueueEligible(held)
+		&& Storage::SetPendingDownloadDisposition(held, Disposition::Paused)
+		&& Storage::PendingDownloadManuallyPaused(held)
+		&& !Storage::PendingDownloadQueueEligible(held), "hold, release and explicit pause are distinct");
+	held.state = State::Cancelling;
+	Check(!Storage::PendingDownloadQueueEligible(held) && Storage::PendingDownloadNeedsInspection(held)
+		&& !Storage::SetPendingDownloadDisposition(held, Disposition::Ready),
+		"cancelled deferred job must reconcile without becoming runnable");
+	auto cancelled = Sink(held.file);
+	Check(cancelled.purge({}) == Result::Ok && !QFileInfo::exists(cancelled.stagingPath()),
+		"cancel deferred job with no artifacts");
+	Put(cancelled.stagingPath(), QByteArray("foreign"));
+	Check(cancelled.purge({}) == Result::Replaced && Read(cancelled.stagingPath()) == "foreign",
+		"refuse to delete unknown artifact for deferred job");
+	auto full = Storage::PendingDownloadList();
+	for (auto i = 1; i <= Storage::kPendingDownloadLimit; ++i) {
+		full.push_back(make(200 + i));
+	}
+	Check(Storage::AppendPendingDownloadQueue(jobs, std::move(full)) == QueueResult::Full,
+		"bulk operation cannot exceed per-account inventory");
+}
+
+void ExitAtQueuePublication(
+		const QString &registry, const QString &fixture, bool published) {
+	const auto payload = Read(fixture);
+	if (published) {
+		Check(Storage::ReplacePendingDownloadRegistry(registry, payload), "publish queue fixture");
+		std::_Exit(kAbruptExitCode);
+	}
+	auto temporary = QSaveFile(registry);
+	temporary.setDirectWriteFallback(false);
+	Check(temporary.open(QIODevice::WriteOnly)
+		&& temporary.write(payload) == payload.size()
+		&& Storage::FlushPersistentDownloadFile(temporary), "flush before queue publication");
+	std::_Exit(kAbruptExitCode);
+}
+
+void TestQueueTransactions(const QTemporaryDir &dir) {
+	using State = Storage::PendingDownloadState;
+	using Disposition = Storage::DownloadQueueDisposition;
+	using QueueResult = Storage::DownloadQueueResult;
+	const auto owner = quint64(777);
+	auto partial = QueueFixture(dir, 120);
+	partial.file.checkpointKey = QByteArray(32, 'p');
+	partial.state = State::Interrupted;
+	const auto bytes = QByteArray(kPart, 'v');
+	auto staging = Sink(partial.file);
+	Check(staging.open(false) == Result::Ok && staging.write(0, bytes) == Result::Ok,
+		"prepare a verified partial before migration");
+	partial.stagingIdentity = staging.identity();
+	Check(staging.suspend() == Result::Ok, "commit verified chunk");
+	const auto sidecar = Read(staging.checkpointPath());
+	const auto stageBytes = Read(staging.stagingPath());
+	const auto registryPath = dir.filePath(u"queue-registry.bin"_s);
+	const auto old = Storage::SerializePendingDownloads(owner, { partial });
+	Check(Storage::ReplacePendingDownloadRegistry(registryPath, old), "publish legacy queue fixture");
+	auto current = Storage::ParsePendingDownloads(owner, Read(registryPath));
+	Check(current && !current->queueFormat && Read(registryPath) == old,
+		"discovery leaves the old durable snapshot in place");
+	auto next = *current;
+	next.jobs.front().queue = Storage::PendingDownloadQueue{ .order = 1 };
+	Check(Storage::SetPendingDownloadDisposition(next.jobs.front(), Disposition::Paused),
+		"adopt a staged job with explicit pause intent");
+	auto newJob = QueueFixture(dir, 121);
+	newJob.queue = Storage::PendingDownloadQueue{ .deferred = true };
+	Check(Storage::AppendPendingDownloadQueue(next.jobs, { newJob }) == QueueResult::Applied,
+		"stage queue edit on a copy");
+	Check(!Storage::CommitPendingDownloadRegistry(*current, next, [&](const auto &attempt) {
+		Check(attempt.queueFormat && attempt.jobs.size() == 2, "V4 candidate presented to writer");
+		return false;
+	}) && !current->queueFormat && current->jobs.size() == 1 && Read(registryPath) == old,
+		"failed durable mutation preserves memory and disk");
+
+	const auto fixture = dir.filePath(u"queue-next.bin"_s);
+	Put(fixture, Storage::SerializePendingDownloads(owner, next.jobs));
+	for (const auto &phase : { u"before"_s, u"after"_s }) {
+		auto child = QProcess();
+		child.start(QCoreApplication::applicationFilePath(), {
+			u"--queue-publication-exit"_s, registryPath, fixture, phase,
+		});
+		Check(child.waitForStarted() && child.waitForFinished()
+			&& child.exitStatus() == QProcess::NormalExit
+			&& child.exitCode() == kAbruptExitCode, "abrupt exit at queue publication");
+		const auto restored = Storage::ParsePendingDownloads(owner, Read(registryPath));
+		auto deferred = Sink(newJob.file);
+		Check(restored && !QFileInfo::exists(deferred.stagingPath())
+			&& !QFileInfo::exists(deferred.checkpointPath()), "queue publication creates no staged data");
+		if (phase == u"before"_s) {
+			Check(Read(registryPath) == old && !restored->queueFormat,
+				"exit before commit leaves legacy registry");
+		} else {
+			Check(restored->queueFormat && restored->jobs.size() == 2
+				&& Storage::PendingDownloadManuallyPaused(restored->jobs.front())
+				&& Storage::PendingDownloadQueueEligible(restored->jobs.back())
+				&& !Storage::PendingDownloadNeedsInspection(restored->jobs.back()),
+				"exit after commit restores both staged and deferred jobs");
+		}
+	}
+
+	const auto write = [&](const Storage::PendingDownloadRegistry &registry) {
+		return Storage::ReplacePendingDownloadRegistry(registryPath,
+			Storage::SerializePendingDownloads(owner, registry.jobs, registry.queueFormat));
+	};
+	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(next), write)
+		&& current->queueFormat && Read(staging.checkpointPath()) == sidecar
+		&& Read(staging.stagingPath()) == stageBytes, "migration never changes a partial or sidecar");
+	auto reopened = Sink(current->jobs.front().file);
+	Check(reopened.open(true, partial.stagingIdentity) == Result::Ok
+		&& reopened.committed().testBit(0) && !reopened.committed().testBit(1)
+		&& reopened.suspend() == Result::Ok, "protected checkpoint still verifies after migration");
+	auto removed = Storage::PendingDownloadRegistry{ { partial } };
+	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(removed), write),
+		"later registry update after managed rows retire");
+	const auto sticky = Storage::ParsePendingDownloads(owner, Read(registryPath));
+	Check(sticky && sticky->queueFormat && !Storage::HasPendingDownloadQueue(sticky->jobs),
+		"V4 envelope survives retirement of the final metadata record");
 }
 
 void TestCreationRecovery(const QTemporaryDir &dir) {
@@ -954,7 +1257,8 @@ void TestDownloadPreferences() {
 	};
 	const auto defaults = read();
 	Check(!defaults.enabled && !defaults.startupResume
-		&& defaults.confirmCancellation && defaults.pendingIndicator,
+		&& defaults.confirmCancellation && defaults.pendingIndicator
+		&& !defaults.advancedEnabled && !defaults.manualQueue,
 		"pre-Milestone 5 profile receives explicit defaults");
 
 	prefs.insert("unrelated.preference", "unchanged");
@@ -962,6 +1266,8 @@ void TestDownloadPreferences() {
 	prefs.insert(key(Preference::StartupResume), Storage::DownloadBooleanValue(true));
 	prefs.insert(key(Preference::ConfirmCancellation), Storage::DownloadBooleanValue(false));
 	prefs.insert(key(Preference::PendingIndicator), Storage::DownloadBooleanValue(false));
+	prefs.insert(key(Preference::AdvancedEnabled), Storage::DownloadBooleanValue(true));
+	prefs.insert(key(Preference::ManualQueue), Storage::DownloadBooleanValue(true));
 
 	auto serialized = QByteArray();
 	{
@@ -988,6 +1294,7 @@ void TestDownloadPreferences() {
 	const auto saved = read();
 	Check(saved.enabled && saved.startupResume
 		&& !saved.confirmCancellation && !saved.pendingIndicator
+		&& saved.advancedEnabled && saved.manualQueue
 		&& prefs.value("unrelated.preference") == "unchanged",
 		"settings round-trip preserves unrelated preferences");
 
@@ -997,12 +1304,14 @@ void TestDownloadPreferences() {
 	Check(!invalid.enabled && invalid.startupResume && invalid.confirmCancellation,
 		"malformed entries affect only their own defaults");
 	for (const auto preference : { Preference::Enabled, Preference::StartupResume,
-			Preference::ConfirmCancellation, Preference::PendingIndicator }) {
+			Preference::ConfirmCancellation, Preference::PendingIndicator,
+			Preference::AdvancedEnabled, Preference::ManualQueue }) {
 		prefs.remove(key(preference));
 	}
 	const auto reset = read();
 	Check(!reset.enabled && !reset.startupResume && reset.confirmCancellation
-		&& reset.pendingIndicator && prefs.value("unrelated.preference") == "unchanged",
+		&& reset.pendingIndicator && !reset.advancedEnabled && !reset.manualQueue
+		&& prefs.value("unrelated.preference") == "unchanged",
 		"removing settings restores only download defaults");
 }
 
@@ -1083,6 +1392,9 @@ int main(int argc, char **argv) {
 	if (args.size() == 5 && args[1] == u"--publication-exit"_s) {
 		ExitAtPublication(QUuid(args[2]), args[3], args[4] == u"after"_s);
 	}
+	if (args.size() == 5 && args[1] == u"--queue-publication-exit"_s) {
+		ExitAtQueuePublication(args[2], args[3], args[4] == u"after"_s);
+	}
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
@@ -1103,6 +1415,9 @@ int main(int argc, char **argv) {
 	TestBatching(dir);
 	TestRequestGeneration();
 	TestRegistry(dir);
+	TestQueueRegistry(dir);
+	TestQueueOperations(dir);
+	TestQueueTransactions(dir);
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);
 	TestPublicationExit(dir);

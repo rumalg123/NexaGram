@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 class QLockFile;
@@ -28,6 +29,17 @@ enum class PendingDownloadState : quint8 {
 	Cancelling,
 };
 
+enum class DownloadQueueDisposition : quint8 { Ready = 1, Held, Paused };
+enum class DownloadQueuePriority : quint8 { Low = 1, Normal, High };
+
+struct PendingDownloadQueue {
+	quint32 order = 0;
+	DownloadQueuePriority priority = DownloadQueuePriority::Normal;
+	DownloadQueueDisposition disposition = DownloadQueueDisposition::Ready;
+	qint64 bytesPerSecond = 0;
+	bool deferred = false;
+};
+
 struct PendingDownload {
 	PersistentFileSink::Job file;
 	QByteArray stagingIdentity;
@@ -42,22 +54,69 @@ struct PendingDownload {
 	quint64 backupPeer = 0;
 	qint64 backupMessage = 0;
 	quint64 backupChannelAccess = 0;
+	std::optional<PendingDownloadQueue> queue;
 };
 
 using PendingDownloadList = std::vector<PendingDownload>;
 
+struct PendingDownloadRegistry {
+	PendingDownloadList jobs;
+	bool queueFormat = false;
+};
+
 inline constexpr auto kPendingDownloadLimit = 64;
 inline constexpr auto kPendingDownloadRegistrySize = 2 * 1024 * 1024;
+inline constexpr auto kMinDownloadQueueRate = qint64(32) * 1024;
+inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
 
 [[nodiscard]] bool PendingDownloadTransition(
 	PendingDownloadState from,
 	PendingDownloadState to);
 [[nodiscard]] QByteArray SerializePendingDownloads(
 	quint64 account,
-	const PendingDownloadList &jobs);
-[[nodiscard]] std::optional<PendingDownloadList> ParsePendingDownloads(
+	const PendingDownloadList &jobs,
+	bool queueFormat = false);
+[[nodiscard]] std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 	quint64 account,
 	const QByteArray &bytes);
+[[nodiscard]] bool HasPendingDownloadQueue(const PendingDownloadList &jobs);
+[[nodiscard]] bool ValidDownloadQueuePriority(DownloadQueuePriority priority);
+[[nodiscard]] bool ValidDownloadQueueRate(qint64 bytesPerSecond);
+[[nodiscard]] bool PendingDownloadQueueEligible(const PendingDownload &job);
+[[nodiscard]] bool PendingDownloadNeedsInspection(const PendingDownload &job);
+[[nodiscard]] bool PendingDownloadManuallyPaused(const PendingDownload &job);
+[[nodiscard]] std::vector<const PendingDownload*> OrderedPendingDownloads(
+	const PendingDownloadList &jobs);
+[[nodiscard]] quint32 CompactPendingDownloadQueue(PendingDownloadList &jobs);
+[[nodiscard]] bool ReorderPendingDownloadQueue(
+	PendingDownloadList &jobs,
+	DownloadQueuePriority priority,
+	const std::vector<QUuid> &order);
+enum class DownloadQueueResult {
+	Applied, Disabled, Unavailable, NotFound, Invalid, Conflict, Full, WriteFailed,
+};
+[[nodiscard]] DownloadQueueResult AppendPendingDownloadQueue(
+	PendingDownloadList &jobs,
+	PendingDownloadList added);
+[[nodiscard]] bool SetPendingDownloadDisposition(
+	PendingDownload &job,
+	DownloadQueueDisposition disposition);
+
+template <typename Write>
+[[nodiscard]] bool CommitPendingDownloadRegistry(
+		PendingDownloadRegistry &current,
+		PendingDownloadRegistry next,
+		Write write) {
+	next.queueFormat = next.queueFormat
+		|| current.queueFormat
+		|| HasPendingDownloadQueue(next.jobs);
+	if (!write(next)) {
+		return false;
+	}
+	current = std::move(next);
+	return true;
+}
+
 [[nodiscard]] std::shared_ptr<QLockFile> LockPendingDownloadRegistry(const QString &path);
 [[nodiscard]] bool ReplacePendingDownloadRegistry(
 	const QString &path,

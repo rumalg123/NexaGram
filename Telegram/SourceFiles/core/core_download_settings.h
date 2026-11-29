@@ -23,6 +23,7 @@ public:
 
 	[[nodiscard]] Storage::DownloadPreferences preferences() const;
 	[[nodiscard]] Storage::DownloadActivation activation() const;
+	[[nodiscard]] std::optional<Storage::DownloadQueueMode> advancedQueueMode() const;
 	[[nodiscard]] bool restartRequired() const;
 	[[nodiscard]] rpl::producer<> changes() const;
 

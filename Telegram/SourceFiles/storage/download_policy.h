@@ -23,13 +23,19 @@ enum class DownloadPreference {
 	StartupResume,
 	ConfirmCancellation,
 	PendingIndicator,
+	AdvancedEnabled,
+	ManualQueue,
 };
+
+enum class DownloadQueueMode { Automatic, Manual };
 
 struct DownloadPreferences {
 	bool enabled = false;
 	bool startupResume = false;
 	bool confirmCancellation = true;
 	bool pendingIndicator = true;
+	bool advancedEnabled = false;
+	bool manualQueue = false;
 };
 
 enum class DownloadOverride { Absent, Disabled, Enabled, Invalid };
@@ -65,6 +71,8 @@ struct DownloadActivation {
 	case DownloadPreference::StartupResume: return "downloads.resumable.startup_resume";
 	case DownloadPreference::ConfirmCancellation: return "downloads.resumable.confirm_cancel";
 	case DownloadPreference::PendingIndicator: return "downloads.resumable.pending_indicator";
+	case DownloadPreference::AdvancedEnabled: return "downloads.advanced.enabled";
+	case DownloadPreference::ManualQueue: return "downloads.advanced.manual_queue";
 	}
 	return {};
 }
@@ -81,6 +89,8 @@ template <typename Read>
 		.startupResume = value(DownloadPreference::StartupResume, defaults.startupResume),
 		.confirmCancellation = value(DownloadPreference::ConfirmCancellation, defaults.confirmCancellation),
 		.pendingIndicator = value(DownloadPreference::PendingIndicator, defaults.pendingIndicator),
+		.advancedEnabled = value(DownloadPreference::AdvancedEnabled, defaults.advancedEnabled),
+		.manualQueue = value(DownloadPreference::ManualQueue, defaults.manualQueue),
 	};
 }
 

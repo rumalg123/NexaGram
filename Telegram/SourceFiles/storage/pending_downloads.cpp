@@ -25,10 +25,13 @@ namespace {
 
 using namespace Qt::StringLiterals;
 using State = PendingDownloadState;
+using Disposition = DownloadQueueDisposition;
+using Priority = DownloadQueuePriority;
 constexpr auto kMagic = quint32(0x36475052);
 constexpr auto kLegacyVersion = quint32(1);
 constexpr auto kAuthenticatedVersion = quint32(2);
 constexpr auto kBackupSourceVersion = quint32(3);
+constexpr auto kQueueVersion = quint32(4);
 constexpr auto kMaximumFileSize = qint64(4000) * 1024 * 1024;
 
 bool Valid(const PendingDownload &job) {
@@ -54,7 +57,184 @@ bool Valid(const PendingDownload &job) {
 			|| job.state == State::Unavailable || job.state == State::Cancelling);
 }
 
+bool ValidDisposition(Disposition disposition) {
+	return disposition >= Disposition::Ready && disposition <= Disposition::Paused;
+}
+
+bool ValidQueue(const PendingDownload &job) {
+	const auto &queue = *job.queue;
+	return queue.order > 0 && queue.order <= kPendingDownloadLimit
+		&& ValidDownloadQueuePriority(queue.priority)
+		&& ValidDisposition(queue.disposition)
+		&& ValidDownloadQueueRate(queue.bytesPerSecond)
+		&& (!queue.deferred
+			|| (job.stagingIdentity.isEmpty() && !job.file.replace
+				&& (job.state == State::Initializing || job.state == State::Cancelling)))
+		&& (job.state != State::Paused || queue.disposition == Disposition::Paused)
+		&& ((job.state != State::Downloading && job.state != State::Finalizing)
+			|| queue.disposition == Disposition::Ready);
+}
+
+bool Conflicts(const PendingDownload &a, const PendingDownload &b) {
+#ifdef Q_OS_WIN
+	constexpr auto casing = Qt::CaseInsensitive;
+#else
+	constexpr auto casing = Qt::CaseSensitive;
+#endif
+	return a.file.id == b.file.id
+		|| a.document == b.document
+		|| (a.peer == b.peer && a.message == b.message)
+		|| a.file.destination.compare(b.file.destination, casing) == 0;
+}
+
 } // namespace
+
+bool HasPendingDownloadQueue(const PendingDownloadList &jobs) {
+	return std::any_of(begin(jobs), end(jobs), [](const PendingDownload &job) {
+		return job.queue.has_value();
+	});
+}
+
+bool ValidDownloadQueuePriority(Priority priority) {
+	return priority >= Priority::Low && priority <= Priority::High;
+}
+
+bool ValidDownloadQueueRate(qint64 bytesPerSecond) {
+	return !bytesPerSecond
+		|| (bytesPerSecond >= kMinDownloadQueueRate
+			&& bytesPerSecond <= kMaxDownloadQueueRate);
+}
+
+bool PendingDownloadQueueEligible(const PendingDownload &job) {
+	return job.queue && job.queue->disposition == Disposition::Ready
+		&& (job.state == State::Initializing
+			|| job.state == State::Downloading
+			|| job.state == State::Interrupted);
+}
+
+bool PendingDownloadNeedsInspection(const PendingDownload &job) {
+	return !job.queue || !job.queue->deferred || job.state == State::Cancelling;
+}
+
+bool PendingDownloadManuallyPaused(const PendingDownload &job) {
+	return job.queue
+		? (job.queue->disposition == Disposition::Paused)
+		: (job.state == State::Paused);
+}
+
+std::vector<const PendingDownload*> OrderedPendingDownloads(
+		const PendingDownloadList &jobs) {
+	auto result = std::vector<const PendingDownload*>();
+	result.reserve(jobs.size());
+	for (const auto &job : jobs) {
+		result.push_back(&job);
+	}
+	std::sort(begin(result), end(result), [](const auto a, const auto b) {
+		const auto left = a->queue ? a->queue->priority : Priority::Normal;
+		const auto right = b->queue ? b->queue->priority : Priority::Normal;
+		if (left != right) {
+			return left > right;
+		} else if (a->queue && b->queue) {
+			return a->queue->order < b->queue->order;
+		} else if (a->queue.has_value() != b->queue.has_value()) {
+			return a->queue.has_value();
+		} else if (a->started != b->started) {
+			return a->started < b->started;
+		}
+		return a->file.id < b->file.id;
+	});
+	return result;
+}
+
+quint32 CompactPendingDownloadQueue(PendingDownloadList &jobs) {
+	auto managed = std::vector<PendingDownloadQueue*>();
+	for (auto &job : jobs) {
+		if (job.queue) {
+			managed.push_back(&*job.queue);
+		}
+	}
+	std::sort(begin(managed), end(managed), [](const auto a, const auto b) {
+		return a->order < b->order;
+	});
+	auto rank = quint32(0);
+	for (const auto queue : managed) {
+		queue->order = ++rank;
+	}
+	return rank;
+}
+
+bool ReorderPendingDownloadQueue(
+		PendingDownloadList &jobs,
+		Priority priority,
+		const std::vector<QUuid> &order) {
+	if (!ValidDownloadQueuePriority(priority) || order.size() > kPendingDownloadLimit) {
+		return false;
+	}
+	auto current = std::vector<QUuid>();
+	auto ranks = std::vector<quint32>();
+	for (const auto job : OrderedPendingDownloads(jobs)) {
+		if (job->queue && job->queue->priority == priority) {
+			current.push_back(job->file.id);
+			ranks.push_back(job->queue->order);
+		}
+	}
+	if (!std::is_permutation(begin(current), end(current), begin(order), end(order))) {
+		return false;
+	}
+	for (auto index = size_t(0); index != order.size(); ++index) {
+		const auto job = std::find_if(begin(jobs), end(jobs), [&](const auto &job) {
+			return job.file.id == order[index];
+		});
+		job->queue->order = ranks[index];
+	}
+	return true;
+}
+
+DownloadQueueResult AppendPendingDownloadQueue(
+		PendingDownloadList &jobs,
+		PendingDownloadList added) {
+	using Result = DownloadQueueResult;
+	if (added.empty()) {
+		return Result::Invalid;
+	} else if (jobs.size() > kPendingDownloadLimit
+		|| added.size() > kPendingDownloadLimit - jobs.size()) {
+		return Result::Full;
+	}
+	for (auto i = begin(added); i != end(added); ++i) {
+		if (!i->queue || !i->queue->deferred || i->state != State::Initializing || !Valid(*i)) {
+			return Result::Invalid;
+		}
+		i->queue->order = 1;
+		if (!ValidQueue(*i)) {
+			return Result::Invalid;
+		}
+		const auto conflict = [&](const PendingDownload &other) { return Conflicts(*i, other); };
+		if (std::any_of(begin(jobs), end(jobs), conflict)
+			|| std::any_of(begin(added), i, conflict)) {
+			return Result::Conflict;
+		}
+	}
+	auto rank = CompactPendingDownloadQueue(jobs);
+	for (auto &job : added) {
+		job.queue->order = ++rank;
+		jobs.push_back(std::move(job));
+	}
+	return Result::Applied;
+}
+
+bool SetPendingDownloadDisposition(PendingDownload &job, Disposition disposition) {
+	if (!job.queue || !ValidDisposition(disposition)
+		|| job.state == State::Finalizing || job.state == State::Cancelling) {
+		return false;
+	}
+	if (job.state == State::Downloading
+		|| (job.state == State::Paused && disposition != Disposition::Paused)
+		|| (job.state == State::Retryable && disposition == Disposition::Ready)) {
+		job.state = State::Interrupted;
+	}
+	job.queue->disposition = disposition;
+	return true;
+}
 
 bool PendingDownloadTransition(State from, State to) {
 	if (from == to) {
@@ -88,7 +268,8 @@ bool PendingDownloadTransition(State from, State to) {
 
 QByteArray SerializePendingDownloads(
 		quint64 account,
-		const PendingDownloadList &jobs) {
+		const PendingDownloadList &jobs,
+		bool queueFormat) {
 	if (!account || jobs.size() > kPendingDownloadLimit) {
 		return {};
 	}
@@ -101,7 +282,8 @@ QByteArray SerializePendingDownloads(
 	const auto hasBackup = std::any_of(jobs.begin(), jobs.end(), [](const auto &job) {
 		return job.backupPeer != 0;
 	});
-	const auto version = hasBackup ? kBackupSourceVersion
+	const auto version = (queueFormat || HasPendingDownloadQueue(jobs)) ? kQueueVersion
+		: hasBackup ? kBackupSourceVersion
 		: keyed ? kAuthenticatedVersion
 		: kLegacyVersion;
 	stream << kMagic << version << account << quint32(jobs.size());
@@ -118,8 +300,27 @@ QByteArray SerializePendingDownloads(
 		if (version >= kAuthenticatedVersion) {
 			stream << job.file.checkpointKey;
 		}
-		if (version == kBackupSourceVersion) {
+		if (version >= kBackupSourceVersion) {
 			stream << job.backupPeer << job.backupMessage << job.backupChannelAccess;
+		}
+	}
+	if (version == kQueueVersion) {
+		const auto count = std::count_if(begin(jobs), end(jobs), [](const auto &job) {
+			return job.queue.has_value();
+		});
+		stream << quint32(count);
+		auto ranks = QSet<quint32>();
+		for (const auto &job : jobs) {
+			if (!job.queue) {
+				continue;
+			}
+			const auto &queue = *job.queue;
+			if (!ValidQueue(job) || ranks.contains(queue.order)) {
+				return {};
+			}
+			ranks.insert(queue.order);
+			stream << job.file.id << queue.order << quint8(queue.priority)
+				<< quint8(queue.disposition) << quint8(queue.deferred) << queue.bytesPerSecond;
 		}
 	}
 	return (stream.status() == QDataStream::Ok
@@ -128,7 +329,7 @@ QByteArray SerializePendingDownloads(
 		: QByteArray();
 }
 
-std::optional<PendingDownloadList> ParsePendingDownloads(
+std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 		quint64 account,
 		const QByteArray &bytes) {
 	if (!account || bytes.isEmpty() || bytes.size() > kPendingDownloadRegistrySize) {
@@ -142,7 +343,7 @@ std::optional<PendingDownloadList> ParsePendingDownloads(
 	auto count = quint32();
 	stream >> magic >> version >> owner >> count;
 	if (stream.status() != QDataStream::Ok || magic != kMagic
-		|| version < kLegacyVersion || version > kBackupSourceVersion
+		|| version < kLegacyVersion || version > kQueueVersion
 		|| owner != account || count > kPendingDownloadLimit) {
 		return std::nullopt;
 	}
@@ -173,7 +374,7 @@ std::optional<PendingDownloadList> ParsePendingDownloads(
 			}
 			stream >> job.file.checkpointKey;
 		}
-		if (version == kBackupSourceVersion) {
+		if (version >= kBackupSourceVersion) {
 			stream >> job.backupPeer >> job.backupMessage >> job.backupChannelAccess;
 		}
 		job.file.replace = (replace == 1);
@@ -187,10 +388,41 @@ std::optional<PendingDownloadList> ParsePendingDownloads(
 		ids.insert(job.file.id);
 		jobs.push_back(std::move(job));
 	}
-	if (!stream.atEnd()) {
+	if (version == kQueueVersion) {
+		auto metadataCount = quint32();
+		stream >> metadataCount;
+		if (stream.status() != QDataStream::Ok || metadataCount > count) {
+			return std::nullopt;
+		}
+		auto ranks = QSet<quint32>();
+		for (auto i = quint32(0); i != metadataCount; ++i) {
+			auto id = QUuid();
+			auto queue = PendingDownloadQueue();
+			auto priority = quint8();
+			auto disposition = quint8();
+			auto flags = quint8();
+			stream >> id >> queue.order >> priority >> disposition >> flags >> queue.bytesPerSecond;
+			const auto job = std::find_if(begin(jobs), end(jobs), [&](const auto &job) {
+				return job.file.id == id;
+			});
+			if (stream.status() != QDataStream::Ok || job == end(jobs)
+				|| job->queue || flags > 1 || ranks.contains(queue.order)) {
+				return std::nullopt;
+			}
+			queue.priority = Priority(priority);
+			queue.disposition = Disposition(disposition);
+			queue.deferred = (flags == 1);
+			job->queue = queue;
+			if (!ValidQueue(*job)) {
+				return std::nullopt;
+			}
+			ranks.insert(queue.order);
+		}
+	}
+	if (stream.status() != QDataStream::Ok || !stream.atEnd()) {
 		return std::nullopt;
 	}
-	return jobs;
+	return PendingDownloadRegistry{ std::move(jobs), version == kQueueVersion };
 }
 
 std::shared_ptr<QLockFile> LockPendingDownloadRegistry(const QString &path) {

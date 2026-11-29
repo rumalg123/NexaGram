@@ -76,6 +76,16 @@ Storage::DownloadActivation DownloadSettings::activation() const {
 	return _activation;
 }
 
+std::optional<Storage::DownloadQueueMode> DownloadSettings::advancedQueueMode() const {
+	const auto prefs = preferences();
+	if (!_activation.enabled || !prefs.advancedEnabled) {
+		return std::nullopt;
+	}
+	return prefs.manualQueue
+		? Storage::DownloadQueueMode::Manual
+		: Storage::DownloadQueueMode::Automatic;
+}
+
 bool DownloadSettings::restartRequired() const {
 	return _activation.enabled != Storage::ResolveDownloadActivation(
 		preferences(), Storage::PersistentDownloadOverrides()).enabled;
