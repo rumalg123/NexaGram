@@ -45,6 +45,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/storage_account.h"
 #include "storage/streamed_file_downloader.h"
 #include "test/test_transfer.h"
+#include "test/test_download_diagnostics.h"
 #include "ui/boxes/confirm_box.h"
 #include "window/window_session_controller.h"
 
@@ -1236,6 +1237,8 @@ void DocumentData::save(
 		LoadFromCloudSetting fromCloud,
 		bool autoLoading,
 		SaveIntent intent) {
+	Test::DownloadFileEvent(&session(), id,
+		autoLoading ? "automatic_save" : "document_save", size, !toFile.isEmpty());
 	Test::NotifyDocumentSave(this, toFile, autoLoading);
 	if (const auto error = Data::PendingDownloadDestinationError(toFile); !error.isEmpty()) {
 		Ui::show(Ui::MakeInformBox(error));

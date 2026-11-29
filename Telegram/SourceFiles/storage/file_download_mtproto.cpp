@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_config.h"
 #include "storage/cache/storage_cache_types.h"
+#include "test/test_download_diagnostics.h"
 
 namespace {
 
@@ -46,6 +47,7 @@ mtpFileLoader::mtpFileLoader(
 	autoLoading,
 	cacheTag)
 , DownloadMtprotoTask(&session->downloader(), location, origin) {
+	Test::DownloadTaskBackend(this, "direct", fullSize, autoLoading);
 }
 
 mtpFileLoader::mtpFileLoader(
@@ -131,6 +133,7 @@ const char *mtpFileLoader::persistentBackend() const {
 }
 
 void mtpFileLoader::requestPersistentParts() {
+	Test::DownloadSinkLimit(&session(), persistentId(), kMaximumPendingParts);
 	addToQueue();
 }
 

@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "storage/cache/storage_cache_types.h"
 #include "storage/streamed_file_downloader.h"
+#include "test/test_download_diagnostics.h"
 
 namespace Media {
 namespace Streaming {
@@ -30,6 +31,7 @@ LoaderMtproto::LoaderMtproto(
 , _size(size)
 , _api(&api().instance())
 , _statsTimer([=] { checkStats(); }) {
+	Test::DownloadTaskBackend(this, "stream", size);
 }
 
 Storage::Cache::Key LoaderMtproto::baseCacheKey() const {

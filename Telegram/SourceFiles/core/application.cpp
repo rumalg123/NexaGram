@@ -109,6 +109,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/boxes/confirm_box.h"
 #include "core/cached_webview_availability.h"
 #include "test/test_agent.h"
+#include "test/test_download_diagnostics.h"
 
 #include <QtCore/QStandardPaths>
 #include <QtCore/QMimeDatabase>
@@ -313,6 +314,7 @@ Application::~Application() {
 	style::StopManager();
 
 	EnhancedSettings::Finish();
+	Test::FinishDownloadDiagnostics();
 	Instance = nullptr;
 }
 

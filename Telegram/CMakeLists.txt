@@ -2241,6 +2241,8 @@ PRIVATE
     test/test_corner_patch.h
     test/test_custom_emoji.cpp
     test/test_custom_emoji.h
+    test/test_download_diagnostics.cpp
+    test/test_download_diagnostics.h
     test/test_expiry_window.cpp
     test/test_expiry_window.h
     test/test_field_submit.cpp

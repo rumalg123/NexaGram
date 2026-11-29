@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "platform/platform_file_utilities.h"
 #include "storage/download_policy.h"
+#include "test/test_download_diagnostics.h"
 
 #include <crl/crl_object_on_queue.h>
 #include <QtCore/QDebug>
@@ -104,6 +105,9 @@ bool PersistentFileLoader::persistentCanRequest(int limit) const {
 
 int64 PersistentFileLoader::takePersistentOffset() {
 	const auto offset = _persistent->requests.take();
+	Test::DownloadSinkProgress(&session(), _persistent->id,
+		_persistent->requests.outstanding(), 0,
+		_persistent->ready, _persistent->committed);
 	if (PersistentDownloadPerformanceLog()) {
 		_persistent->peakOutstanding = std::max(_persistent->peakOutstanding,
 			_persistent->requests.outstanding());
@@ -265,6 +269,7 @@ void PersistentFileLoader::interruptForRetirement() {
 
 void PersistentFileLoader::openPersistent(bool resume) {
 	auto &state = *_persistent;
+	Test::DownloadJobEvent(&session(), state.id, "sink_open", resume);
 	state.state = Persistent::State::Opening;
 	state.issue = DownloadIssue::None;
 	state.rate = {};
@@ -330,6 +335,8 @@ void PersistentFileLoader::persistentOpened(
 		Sink::Result result,
 		QBitArray present,
 		int64 size) {
+	Test::DownloadJobEvent(&session(), _persistent->id, "sink_open_done",
+		int(result), size);
 	if (result != Sink::Result::Ok) {
 		failPersistent(result);
 		return;
@@ -359,6 +366,7 @@ void PersistentFileLoader::persistentOpened(
 	}
 	state.requests.reset(std::move(present));
 	state.ready = state.committed = size;
+	Test::DownloadSinkProgress(&session(), state.id, 0, 0, size, size);
 	state.state = Persistent::State::Running;
 	if (Core::Quitting()) {
 		suspendPersistent(false);
@@ -378,6 +386,7 @@ void PersistentFileLoader::persistentOpened(
 
 void PersistentFileLoader::stopPersistentRequests() {
 	auto &state = *_persistent;
+	Test::DownloadSinkReset(&session(), state.id);
 	state.requests.invalidate();
 	state.timer.cancel();
 	state.checkpointQueued = false;
@@ -403,6 +412,7 @@ void PersistentFileLoader::suspendPersistent(bool manual, Fn<void()> finished) {
 	if (saved) {
 		state.job.state = intent;
 	}
+	Test::DownloadJobEvent(&session(), state.id, "sink_suspend", manual, saved);
 	state.state = Persistent::State::Suspending;
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	stopPersistentRequests();
@@ -451,6 +461,8 @@ void PersistentFileLoader::checkpointPersistent() {
 		}
 		_persistent->checkpointQueued = false;
 		_persistent->committed = committed;
+		Test::DownloadSinkProgress(&session(), _persistent->id,
+			_persistent->requests.outstanding(), 0, _persistent->ready, committed);
 		if (result != Sink::Result::Ok) {
 			failPersistent(result);
 		} else {
@@ -471,6 +483,7 @@ void PersistentFileLoader::checkpointPersistent() {
 
 void PersistentFileLoader::failPersistent(Sink::Result result) {
 	auto &state = *_persistent;
+	Test::DownloadJobEvent(&session(), state.id, "sink_failure", int(result));
 	stopPersistentRequests();
 	state.state = Persistent::State::Failed;
 	state.issue = DownloadIssueFromSink(result);
@@ -499,6 +512,7 @@ void PersistentFileLoader::failPersistent(Sink::Result result) {
 
 void PersistentFileLoader::publishPersistent() {
 	auto &state = *_persistent;
+	Test::DownloadJobEvent(&session(), state.id, "sink_publish");
 	state.state = Persistent::State::Publishing;
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	stopPersistentRequests();
@@ -580,6 +594,8 @@ bool PersistentFileLoader::feedPersistentPart(
 		}
 		state.ready = size;
 		state.committed = committed;
+		Test::DownloadSinkProgress(&session(), state.id,
+			state.requests.outstanding(), -1, size, committed);
 		if (size == _fullSize && !state.requests.outstanding()) {
 			publishPersistent();
 			return;
@@ -593,6 +609,8 @@ bool PersistentFileLoader::feedPersistentPart(
 	auto owned = (bytes.capacity() < bytes.size())
 		? QByteArray(bytes.constData(), bytes.size())
 		: bytes;
+	Test::DownloadSinkProgress(&session(), state.id,
+		state.requests.outstanding(), 1, state.ready, state.committed);
 	state.worker.with([=, cancelled = state.cancelled,
 			owned = std::move(owned)](Sink &sink) mutable {
 		if (cancelled->load()) {

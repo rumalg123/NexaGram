@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "storage/serialize_common.h"
 #include "storage/storage_account.h"
+#include "test/test_download_diagnostics.h"
 #include "ui/controls/download_bar.h"
 #include "ui/layers/generic_box.h"
 #include "ui/text/format_song_document_name.h"
@@ -177,6 +178,7 @@ bool DownloadManager::empty() const {
 
 void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	auto &data = _sessions.emplace(session, SessionData()).first->second;
+	Test::TrackDownloadDiagnostics(session.get(), data.lifetime);
 	data.downloaded = deserialize(session);
 	data.resolveNeeded = data.downloaded.size();
 
@@ -235,6 +237,10 @@ void DownloadManager::itemVisibilitiesUpdated(
 		if (!id.done
 			&& !session->data().queryItemVisibility(id.object.item)) {
 			for (auto &id : i->second.downloading) {
+				if (id.object.document && id.hiddenByView) {
+					Test::DownloadFileEvent(
+						session.get(), id.object.document->id, "row_unhidden");
+				}
 				id.hiddenByView = false;
 			}
 			_loadingListChanges.fire({});
@@ -293,6 +299,8 @@ void DownloadManager::addLoading(DownloadObject object) {
 	});
 	_loading.emplace(item);
 	_loadingDocuments.emplace(object.document);
+	Test::DownloadFileEvent(&object.document->session(), object.document->id,
+		"row_registered", data.downloading.back().hiddenByView, size);
 	_loadingProgress = DownloadProgress{
 		.ready = _loadingProgress.current().ready,
 		.total = _loadingProgress.current().total + size,
@@ -496,6 +504,8 @@ void DownloadManager::check(
 		}
 		entry.ready += readyChange;
 		entry.total += totalChange;
+		Test::DownloadRowProgress(&document->session(), document->id,
+			entry.ready, entry.total, entry.hiddenByView);
 		_loadingProgress = DownloadProgress{
 			.ready = _loadingProgress.current().ready + readyChange,
 			.total = _loadingProgress.current().total + totalChange,
@@ -1050,6 +1060,10 @@ void DownloadManager::remove(
 	_loading.remove(i->object.item);
 	_loadingDone.remove(i->object.item);
 	if (const auto document = i->object.document) {
+		if (!i->externalCancel) {
+			Test::DownloadFileEvent(&document->session(), document->id,
+				"row_removed", i->ready, i->total);
+		}
 		_loadingDocuments.remove(document);
 		if (i->externalCancel && !_loaded.contains(i->object.item)) {
 			_generated.remove(i->object.item);

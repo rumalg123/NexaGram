@@ -15,6 +15,7 @@ should call.
 | [test_session_gate](test_session_gate.md) | API | Test-account gate, switching, restoration and explicit production legs |
 | [test_controller_ready](test_controller_ready.md) | API | Exact account/session window controllers from the window registry, observation-only readiness with named refusals and one guarded action |
 | [test_log](test_log.md) | API | Evidence logs, assertions and telemetry formatting |
+| [test_download_diagnostics](test_download_diagnostics.md) | Internal dependency | Opt-in M1 scheduler, RPC, sink, and presentation observations for manual NexaGram validation |
 | [test_log_lines](test_log_lines.md) | Self-test | Self-test for one physical record per log call |
 | [test_text_reads](test_text_reads.md) | API | Space-normalized text assertions |
 | [test_lang_pack](test_lang_pack.md) | API | Temporary language overrides and restoration |

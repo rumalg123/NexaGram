@@ -129,6 +129,29 @@ The scheduled dependency monitor remains advisory and does not implement fixes.
   If integration changes a SHA, update every recipe that consumed the old one.
   A commit available only on a local or topic branch is not a finished update.
 
+## NexaGram Advanced Download Manager verification
+
+For Advanced Download Manager milestones M1 through M8, including work
+resumed in new sessions, the maintainer owns compilation, testing, runtime
+validation, benchmarking, and manual application checks. These instructions
+take precedence over the build and test workflows below for these milestones.
+
+- Without explicit authorization, agents must not build or configure NexaGram
+  or dependencies, run build tools or compilers, execute tests or CTest,
+  launch the client, transfer files live, benchmark, profile, stress-test,
+  run sanitizers, run costly analysis or formatting, install or update
+  dependencies, or trigger CI. This restriction also applies to indirect
+  execution through scripts, subprocesses, and background tools.
+- Agents may inspect and edit relevant source, prepare unexecuted tests and
+  fixtures, review the source, run `git diff --check`, and document exact
+  maintainer commands. Record compilation and automated tests as
+  **not run by instruction** and runtime verification as **pending maintainer
+  execution** until the maintainer supplies results.
+- Follow the [roadmap](docs/advanced-download-manager-roadmap.md) and
+  [M1 Windows validation procedure](docs/advanced-download-manager-manual-validation.md).
+  Keep M1 uncommitted until the maintainer has reviewed it and completed
+  validation. Begin M2 after the maintainer approves the M1 evidence.
+
 ## Build Configuration
 
 ### Build Commands

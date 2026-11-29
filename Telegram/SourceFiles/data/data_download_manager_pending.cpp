@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/platform_file_utilities.h"
 #include "storage/download_policy.h"
 #include "storage/storage_account.h"
+#include "test/test_download_diagnostics.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QDebug>
@@ -296,14 +297,17 @@ void DownloadManager::loadPending(
 			|| !Storage::PersistentDownloadPathMissing(file.path)
 			|| !Storage::PersistentDownloadPathMissing(file.path + u".lock"_q);
 		Storage::TracePendingDownload({}, "registry lock unavailable");
+		Test::DownloadDcEvent(session.get(), 0, "registry_locked", 0);
 		return;
 	}
 	if (file.key && Storage::PersistentDownloadPathMissing(file.path)) {
 		data.pendingReady = true;
 		Storage::TracePendingDownload({}, "pending registry absent");
+		Test::DownloadDcEvent(session.get(), 0, "registry_absent", 0);
 		return;
 	}
 	data.pendingReading = true;
+	Test::DownloadDcEvent(session.get(), 0, "registry_read", 0);
 	const auto autoResume = restoredFromStorage
 		&& Core::App().downloadSettings().activation().startupResume;
 	const auto strong = base::make_weak(session.get());
@@ -316,6 +320,8 @@ void DownloadManager::loadPending(
 			: "registry invalid, preserved");
 		auto &data = sessionData(session);
 		data.pendingReading = false;
+		Test::DownloadDcEvent(
+			session, 0, "registry_read_done", jobs ? int(jobs->size()) : -1);
 		if (!jobs) {
 			data.pendingStorageUnavailable = true;
 			return;
@@ -324,6 +330,8 @@ void DownloadManager::loadPending(
 		auto ids = std::vector<QUuid>();
 		ids.reserve(jobs->size());
 		for (const auto &job : *jobs) {
+			Test::RegisterDownloadJob(session, job.file.id, job.document,
+				int(job.state), "job_discovered");
 			ids.push_back(job.file.id);
 			data.pendingRuntime.emplace(job.file.id, PendingRuntime{ .startupResume = autoResume });
 		}
@@ -399,6 +407,8 @@ std::optional<Storage::PendingDownload> DownloadManager::reservePending(
 	if (!savePending(session, std::move(changed))) {
 		return std::nullopt;
 	}
+	Test::RegisterDownloadJob(session, job.file.id, job.document,
+		int(job.state), "job_registered");
 	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
 	runtime.active = document;
 	runtime.inspected = true;
@@ -439,6 +449,7 @@ bool DownloadManager::updatePending(
 	i->updated = computeNextStartDate();
 	const auto saved = savePending(session, std::move(changed));
 	Storage::TracePendingDownload(jobId, saved ? "job state" : "job state write failed", int(state));
+	Test::DownloadJobEvent(session.get(), jobId, "job_state", int(state), saved);
 	if (saved) {
 		pendingLoaderUpdated(true);
 	}
@@ -475,6 +486,7 @@ void DownloadManager::showPendingRow(
 	const auto id = Storage::PendingDownloadId{ session->uniqueId(), job.file.id };
 	addLoadingExternal({ .item = row, .document = document }, {}, 0,
 		[=] { actOnPending(id, Storage::DownloadAction::Cancel); }, id, job.started);
+	Test::DownloadJobEvent(session.get(), job.file.id, "pending_row_shown");
 	pendingLoaderUpdated(true);
 }
 
@@ -487,6 +499,7 @@ void DownloadManager::hidePendingRow(
 	}
 	const auto row = i->second.row;
 	i->second.row = nullptr;
+	Test::DownloadJobEvent(session.get(), id, "pending_row_hidden");
 	const auto [data, entry] = lookupExternal(row);
 	if (data) {
 		remove(*data, entry);
@@ -697,6 +710,7 @@ void DownloadManager::flushPendingViews() {
 		resolvePending();
 	}
 	_pendingProgressChanged.fire({});
+	Test::DownloadDiagnosticsEvent("pending_ui_flush", transitioned);
 	if (hasRate && !_pendingViewTimer.isActive()) {
 		_pendingViewTimer.callOnce(crl::time(350));
 	}
@@ -919,6 +933,7 @@ bool DownloadManager::switchPendingSource(
 	runtime.issue = Storage::DownloadIssue::None;
 	runtime.inspectionFailed = false;
 	runtime.sourceChanged = true;
+	Test::DownloadJobEvent(session.get(), jobId, "source_switch", resume);
 	Storage::TracePendingDownload(jobId, "switched pending source");
 	if (active && active->persistentDownloadId() == jobId) {
 		runtime.releasingSource = true;
@@ -1063,6 +1078,8 @@ void DownloadManager::scanPending() {
 				continue;
 			}
 			_pendingScanBusy = true;
+			Test::DownloadJobEvent(session, job.file.id, "scan_start",
+				int(job.state), i->second.startupResume);
 			const auto stop = std::make_shared<std::atomic<bool>>(false);
 			data.stopInspection = stop;
 			data.inspecting = job.file.id;
@@ -1078,6 +1095,8 @@ void DownloadManager::scanPending() {
 					data.inspecting = QUuid();
 				}
 				if (!_pendingQuitting && found) {
+					Test::DownloadJobEvent(
+						session, id, "scan_end", int(scan.result), scan.ready);
 					const auto current = *found;
 					auto &runtime = sessionData(session).pendingRuntime[id];
 					runtime.inspected = true;
@@ -1184,6 +1203,7 @@ void DownloadManager::requestPending(
 		return;
 	}
 	runtime.resolve = runtime.start = true;
+	Test::DownloadJobEvent(session.get(), id, "resume_requested");
 	runtime.issue = Storage::DownloadIssue::None;
 	runtime.inspectionFailed = false;
 	pendingLoaderUpdated(true);
@@ -1222,6 +1242,7 @@ void DownloadManager::resolvePending() {
 			}
 			i->second.resolve = false;
 			i->second.resolving = true;
+			Test::DownloadJobEvent(session, job.file.id, "source_start", int(job.state));
 			pendingLoaderUpdated(true);
 			_pendingResolveBusy = true;
 			const auto weak = base::make_weak(session.get());
@@ -1237,6 +1258,10 @@ void DownloadManager::resolvePending() {
 					resolvePending();
 				};
 				const auto session = weak.get();
+				if (session) {
+					Test::DownloadJobEvent(session, job.file.id, "source_end",
+						result != nullptr, unavailable);
+				}
 				const auto available = [&] {
 					const auto found = weak.get() ? findPending(session, job.file.id) : nullptr;
 					return (_pendingQuitting || !found || found->state == State::Cancelling
@@ -1275,6 +1300,7 @@ void DownloadManager::resolvePending() {
 						|| !document->persistentSourceAllowed(origin)) {
 						unavailable = true;
 					} else if (!reference->isEmpty()) {
+						Test::DownloadJobEvent(session, job.file.id, "source_valid");
 						document->refreshFileReference(*reference);
 						Storage::TracePendingDownload(job.file.id, "source and permissions validated");
 						const auto sourceChanged = sessionData(session).pendingRuntime[
@@ -1297,6 +1323,7 @@ void DownloadManager::resolvePending() {
 					return;
 				}
 				if (unavailable) {
+					Test::DownloadJobEvent(session, job.file.id, "source_unavailable");
 					if (current.backupPeer && switchPendingSource(
 							session,
 							job.file.id,
@@ -1320,6 +1347,7 @@ void DownloadManager::resolvePending() {
 						}
 					}
 				} else if (!reference || reference->isEmpty()) {
+					Test::DownloadJobEvent(session, job.file.id, "source_retry");
 					Storage::TracePendingDownload(job.file.id, "source retryable");
 					sessionData(session).pendingRuntime[job.file.id].issue = Storage::DownloadIssue::SourceLookup;
 					if (current.state == State::Interrupted) {
@@ -1354,6 +1382,7 @@ void DownloadManager::resolvePending() {
 			base::call_delayed(15 * crl::time(1000), this, [=] {
 				if (!*complete) {
 					if (const auto session = weak.get()) {
+						Test::DownloadJobEvent(session, job.file.id, "source_timeout");
 						session->api().request(request).cancel();
 					}
 					resolved(nullptr, false);
@@ -1375,6 +1404,7 @@ void DownloadManager::erasePending(
 	changed.erase(i);
 	if (savePending(session, std::move(changed))) {
 		hidePendingRow(session, id);
+		Test::DownloadJobEvent(session.get(), id, "job_retire");
 		sessionData(session).pendingRuntime.remove(id);
 		Storage::TracePendingDownload(id, "job retired");
 	}
@@ -1489,6 +1519,7 @@ void DownloadManager::completePending(not_null<Main::Session*> session, const QU
 		return;
 	}
 	Storage::TracePendingDownload(id, "completed history durable");
+	Test::DownloadJobEvent(session.get(), id, "history_committed");
 	const auto weak = base::make_weak(session.get());
 	auto done = crl::guard(this, [=](bool cleaned) {
 		if (const auto session = weak.get(); session && cleaned) {
@@ -1508,6 +1539,7 @@ bool DownloadManager::persistentQuitPending() {
 		return _pendingQuitWorkers > 0;
 	}
 	_pendingQuitting = true;
+	Test::DownloadDiagnosticsEvent("shutdown");
 	auto active = std::vector<DocumentData*>();
 	for (const auto &[session, data] : _sessions) {
 		if (data.stopInspection) {

@@ -1,0 +1,58 @@
+# NexaGram Advanced Download Manager roadmap
+
+## Scope and validation ownership
+
+M0 traced the code on NexaGram `dev` at `f78d6c52ad`, with upstream
+`fca0d08b68` (7.4.7 plus one commit). The current per-account, per-DC
+scheduler chooses the first ready task and can refill its request window
+from that task alone. Re-enqueue, playback priority, visibility and cache
+activity can change observed progress. M1 collects evidence to distinguish
+these conditions from transport and disk stalls.
+
+The maintainer owns compilation, configuration, test execution, application
+launch, live transfers, benchmarking, profiling and other runtime validation
+for M1 through M8. Agents may inspect and edit relevant sources, prepare
+unexecuted fixtures and commands, perform source review and run
+`git diff --check`. Agents may not run build or test tools, configure a
+build, install or rebuild dependencies, launch the client, trigger CI, or
+run heavy analysis, sanitizers, stress tests or equivalent indirect
+operations without explicit authorization. Record the results supplied by
+the maintainer before changing validation status. See the repository
+[agent guide](../AGENTS.md).
+
+## Approved design
+
+| Area | Initial decision |
+| --- | --- |
+| Admission | Default two managed downloads application-wide and a 1–8 setting. Apply validated per-account, serving-DC and size-class limits with provisional fallbacks of five small and two large. Preserve the existing 128 KiB part size, request windows and MTProto session ceilings. |
+| Queue | Per-authenticated-account ownership and app-wide slot coordination. Default Automatic mode and support Manual mode. Download Now takes the next compatible slot without interrupting a transfer. Support High, Normal and Low with initial 4:2:1 chunk weights, 30-second eligible aging, and per-band manual ordering. Keep the initial 64-job per-account bound. Preserve manual hold and pause across restarts. |
+| Persistence | Lazily write registry V4 after a durable advanced-queue mutation. Read V1–V3 with existing restart behavior and deterministic defaults. Preserve UUIDs, checkpoint keys, destination and verified sidecars. Older clients may reject V4 and leave it intact. Preserve cancellation and finalization recovery. |
+| Bandwidth | An application-wide bucket for managed user-initiated document transfers plus optional per-job buckets. Unlimited defaults and a proposed 32 KiB/s–256 MiB/s range. Charge at payload admission with a bounded in-flight allowance and charge shared playback/save requests once. Playback-only, automatic cache, updates, exports and independent HTTP are outside the initial scope. State this in the settings and developer docs. |
+| Adoption | Initially opt in and explicitly require the existing resumable feature for managed persistent jobs. Keep ordinary downloads on the existing path when Advanced mode is off. Keep startup resume off by default and retain cancellation confirmation. |
+| Storage | Default 512 MiB preventive reserve on each destination volume. Proposed range 128 MiB–10 GiB, with an off setting. Preserve owned partial files and handle actual I/O errors in every mode. |
+
+Extend `Data::DownloadManager` for file slots and durable user intent.
+Extend the existing session `Storage::DownloadManagerMtproto` for fair chunk
+selection and request admission. Keep disk writes and verified coverage in
+`PersistentFileLoader` and `PersistentFileSink`. Reuse the streaming reader’s
+offset ownership. Preserve native DC migration, authorization, file-reference
+refresh, CDN verification, flood and Premium waits, and shutdown behavior.
+Use the native Downloads area for queue actions, speed and ETA. Treat the
+64Gram variable chunk boost as outside the approved design.
+
+## Milestones and approval criteria
+
+| Milestone | Work and acceptance evidence |
+| --- | --- |
+| M1 · Diagnose baseline | Correlate exact dispatch/receipt totals with sampled readiness, DC windows, source lookup, sink and UI. Reproduce or explain the reported stall on the current scheduler, record live app-config readings, and document missing observations. See the [diagnostics](advanced-download-manager-m1-diagnostics.md) and [Windows scenarios](advanced-download-manager-manual-validation.md). |
+| M2 · Persist queue intent | Preserve old registry records, partial data and startup policy. Prove upgrade, rejection by an older reader, return to compatible code, atomic writes, explicit pause and hold, and crash boundaries. |
+| M3 · Admit and dispatch fairly | Prove real overlap on same-DC files, mixed sizes, multiple DCs and accounts, runtime cap changes, aged file admission and bounded Low-priority chunk service without changing existing request window or session ceilings. |
+| M4 · Integrate actions and UI | Validate native Download and Add to Queue, Download Now, bulk actions after Smart Select, Manual mode, reorder, priorities, filters, keyboard access, duplicate handling and name/path protection. |
+| M5 · Limit payload and report speed | Verify global and per-job byte budgets, runtime limit changes, fair token use, replay accounting, shared offset charging, aggregate and per-file rates and ETA at low speeds. |
+| M6 · Preserve protocol and streaming | Verify disconnect/reconnect, flood and Premium delays, reference expiry, migration, CDN reupload and validation, shared playback requests, seeks and stale completions. Pair deterministic fixtures with any server-driven evidence. |
+| M7 · Protect disk and shutdown | Verify low space, drive loss, checkpoint and rename failures, cancel, logout, restart and unexpected termination. Check owned cleanup, verified coverage and output hashes. |
+| M8 · Regression and rollout | Run existing resumable and ordinary download regression suites, profile upgrades, supported desktop platforms and comparable performance measurements. Gate rollout on fair transfers, responsive playback and sound recovery. |
+
+M1 was tested and accepted by the maintainer. Individual build and test
+results, diagnostic captures, measurements and live configuration values
+were not supplied. The maintainer approved starting M2.

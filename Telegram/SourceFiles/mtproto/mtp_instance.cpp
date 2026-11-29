@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/timer.h"
 #include "base/network_reachability.h"
+#include "test/test_download_diagnostics.h"
 #include "test/test_rpc_retry.h"
 
 namespace MTP {
@@ -1051,6 +1052,7 @@ void Instance::Private::checkDelayedRequests() {
 			request = it->second;
 		}
 		const auto session = getSession(std::abs(dcWithShift));
+		Test::DownloadRpcEvent(requestId, "rpc_replay", 0, BareDcId(std::abs(dcWithShift)));
 		session->sendPrepared(request);
 	}
 
@@ -1212,6 +1214,7 @@ void Instance::Private::processCallback(const Response &response) {
 		DEBUG_LOG(("RPC Info: found parser for request %1, trying to parse response...").arg(requestId));
 
 		const auto handleError = [&](const Error &error) {
+			Test::DownloadRpcEvent(requestId, "rpc_error", error.code());
 			DEBUG_LOG(("RPC Info: "
 				"error received, code %1, type %2, description: %3").arg(
 					QString::number(error.code()),
@@ -1351,6 +1354,7 @@ void Instance::Private::importDone(
 			}
 			DEBUG_LOG(("MTP Info: resending request %1 to dc %2 after import auth").arg(waitedRequestId).arg(*shiftedDcId));
 			const auto session = getSession(*shiftedDcId);
+			Test::DownloadRpcEvent(waitedRequestId, "rpc_replay", 0, newdc);
 			session->sendPrepared(it->second);
 		}
 	}
@@ -1625,6 +1629,7 @@ bool Instance::Private::onErrorDefault(
 		registerRequest(
 			requestId,
 			(dcWithShift < 0) ? -newdcWithShift : newdcWithShift);
+		Test::DownloadRpcEvent(requestId, "file_migrate", 0, BareDcId(newdcWithShift));
 		session->sendPrepared(request);
 		return true;
 	} else if (type == u"MSG_WAIT_TIMEOUT"_q || type == u"MSG_WAIT_FAILED"_q) {
@@ -1718,6 +1723,11 @@ bool Instance::Private::onErrorDefault(
 			}
 		}
 		_delayedRequests.insert(it, std::make_pair(requestId, sendAt));
+		Test::DownloadRpcEvent(requestId, nonPremiumDelay
+			? "premium_wait"
+			: m1.hasMatch()
+			? "server_wait"
+			: "rpc_backoff", secs);
 
 		checkDelayedRequests();
 
@@ -1749,6 +1759,7 @@ bool Instance::Private::onErrorDefault(
 			sendAuthExport(newdc);
 		}
 		waiters.push_back(requestId);
+		Test::DownloadRpcEvent(requestId, "authorization_wait", 0, newdc);
 		if (badGuestDc) _badGuestDcRequests.insert(requestId);
 		return true;
 	} else if (type == u"CONNECTION_NOT_INITED"_q

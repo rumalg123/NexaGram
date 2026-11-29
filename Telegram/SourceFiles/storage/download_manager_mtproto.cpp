@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/facade.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_response.h"
+#include "test/test_download_diagnostics.h"
 
 namespace Storage {
 namespace {
@@ -75,6 +76,7 @@ void DownloadManagerMtproto::Queue::resetGeneration() {
 			break;
 		}
 		task.priority = -1;
+		Test::DownloadTaskDemoted(task.task.get());
 	}
 }
 
@@ -100,7 +102,9 @@ auto DownloadManagerMtproto::Queue::nextTask(bool onlyHighestPriority) const
 	const auto first = ranges::find_if(
 		ranges::make_subrange(begin(_tasks), till),
 		readyToRequest);
-	return (first != till) ? first->task.get() : nullptr;
+	const auto selected = (first != till) ? first->task.get() : nullptr;
+	Test::ObserveDownloadCandidates(_tasks, selected, onlyHighestPriority);
+	return selected;
 }
 
 void DownloadManagerMtproto::Queue::removeSession(int index) {
@@ -139,6 +143,7 @@ void DownloadManagerMtproto::enqueue(not_null<Task*> task, int priority) {
 	const auto dcId = task->dcId();
 	auto &queue = _queues[dcId];
 	queue.enqueue(task, priority);
+	Test::DownloadTaskQueued(task.get(), priority);
 	if (!_resetGenerationTimer.isActive()) {
 		_resetGenerationTimer.callOnce(kResetDownloadPrioritiesTimeout);
 	}
@@ -149,6 +154,7 @@ void DownloadManagerMtproto::remove(not_null<Task*> task) {
 	const auto dcId = task->dcId();
 	auto &queue = _queues[dcId];
 	queue.remove(task);
+	Test::DownloadTaskRemoved(task.get());
 	checkSendNext(dcId, queue);
 }
 
@@ -191,6 +197,8 @@ bool DownloadManagerMtproto::trySendNextPart(MTP::DcId dcId, Queue &queue) {
 			? (j - begin(sessions))
 			: -1;
 	}();
+	Test::ObserveDownloadWindows(
+		&api().session(), dcId, sessions, int(bestIndex), balanceData.totalRequested);
 	if (bestIndex < 0) {
 		return false;
 	}
@@ -319,6 +327,7 @@ void DownloadManagerMtproto::sessionTimedOut(MTP::DcId dcId, int index) {
 		return;
 	}
 	DEBUG_LOG(("Download (%1,%2) session timed-out.").arg(dcId).arg(index));
+	Test::DownloadDcEvent(&api().session(), dcId, "session_timeout", index);
 	for (auto &session : dc.sessions) {
 		session.successes = 0;
 	}
@@ -440,6 +449,7 @@ DownloadMtprotoTask::DownloadMtprotoTask(
 , _dcId(location.dcId())
 , _location({ location })
 , _origin(origin) {
+	Test::RegisterDownloadTask(this, &api().session());
 }
 
 DownloadMtprotoTask::DownloadMtprotoTask(
@@ -449,11 +459,13 @@ DownloadMtprotoTask::DownloadMtprotoTask(
 : _owner(owner)
 , _dcId(dcId)
 , _location(location) {
+	Test::RegisterDownloadTask(this, &api().session());
 }
 
 DownloadMtprotoTask::~DownloadMtprotoTask() {
 	cancelAllRequests();
 	_owner->remove(this);
+	Test::DownloadTaskDestroyed(this);
 }
 
 MTP::DcId DownloadMtprotoTask::dcId() const {
@@ -491,6 +503,7 @@ void DownloadMtprotoTask::refreshFileReferenceFrom(
 	if (const auto v = std::get_if<StorageFileLocation>(&_location.data)) {
 		v->refreshFileReference(updates);
 		if (v->fileReference() == current) {
+			Test::DownloadRpcEvent(requestId, "reference_unchanged");
 			failRequest(requestId);
 			return;
 		}
@@ -498,6 +511,7 @@ void DownloadMtprotoTask::refreshFileReferenceFrom(
 		failRequest(requestId);
 		return;
 	}
+	Test::DownloadRpcEvent(requestId, "reference_refreshed");
 	makeRequest(finishSentRequest(requestId, FinishRequestReason::Redirect));
 }
 
@@ -621,7 +635,11 @@ bool DownloadMtprotoTask::setWebFileSizeHook(int64 size) {
 }
 
 void DownloadMtprotoTask::makeRequest(const RequestData &requestData) {
-	placeSentRequest(sendRequest(requestData), requestData);
+	const auto request = sendRequest(requestData);
+	placeSentRequest(request, requestData);
+	Test::DownloadRequestSent(this, request, requestData.offset,
+		_cdnDcId ? _cdnDcId : dcId(), requestData.sessionIndex,
+		_cdnDcId ? Test::DownloadRpcKind::CdnPart : Test::DownloadRpcKind::Part);
 }
 
 void DownloadMtprotoTask::requestMoreCdnFileHashes() {
@@ -642,6 +660,8 @@ void DownloadMtprotoTask::requestMoreCdnFileHashes() {
 		cdnPartFailed(error, id);
 	}).toDC(shiftedDcId).send();
 	placeSentRequest(_cdnHashesRequestId, requestData);
+	Test::DownloadRequestSent(this, _cdnHashesRequestId, requestData.offset,
+		dcId(), requestData.sessionIndex, Test::DownloadRpcKind::CdnHashes);
 }
 
 void DownloadMtprotoTask::normalPartLoaded(
@@ -650,6 +670,8 @@ void DownloadMtprotoTask::normalPartLoaded(
 	if (!_sentRequests.contains(requestId)) {
 		return;
 	}
+	Test::DownloadRequestReply(requestId, (result.type() == mtpc_upload_file)
+		? result.c_upload_file().vbytes().v.size() : -1);
 	const auto requestData = finishSentRequest(
 		requestId,
 		FinishRequestReason::Success);
@@ -671,6 +693,7 @@ void DownloadMtprotoTask::webPartLoaded(
 	if (!_sentRequests.contains(requestId)) {
 		return;
 	}
+	Test::DownloadRequestReply(requestId, result.c_upload_webFile().vbytes().v.size());
 	const auto requestData = finishSentRequest(
 		requestId,
 		FinishRequestReason::Success);
@@ -691,6 +714,7 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 		return;
 	}
 	result.match([&](const MTPDupload_cdnFileReuploadNeeded &data) {
+		Test::DownloadRpcEvent(requestId, "cdn_reupload_needed");
 		const auto requestData = finishSentRequest(
 			requestId,
 			FinishRequestReason::Redirect);
@@ -706,7 +730,10 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 			cdnPartFailed(error, id);
 		}).toDC(shiftedDcId).send();
 		placeSentRequest(requestId, requestData);
+		Test::DownloadRequestSent(this, requestId, requestData.offset,
+			dcId(), requestData.sessionIndex, Test::DownloadRpcKind::CdnReupload);
 	}, [&](const MTPDupload_cdnFile &data) {
+		Test::DownloadRequestReply(requestId, data.vbytes().v.size());
 		const auto requestData = finishSentRequest(
 			requestId,
 			FinishRequestReason::Success);
@@ -743,6 +770,7 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 		} return;
 
 		case CheckCdnHashResult::Invalid: {
+			Test::DownloadTaskEvent(this, "cdn_hash_invalid", requestData.offset);
 			LOG(("API Error: Wrong cdnFileHash for offset %1."
 				).arg(requestData.offset));
 			cancelOnFail();
@@ -806,6 +834,7 @@ void DownloadMtprotoTask::getCdnFileHashesDone(
 		} break;
 
 		case CheckCdnHashResult::Invalid: {
+			Test::DownloadTaskEvent(this, "cdn_hash_invalid", uncheckedData.offset);
 			LOG(("API Error: Wrong cdnFileHash for offset %1."
 				).arg(uncheckedData.offset));
 			failFinishedRequest(requestData, true);
@@ -894,6 +923,12 @@ auto DownloadMtprotoTask::finishSentRequest(
 		-Storage::kDownloadPartSize);
 	_sentRequests.erase(it);
 	const auto ok = _requestByOffset.remove(result.offset);
+	Test::DownloadRequestFinished(requestId,
+		(reason == FinishRequestReason::Success)
+			? Test::DownloadRpcEnd::Success
+			: (reason == FinishRequestReason::Redirect)
+			? Test::DownloadRpcEnd::Redirect
+			: Test::DownloadRpcEnd::Cancel);
 
 	if (_sentRequests.empty()) {
 		_nonPremiumLimitSubscription.destroy();
@@ -953,6 +988,7 @@ void DownloadMtprotoTask::failRequest(mtpRequestId requestId) {
 		return;
 	}
 	const auto hashes = (_cdnHashesRequestId == requestId);
+	Test::DownloadRequestFinished(requestId, Test::DownloadRpcEnd::Failure);
 	const auto requestData = finishSentRequest(
 		requestId,
 		FinishRequestReason::Cancel);
@@ -990,6 +1026,7 @@ bool DownloadMtprotoTask::partLoaded(
 		cancelOnFail();
 		return false;
 	}
+	Test::DownloadPartDelivered(this, bytes.size());
 	return feedPart(offset, bytes);
 }
 
@@ -1005,6 +1042,7 @@ bool DownloadMtprotoTask::normalPartFailed(
 	}
 	if (error.code() == 400
 		&& error.type().startsWith(u"FILE_REFERENCE_"_q)) {
+		Test::DownloadRpcEvent(requestId, "reference_refresh");
 		api().refreshFileReference(
 			_origin,
 			this,
@@ -1037,6 +1075,7 @@ bool DownloadMtprotoTask::cdnPartFailed(
 
 	if (error.type() == u"FILE_TOKEN_INVALID"_q
 		|| error.type() == u"REQUEST_TOKEN_INVALID"_q) {
+		Test::DownloadRpcEvent(requestId, "cdn_token_retry");
 		const auto requestData = finishSentRequest(
 			requestId,
 			FinishRequestReason::Redirect);
@@ -1055,6 +1094,7 @@ bool DownloadMtprotoTask::cdnPartFailed(
 void DownloadMtprotoTask::switchToCDN(
 		const RequestData &requestData,
 		const MTPDupload_fileCdnRedirect &redirect) {
+	Test::DownloadTaskEvent(this, "cdn_redirect", redirect.vdc_id().v, requestData.offset);
 	changeCDNParams(
 		requestData,
 		redirect.vdc_id().v,

@@ -11,6 +11,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/streaming/media_streaming_loader.h"
 #include "storage/cache/storage_cache_database.h"
 #include "storage/pending_downloads.h"
+#include "test/test_download_diagnostics.h"
 
 #include <QtCore/QDebug>
 #include <QtCore/QtEndian>
@@ -1051,6 +1052,9 @@ void Reader::loadDownloadOffset(Attachment attachment, uint32 offset) {
 	if (_downloadAttachment.pending(attachment, offset)) {
 		_remoteRequests.add(Consumer::Download, offset);
 		const auto shared = _remoteRequests.contains(Consumer::Playback, offset);
+		Test::DownloadStreamPart(_loader.get(), shared
+			? Test::DownloadStreamOwner::Shared
+			: Test::DownloadStreamOwner::Save);
 		traceNetworkOffset(offset, shared ? "shared" : "download");
 		if (!shared) {
 			if (_downloadTraceId.isNull()) {
@@ -1500,6 +1504,10 @@ void Reader::loadAtOffset(uint32 offset) {
 	crl::on_main(this, [=] {
 		if (_streamingActive && _playbackGeneration == generation) {
 			_remoteRequests.add(Consumer::Playback, offset);
+			Test::DownloadStreamPart(_loader.get(),
+				_remoteRequests.contains(Consumer::Download, offset)
+					? Test::DownloadStreamOwner::Shared
+					: Test::DownloadStreamOwner::Playback);
 			traceNetworkOffset(offset, _remoteRequests.contains(Consumer::Download, offset)
 				? "shared" : "playback");
 			_loader->load(offset);

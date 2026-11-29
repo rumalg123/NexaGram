@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "media/streaming/media_streaming_loader.h"
 #include "media/streaming/media_streaming_reader.h"
+#include "test/test_download_diagnostics.h"
 
 namespace Storage {
 namespace {
@@ -92,11 +93,16 @@ const char *StreamedFileDownloader::persistentBackend() const {
 void StreamedFileDownloader::attachReader() {
 	if (!_attachment) {
 		_attachment = _reader->attachDownloader(this, persistentId());
+		Test::DownloadSinkLimit(&session(), persistentId(), kRequestPartsCount);
+		Test::DownloadJobEvent(
+			&session(), persistentId(), "stream_attach", int64(_attachment));
 	}
 }
 
 void StreamedFileDownloader::detachReader() {
 	if (const auto attachment = std::exchange(_attachment, 0)) {
+		Test::DownloadJobEvent(
+			&session(), persistentId(), "stream_detach", int64(attachment));
 		_reader->cancelForDownloader(attachment);
 	}
 }
