@@ -1,9 +1,9 @@
-AppVersion         1000002
+AppVersion         1000003
 AppVersionStrMajor 1.0
-AppVersionStrSmall 1.0.2
-AppVersionStr      1.0.2
-BetaChannel        0
+AppVersionStrSmall 1.0.3
+AppVersionStr      1.0.3
+BetaChannel        1
 AlphaVersion       0
-AppVersionOriginal 1.0.2
+AppVersionOriginal 1.0.3.beta
 UpstreamVersion    7.4.7
 Base64GramVersion  1.2.13
