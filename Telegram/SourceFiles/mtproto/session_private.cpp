@@ -183,6 +183,7 @@ SessionPrivate::SessionPrivate(
 , _waitForConnected(kMinConnectedTimeout)
 , _pingSender(thread, [=] { sendPingByTimer(); })
 , _checkSentRequestsTimer(thread, [=] { checkSentRequests(); })
+, _sendGateTimer(thread, [=] { tryToSend(); })
 , _clearOldContainersTimer(thread, [=] { clearOldContainers(); })
 , _sessionData(std::move(data))
 , _reInitGeneration(_sessionData->reInitGeneration()) {
@@ -752,8 +753,41 @@ void SessionPrivate::tryToSend() {
 		auto scheduleCheckSentRequests = false;
 
 		auto toSendDummy = base::flat_map<mtpRequestId, SerializedRequest>();
+		auto &pending = _sessionData->toSendMap();
+		const auto gated = sendAll && ranges::any_of(pending, [](const auto &entry) {
+			return bool(entry.second->sendGate);
+		});
+		if (gated) {
+			auto wake = crl::time(0);
+			auto combined = 0;
+			for (auto i = begin(pending); i != end(pending);) {
+				if (combined >= kCutContainerOnSize) {
+					someSkipped = true;
+					break;
+				}
+				const auto &gate = i->second->sendGate;
+				const auto delay = gate ? gate() : 0;
+				if (delay > 0 || delay == -2) {
+					if (delay > 0) {
+						wake = wake ? std::min(wake, delay) : delay;
+					}
+					++i;
+				} else {
+					if (!delay) {
+						combined += i->second->size();
+						toSendDummy.emplace(i->first, i->second);
+					}
+					i = pending.erase(i);
+				}
+			}
+			_sendGateTimer.cancel();
+			if (wake) {
+				_sendGateTimer.callOnce(wake);
+			}
+		}
 		auto &toSend = sendAll
-			? _sessionData->toSendMap()
+			&& !gated
+			? pending
 			: toSendDummy;
 		if (!sendAll) {
 			locker1.unlock();
@@ -765,7 +799,7 @@ void SessionPrivate::tryToSend() {
 		auto combinedLength = 0;
 		for (auto i = sendingFrom; i != sendingTill; ++i) {
 			combinedLength += i->second->size();
-			if (combinedLength >= kCutContainerOnSize) {
+			if (!gated && combinedLength >= kCutContainerOnSize) {
 				++i;
 				if (const auto skipping = int(sendingTill - i)) {
 					sendingTill = i;

@@ -764,6 +764,47 @@ std::vector<QueuedDownload> DownloadManager::queuedDownloads(uint64 account) con
 	return result;
 }
 
+DownloadActionResult DownloadManager::setManagedBandwidth(
+		uint64 account,
+		const std::vector<Storage::PendingDownloadId> &ids,
+		qint64 rate) {
+	const auto scoped = Storage::ScopedDownloadIds(account, ids);
+	auto result = DownloadActionResult{ .skipped = int(ids.size() - scoped.size()) };
+	const auto session = pendingSession(account);
+	if (_pendingQuitting || !pendingRegistryWritable(session)
+		|| !Storage::ValidDownloadQueueRate(rate)) {
+		result.failed = int(scoped.size());
+		return result;
+	}
+	auto changed = sessionData(session).pending.jobs;
+	auto jobs = std::vector<QUuid>();
+	for (const auto &id : scoped) {
+		const auto job = FindJob(changed, id.job);
+		if (job == end(changed) || !job->queue
+			|| job->state == State::Finalizing || job->state == State::Cancelling) {
+			++result.skipped;
+		} else if (job->queue->bytesPerSecond == rate) {
+			++result.accepted;
+		} else {
+			job->queue->bytesPerSecond = rate;
+			jobs.push_back(id.job);
+		}
+	}
+	if (jobs.empty()) {
+		return result;
+	} else if (!savePending(session, std::move(changed))) {
+		result.failed = int(jobs.size());
+		return result;
+	}
+	for (const auto &job : jobs) {
+		session->downloader().setManagedBandwidth(job, rate);
+		Test::DownloadJobEvent(session, job, "queue_rate", rate);
+	}
+	result.accepted += int(jobs.size());
+	pendingLoaderUpdated(true);
+	return result;
+}
+
 QueueResult DownloadManager::updateQueuedDownload(
 		const Storage::PendingDownloadId &id,
 		const DownloadQueueUpdate &update) {
@@ -843,6 +884,7 @@ QueueResult DownloadManager::updateQueuedDownload(
 		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(queue.disposition), queue.order);
 	}
 	if (update.bytesPerSecond) {
+		session->downloader().setManagedBandwidth(id.job, queue.bytesPerSecond);
 		Test::DownloadJobEvent(session, id.job, "queue_rate", queue.bytesPerSecond);
 	}
 	pendingLoaderUpdated(true);
@@ -1168,6 +1210,9 @@ PendingDownloadView DownloadManager::makePendingView(
 				|| session->downloader().managedRetryUntil(job.document)
 				|| (running && session->downloader().managedRequestsWaiting(job.file.id))) {
 				result.transfer.status = Status::WaitingRetry;
+			} else if (status == Status::Downloading && runtime.managedPermit
+				&& session->downloader().managedBandwidthBlock(job.file.id)) {
+				result.transfer.status = Status::BandwidthLimited;
 			} else if (!runtime.inspected || runtime.managedPermit) {
 				result.transfer.status = status;
 			} else if (runtime.managedNeedsSource || runtime.resolving || !session->data().message(SourceId(job))) {
@@ -1183,7 +1228,9 @@ PendingDownloadView DownloadManager::makePendingView(
 			&& (result.startupHeld || result.transfer.status == Status::Failed
 				|| job.queue->disposition != QueueDisposition::Ready);
 		result.canCancel = !terminal;
-		if (result.transfer.status != Status::Downloading) {
+		if (result.transfer.status != Status::Downloading
+			&& result.transfer.status != Status::BandwidthLimited
+			&& result.transfer.status != Status::Draining) {
 			result.transfer.bytesPerSecond = 0;
 		}
 		return result;
@@ -1291,7 +1338,14 @@ void DownloadManager::flushPendingViews() {
 				if (job && job->queue) {
 					observingManaged = true;
 					const auto status = makePendingView(session, *job, runtime).transfer.status;
-					if (std::exchange(runtime.lastManagedStatus, status) != status) {
+					const auto previous = std::exchange(runtime.lastManagedStatus, status);
+					if (previous != status) {
+						using Status = Storage::DownloadStatus;
+						if (status == Status::BandwidthLimited || previous == Status::BandwidthLimited) {
+							const auto waiting = (status == Status::BandwidthLimited);
+							Test::DownloadJobEvent(session, id, "bandwidth_wait", waiting,
+								waiting ? session->downloader().managedBandwidthBlock(id) : 0);
+						}
 						dirty = transitioned = true;
 					}
 				}
@@ -1311,7 +1365,8 @@ void DownloadManager::flushPendingViews() {
 	}
 	_pendingProgressChanged.fire({});
 	Test::DownloadDiagnosticsEvent("pending_ui_flush", transitioned);
-	if ((hasRate || observingManaged) && !_pendingViewTimer.isActive()) {
+	if ((hasRate || observingManaged || managedNetworkSpeed() > 0)
+		&& !_pendingViewTimer.isActive()) {
 		_pendingViewTimer.callOnce(crl::time(350));
 	}
 }

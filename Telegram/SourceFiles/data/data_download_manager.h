@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "base/timer.h"
 #include "base/weak_ptr.h"
+#include "storage/download_bandwidth.h"
 #include "storage/pending_downloads.h"
 
 #include <atomic>
@@ -176,6 +177,13 @@ public:
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] int pendingInventory(uint64 account) const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
+	[[nodiscard]] Storage::DownloadBandwidth &bandwidth() { return _bandwidth; }
+	void wakeBandwidth(crl::time delay = 0);
+	void wakeBandwidthSlots();
+	void recordManagedPayload(not_null<Main::Session*> session, qint64 bytes);
+	[[nodiscard]] qint64 managedNetworkSpeed(uint64 account = 0) const;
+	[[nodiscard]] DownloadActionResult setManagedBandwidth(
+		uint64 account, const std::vector<Storage::PendingDownloadId> &ids, qint64 rate);
 	int authorizeManagedStartup(uint64 account);
 	[[nodiscard]] DownloadActionResult editManagedQueue(
 		uint64 account, const std::vector<Storage::PendingDownloadId> &ids, ManagedQueueAction action);
@@ -319,6 +327,7 @@ private:
 		std::optional<Storage::DownloadStatus> lastManagedStatus;
 	};
 	struct SessionData {
+		Storage::DownloadBandwidthMeter managedNetwork;
 		Storage::PendingDownloadRegistry pending;
 		base::flat_map<QUuid, PendingRuntime> pendingRuntime;
 		std::shared_ptr<QLockFile> pendingLock;
@@ -346,6 +355,7 @@ private:
 		const Storage::PendingDownloadId &id, Storage::DownloadAction action);
 	void continuePendingBatch(uint64 account);
 	void flushPendingViews();
+	void scheduleBandwidth();
 	void scanPending();
 	void resolvePending();
 	void wakeManagedDownloads();
@@ -456,6 +466,12 @@ private:
 	base::Timer _pendingQuitTimer;
 	base::Timer _pendingViewTimer;
 	base::Timer _managedRetryTimer;
+	base::Timer _bandwidthTimer;
+	crl::time _bandwidthWakeAt = 0;
+	bool _bandwidthSlotWake = false;
+	Storage::DownloadBandwidth _bandwidth;
+	Storage::DownloadDispatchTicket _bandwidthCursor;
+	Storage::DownloadBandwidthMeter _managedNetwork;
 	base::flat_map<uint64, std::shared_ptr<PendingBatch>> _pendingBatches;
 	rpl::event_stream<> _pendingViewsChanged;
 	rpl::event_stream<> _pendingProgressChanged;

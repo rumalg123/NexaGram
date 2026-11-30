@@ -166,7 +166,8 @@ struct DownloadManager::DeleteFilesDescriptor {
 DownloadManager::DownloadManager()
 : _clearLoadingTimer([=] { clearLoading(); })
 , _pendingViewTimer([=] { flushPendingViews(); })
-, _managedRetryTimer([=] { wakeManagedDownloads(); }) {
+, _managedRetryTimer([=] { wakeManagedDownloads(); })
+, _bandwidthTimer([=] { scheduleBandwidth(); }) {
 }
 
 DownloadManager::~DownloadManager() = default;
@@ -183,7 +184,18 @@ bool DownloadManager::empty() const {
 void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	auto &data = _sessions.emplace(session, SessionData()).first->second;
 	Test::TrackDownloadDiagnostics(session.get(), data.lifetime);
+	if (_sessions.size() == 1 && !Core::App().downloadSettings().managedBandwidthLimit()) {
+		Test::DownloadDiagnosticsEvent("bandwidth_global_rate", 0);
+	}
 	const auto policyChanged = [=] {
+		const auto rate = Core::App().downloadSettings().managedBandwidthLimit();
+		if (_bandwidth.globalRate() != rate) {
+			_bandwidth.setGlobalRate(rate, crl::now());
+			Test::DownloadDiagnosticsEvent("bandwidth_global_rate", rate);
+			for (const auto &entry : _sessions) {
+				entry.first->downloader().bandwidthPolicyChanged();
+			}
+		}
 		session->downloader().reconsiderManagedDownloads(
 			Core::App().downloadSettings().advancedQueueMode().has_value());
 		wakeManagedDownloads();
@@ -245,6 +257,107 @@ void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	) | rpl::take(1) | rpl::on_next([=] {
 		untrack(session);
 	}, data.lifetime);
+}
+
+void DownloadManager::wakeBandwidth(crl::time delay) {
+	if (_pendingQuitting || !_bandwidth.globalRate()) {
+		return;
+	}
+	const auto due = crl::now() + std::max(delay, crl::time(1));
+	if (!_bandwidthWakeAt || due < _bandwidthWakeAt) {
+		_bandwidthWakeAt = due;
+		_bandwidthTimer.callOnce(std::max(crl::time(1), delay));
+	}
+}
+
+void DownloadManager::scheduleBandwidth() {
+	_bandwidthWakeAt = 0;
+	if (_pendingQuitting) {
+		return;
+	}
+	if (std::exchange(_bandwidthSlotWake, false)) {
+		for (const auto &[session, data] : _sessions) {
+			session->downloader().wakeBandwidthRequests();
+		}
+	}
+	if (!_bandwidth.globalRate()) {
+		return;
+	}
+	struct Choice {
+		Storage::DownloadManagerMtproto *transport = nullptr;
+		MTP::DcId dc = 0;
+		QUuid job;
+		Storage::DownloadDispatchTicket ticket;
+	};
+	auto failed = base::flat_set<quint64>();
+	for (auto n = 0; n != 16; ++n) {
+		auto choice = Choice();
+		auto wake = crl::time(0);
+		for (const auto &[session, data] : _sessions) {
+			auto &transport = session->downloader();
+			transport.visitBandwidthCandidates([&](MTP::DcId dc, const QUuid &id,
+					quint64 sequence, int weight, crl::time wait) {
+				if (wait > 0) {
+					wake = wake ? std::min(wake, wait) : wait;
+				} else if (!wait && !failed.contains(sequence)) {
+					const auto ticket = Storage::NextDownloadDispatchTicket(
+						_bandwidthCursor, sequence, weight);
+					if (!choice.transport || Storage::EarlierDownloadDispatch(
+							_bandwidthCursor, ticket, choice.ticket)) {
+						choice = { &transport, dc, id, ticket };
+					}
+				}
+			});
+		}
+		if (!choice.transport) {
+			if (wake) {
+				wakeBandwidth(wake);
+			}
+			return;
+		} else if (choice.transport->dispatchBandwidth(choice.dc, choice.job)) {
+			_bandwidthCursor = choice.ticket;
+		} else {
+			failed.insert(choice.ticket.second);
+		}
+	}
+	wakeBandwidth();
+}
+
+void DownloadManager::wakeBandwidthSlots() {
+	wakeBandwidth();
+	if (!_pendingQuitting && !_bandwidthSlotWake && _bandwidth.hasWaitingForSlot()) {
+		_bandwidthSlotWake = true;
+		if (!_bandwidthTimer.isActive() || _bandwidthWakeAt > crl::now() + 1) {
+			_bandwidthWakeAt = crl::now() + 1;
+			_bandwidthTimer.callOnce(crl::time(1));
+		}
+	}
+}
+
+void DownloadManager::recordManagedPayload(
+		not_null<Main::Session*> session,
+		qint64 bytes) {
+	if (bytes > 0) {
+		const auto now = crl::now();
+		_managedNetwork.add(bytes, now);
+		if (const auto i = _sessions.find(session); i != end(_sessions)) {
+			i->second.managedNetwork.add(bytes, now);
+		}
+		pendingLoaderUpdated(false);
+	}
+}
+
+qint64 DownloadManager::managedNetworkSpeed(uint64 account) const {
+	const auto now = crl::now();
+	if (!account) {
+		return _managedNetwork.speed(now);
+	}
+	for (const auto &[session, data] : _sessions) {
+		if (session->uniqueId() == account) {
+			return data.managedNetwork.speed(now);
+		}
+	}
+	return 0;
 }
 
 void DownloadManager::itemVisibilitiesUpdated(

@@ -111,6 +111,7 @@ public:
 	[[nodiscard]] int32 dcstate(ShiftedDcId shiftedDcId = 0);
 	[[nodiscard]] QString dctransport(ShiftedDcId shiftedDcId = 0);
 	void ping();
+	void wakeExistingSession(ShiftedDcId shiftedDcId);
 	void cancel(mtpRequestId requestId);
 	[[nodiscard]] int32 state(mtpRequestId requestId); // < 0 means waiting for such count of ms
 	void killSession(ShiftedDcId shiftedDcId);
@@ -672,6 +673,12 @@ QString Instance::Private::dctransport(ShiftedDcId shiftedDcId) {
 
 void Instance::Private::ping() {
 	getSession(0)->ping();
+}
+
+void Instance::Private::wakeExistingSession(ShiftedDcId shiftedDcId) {
+	if (const auto session = findSession(shiftedDcId)) {
+		session->sendAnything(0);
+	}
 }
 
 void Instance::Private::cancel(mtpRequestId requestId) {
@@ -1245,12 +1252,16 @@ void Instance::Private::processCallback(const Response &response) {
 				"Empty response."));
 		} else if (*from == mtpc_rpc_error) {
 			auto error = MTPRpcError();
-			handleError(
-				Error(error.read(from, from + response.reply.size())
-					? error
-					: Error::MTPLocal(
-						"RESPONSE_PARSE_FAILED",
-						"Error parse failed.")));
+			if (error.read(from, from + response.reply.size())) {
+				const auto request = getRequest(requestId);
+				if (request && request->sendGateParked) {
+					request->sendGateParked();
+				}
+				handleError(Error(error));
+			} else {
+				handleError(Error(Error::MTPLocal(
+					"RESPONSE_PARSE_FAILED", "Error parse failed.")));
+			}
 		} else {
 			const auto guard = QPointer<Instance>(_instance);
 			if (handler.done && !handler.done(response) && guard) {
@@ -2338,6 +2349,10 @@ void Instance::sendRequest(
 
 void Instance::sendAnything(ShiftedDcId shiftedDcId, crl::time msCanWait) {
 	_private->getSession(shiftedDcId)->sendAnything(msCanWait);
+}
+
+void Instance::wakeExistingSession(ShiftedDcId shiftedDcId) {
+	_private->wakeExistingSession(shiftedDcId);
 }
 
 rpl::lifetime &Instance::lifetime() {

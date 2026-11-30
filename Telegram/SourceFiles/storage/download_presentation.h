@@ -30,7 +30,7 @@ enum class DownloadStatus {
 	Verifying, Resuming, Waiting, Failed, Unavailable, Finalizing,
 	Cancelling, Completed,
 	Queued, Held, StartupHeld, Draining, WaitingNetwork, WaitingRetry,
-	WaitingSource, WaitingCapacity, AdvancedDisabled,
+	WaitingSource, WaitingCapacity, AdvancedDisabled, BandwidthLimited,
 };
 
 enum class DownloadFilter { All, Active, Paused, Interrupted, Failed, Completed, Queued, Held, Blocked };
@@ -80,7 +80,7 @@ enum class DownloadSaveRoute { Native, Queue, Refused };
 		return status == Status::Waiting || status == Status::StartupHeld
 			|| status == Status::WaitingNetwork || status == Status::WaitingRetry
 			|| status == Status::WaitingSource || status == Status::WaitingCapacity
-			|| status == Status::AdvancedDisabled;
+			|| status == Status::AdvancedDisabled || status == Status::BandwidthLimited;
 	case DownloadFilter::Interrupted:
 		return status == Status::Interrupted || status == Status::Waiting;
 	case DownloadFilter::Failed:
@@ -91,7 +91,7 @@ enum class DownloadSaveRoute { Native, Queue, Refused };
 			|| status == Status::Pausing || status == Status::Resolving
 			|| status == Status::Verifying || status == Status::Resuming
 			|| status == Status::Finalizing || status == Status::Cancelling
-			|| status == Status::Draining;
+			|| status == Status::Draining || status == Status::BandwidthLimited;
 	}
 	return false;
 }
@@ -107,7 +107,7 @@ enum class DownloadSaveRoute { Native, Queue, Refused };
 	switch (action) {
 	case DownloadAction::Pause:
 		return status == Status::Downloading || status == Status::Resolving
-			|| status == Status::Resuming;
+			|| status == Status::Resuming || status == Status::BandwidthLimited;
 	case DownloadAction::Resume:
 		return status == Status::Paused || status == Status::Interrupted
 			|| status == Status::Waiting || status == Status::Failed;

@@ -300,7 +300,7 @@ public:
 			return *this;
 		}
 
-		mtpRequestId send() {
+		mtpRequestId send(Fn<crl::time()> sendGate = {}, Fn<void()> sendGateParked = {}) {
 			const auto id = sender()->_instance->send(
 				_request,
 				takeOnDone(),
@@ -308,7 +308,9 @@ public:
 				takeDcId(),
 				takeCanWait(),
 				takeAfter(),
-				takeOverrideRequestId());
+				takeOverrideRequestId(),
+				std::move(sendGate),
+				std::move(sendGateParked));
 			registerRequest(id);
 			return id;
 		}

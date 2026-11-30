@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_download_settings.h"
 
 #include "core/core_settings.h"
+#include "storage/download_bandwidth.h"
 #include "storage/download_scheduling.h"
 #include "storage/localstorage.h"
 #include "storage/pending_downloads.h"
@@ -17,6 +18,7 @@ namespace {
 
 using Preference = Storage::DownloadPreference;
 constexpr auto kManagedDownloadLimitKey = "downloads.advanced.active_limit";
+constexpr auto kManagedBandwidthLimitKey = "downloads.advanced.bandwidth_limit";
 
 } // namespace
 
@@ -103,6 +105,23 @@ int DownloadSettings::managedDownloadLimit() const {
 bool DownloadSettings::setManagedDownloadLimit(int value) {
 	if (value < 1 || value > Storage::kMaxManagedDownloads
 		|| !_settings->writePrefChecked(kManagedDownloadLimitKey,
+			QByteArray::number(value), Local::writeSettingsChecked)) {
+		return false;
+	}
+	_changes.fire({});
+	return true;
+}
+
+qint64 DownloadSettings::managedBandwidthLimit() const {
+	const auto value = _settings->readPref<QByteArray>(kManagedBandwidthLimitKey);
+	return (value.size() <= 9)
+		? Storage::ParseDownloadBandwidth(QString::fromLatin1(value)).value_or(0)
+		: 0;
+}
+
+bool DownloadSettings::setManagedBandwidthLimit(qint64 value) {
+	if (!Storage::ValidDownloadQueueRate(value)
+		|| !_settings->writePrefChecked(kManagedBandwidthLimitKey,
 			QByteArray::number(value), Local::writeSettingsChecked)) {
 		return false;
 	}

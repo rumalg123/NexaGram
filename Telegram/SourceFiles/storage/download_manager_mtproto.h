@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "storage/download_bandwidth.h"
+
 #include "base/timer.h"
 #include "base/flat_set.h"
 #include "base/weak_ptr.h"
@@ -63,6 +65,12 @@ public:
 	[[nodiscard]] bool reserveManaged(const PendingDownload &job, MTP::DcId logical, MTP::DcId routed);
 	void releaseManaged(const QUuid &id);
 	void setManagedPriority(const QUuid &id, DownloadQueuePriority priority);
+	void setManagedBandwidth(const QUuid &id, qint64 rate);
+	void bandwidthPolicyChanged();
+	void wakeBandwidthRequests(const QUuid &id = {});
+	[[nodiscard]] int managedBandwidthBlock(const QUuid &id) const;
+	void visitBandwidthCandidates(Fn<void(MTP::DcId, const QUuid &, quint64, int, crl::time)> visit);
+	bool dispatchBandwidth(MTP::DcId dc, const QUuid &id);
 	[[nodiscard]] bool managedCanSend(const QUuid &id) const;
 	[[nodiscard]] bool managedHasRequests(const QUuid &id) const;
 	[[nodiscard]] bool managedRequestsWaiting(const QUuid &id) const;
@@ -123,7 +131,8 @@ private:
 
 	void checkSendNext();
 	void checkSendNext(MTP::DcId dcId);
-	bool trySendNextPart(MTP::DcId dcId, Queue &queue);
+	bool trySendNextPart(MTP::DcId dcId, Queue &queue, const QUuid &turn = {});
+	[[nodiscard]] int availableSession(MTP::DcId dc) const;
 	struct Managed {
 		DocumentId document = 0;
 		MTP::DcId logical = 0;
@@ -131,6 +140,7 @@ private:
 		int64 size = 0;
 		DownloadQueuePriority priority = DownloadQueuePriority::Normal;
 		quint64 sequence = 0;
+		std::shared_ptr<DownloadBandwidth::Job> bandwidth;
 	};
 	[[nodiscard]] bool managedCapacity(const Managed &candidate, const QUuid &id) const;
 	void managedRouteChanged(const QUuid &id, MTP::DcId dc);
@@ -164,6 +174,8 @@ private:
 	base::flat_map<QUuid, Managed> _managed;
 	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
 	base::Timer _managedRetryTimer;
+	base::Timer _bandwidthTimer;
+	crl::time _bandwidthWakeAt = 0;
 	quint64 _managedSequence = 0;
 	bool _sending = false;
 	bool _managedWake = false;
@@ -240,6 +252,8 @@ private:
 		QUuid managed;
 		MTP::DcId route = 0;
 		bool payload = true;
+		std::shared_ptr<DownloadBandwidth::Request> bandwidth;
+		QUuid bandwidthJob;
 
 		inline bool operator<(const RequestData &other) const {
 			return offset < other.offset;
@@ -311,7 +325,8 @@ private:
 		const RequestData &requestData);
 	[[nodiscard]] RequestData finishSentRequest(
 		mtpRequestId requestId,
-		FinishRequestReason reason);
+		FinishRequestReason reason,
+		qint64 received = 0);
 	void switchToCDN(
 		const RequestData &requestData,
 		const MTPDupload_fileCdnRedirect &redirect);

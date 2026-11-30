@@ -48,7 +48,7 @@ Use the native Downloads area for queue actions, speed and ETA. Treat the
 | M2 · Persist queue intent | Maintainer tested and accepted the V4 codec, deferred queue registration and internal operations. See the [persistence design](advanced-download-manager-m2-persistence.md) and [Windows procedure](advanced-download-manager-m2-validation-windows.md). |
 | M3 · Admit and dispatch fairly | The maintainer tested and accepted managed admission and weighted native dispatch. See the [scheduling design](advanced-download-manager-m3-scheduling.md) and [Windows procedure](advanced-download-manager-m3-validation-windows.md). |
 | M4 · Integrate actions and UI | The maintainer tested and accepted native Downloads, Advanced settings, document saves, and selected-file actions. See the [engineering notes](advanced-download-manager-m4-ui.md), [user guide](advanced-download-manager-user-guide.md) and [Windows checks](advanced-download-manager-m4-validation-windows.md). |
-| M5 · Limit payload and report speed | Verify global and per-job byte budgets, runtime limit changes, fair token use, replay accounting, shared offset charging, aggregate and per-file rates and ETA at low speeds. |
+| M5 · Limit payload and report speed | The maintainer reported successful manual testing and accepted M5. See the [engineering notes](advanced-download-manager-m5-bandwidth.md) and [Windows checks](advanced-download-manager-m5-validation-windows.md). |
 | M6 · Preserve protocol and streaming | Verify disconnect/reconnect, flood and Premium delays, reference expiry, migration, CDN reupload and validation, shared playback requests, seeks and stale completions. Pair deterministic fixtures with any server-driven evidence. |
 | M7 · Protect disk and shutdown | Verify low space, drive loss, checkpoint and rename failures, cancel, logout, restart and unexpected termination. Check owned cleanup, verified coverage and output hashes. |
 | M8 · Regression and rollout | Run existing resumable and ordinary download regression suites, profile upgrades, supported desktop platforms and comparable performance measurements. Gate rollout on fair transfers, responsive playback and sound recovery. |
@@ -65,3 +65,7 @@ approved M4. Individual results, captures and measurements were not supplied.
 
 The maintainer reported successful M4 manual testing, accepted M4 and
 approved M5. Individual results, captures and measurements were not supplied.
+
+The maintainer reported successful M5 manual testing, accepted M5 and
+approved M6. Individual measurements, test outcomes and server-dependent
+observations were not supplied.

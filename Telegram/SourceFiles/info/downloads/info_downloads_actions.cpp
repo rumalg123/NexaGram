@@ -14,11 +14,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
+#include "ui/boxes/single_choice_box.h"
+#include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "window/window_session_controller.h"
 
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
+#include "styles/style_settings.h"
 
 namespace Info::Downloads {
 namespace {
@@ -26,7 +29,118 @@ namespace {
 using Action = Data::ManagedQueueAction;
 using Move = Data::DownloadQueueMove;
 
+constexpr auto kKiB = qint64(1024);
+constexpr auto kMiB = kKiB * 1024;
+
+void EditBandwidth(
+		not_null<Window::SessionController*> window,
+		bool global,
+		qint64 current,
+		Fn<void(qint64)> apply) {
+	static constexpr auto rates = std::array{
+		qint64(0), 128 * kKiB, 256 * kKiB, 512 * kKiB, kMiB,
+		2 * kMiB, 5 * kMiB, 10 * kMiB, 20 * kMiB,
+	};
+	const auto title = global ? tr::lng_downloads_bandwidth_global()
+		: tr::lng_downloads_bandwidth_file();
+	const auto initial = ranges::find(rates, current);
+	window->show(Box([=](not_null<Ui::GenericBox*> box) {
+		auto options = std::vector<QString>();
+		for (const auto rate : rates) {
+			options.push_back(BandwidthLimitText(rate));
+		}
+		options.push_back(tr::lng_downloads_bandwidth_custom_kib(tr::now));
+		options.push_back(tr::lng_downloads_bandwidth_custom_mib(tr::now));
+		SingleChoiceBox(box, {
+			.title = title,
+			.options = std::move(options),
+			.initialSelection = (initial == end(rates)) ? -1 : int(initial - begin(rates)),
+			.callback = crl::guard(window.get(), [=](int choice) {
+				if (choice < int(rates.size())) {
+					apply(rates[choice]);
+					return;
+				}
+				const auto mib = (choice > int(rates.size()));
+				const auto unit = mib ? kMiB : kKiB;
+				crl::on_main(window.get(), [=] {
+					window->show(Box([=](not_null<Ui::GenericBox*> box) {
+						box->setTitle(title);
+						const auto input = box->addRow(object_ptr<Ui::InputField>(
+							box,
+							st::settingsAddReplyField,
+							mib ? tr::lng_downloads_bandwidth_input_mib()
+								: tr::lng_downloads_bandwidth_input_kib(),
+							(current && !(current % unit)) ? QString::number(current / unit) : QString()));
+						input->setInputMethodHints(Qt::ImhDigitsOnly);
+						box->setFocusCallback([=] { input->setFocusFast(); });
+						input->selectAll();
+						const auto save = [=] {
+							const auto rate = Storage::ParseDownloadBandwidth(
+								input->getLastText(), unit);
+							if (!rate || !*rate) {
+								input->showError();
+								return;
+							}
+							const auto weak = base::make_weak(box);
+							apply(*rate);
+							if (weak) {
+								box->closeBox();
+							}
+						};
+						input->submits() | rpl::on_next(save, input->lifetime());
+						box->addButton(tr::lng_settings_save(), save);
+						box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+					}));
+				});
+			}),
+		});
+	}));
+}
+
 } // namespace
+
+QString BandwidthLimitText(qint64 rate) {
+	if (!rate) {
+		return tr::lng_downloads_bandwidth_unlimited(tr::now);
+	}
+	return !(rate % kMiB)
+		? tr::lng_downloads_bandwidth_mib(tr::now, lt_rate, QString::number(rate / kMiB))
+		: tr::lng_downloads_bandwidth_kib(tr::now, lt_rate, !(rate % kKiB)
+			? QString::number(rate / kKiB) : QString::number(double(rate) / kKiB, 'f', 2));
+}
+
+void EditGlobalBandwidth(not_null<Window::SessionController*> window) {
+	auto &settings = Core::App().downloadSettings();
+	EditBandwidth(window, true, settings.managedBandwidthLimit(),
+		crl::guard(window.get(), [=](qint64 rate) {
+			if (!Core::App().downloadSettings().setManagedBandwidthLimit(rate)) {
+				window->showToast(tr::lng_settings_resumable_save_failed(tr::now));
+			}
+		}));
+}
+
+void EditDownloadBandwidth(
+		not_null<Window::SessionController*> window,
+		std::vector<Storage::PendingDownloadId> ids) {
+	const auto account = window->session().uniqueId();
+	const auto single = (ids.size() == 1);
+	const auto view = single ? Core::App().downloadManager().pendingView(ids.front()) : std::nullopt;
+	if (ids.empty() || (single && (!view || !view->queue || !view->queueEditable
+		|| ids.front().account != account))) {
+		return;
+	}
+	EditBandwidth(window, false, single ? view->queue->bytesPerSecond : -1,
+		crl::guard(window.get(), [=, ids = std::move(ids)](qint64 rate) {
+			if (window->session().uniqueId() != account) {
+				return;
+			}
+			const auto result = Core::App().downloadManager().setManagedBandwidth(account, ids, rate);
+			if (!single || result.failed || result.skipped) {
+				window->showToast((result.failed ? tr::lng_downloads_queue_write_failed(tr::now)
+					+ u"\n"_q : QString()) + ActionSummary(result));
+			}
+		}));
+}
 
 QString ManagedActionText(Action action) {
 	switch (action) {
@@ -101,6 +215,11 @@ void AddManagedDownloadActions(
 		return;
 	}
 	const auto enabled = Core::App().downloadSettings().advancedQueueMode().has_value();
+	if (view->queueEditable) {
+		add(tr::lng_downloads_bandwidth_file(tr::now), crl::guard(window.get(), [=] {
+			EditDownloadBandwidth(window, { id });
+		}), &st::menuIconDownload);
+	}
 	for (const auto action : { Action::Now, Action::Release, Action::Hold, Action::Pause,
 			Action::Resume, Action::Retry, Action::High, Action::Normal, Action::Low, Action::Cancel }) {
 		if (Data::AllowsManagedQueueAction(*view, action, enabled)) {

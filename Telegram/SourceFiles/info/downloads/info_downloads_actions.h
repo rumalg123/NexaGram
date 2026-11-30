@@ -21,6 +21,11 @@ namespace Info::Downloads {
 
 [[nodiscard]] QString ManagedActionText(Data::ManagedQueueAction action);
 [[nodiscard]] QString ActionSummary(const Data::DownloadActionResult &result);
+[[nodiscard]] QString BandwidthLimitText(qint64 rate);
+void EditGlobalBandwidth(not_null<Window::SessionController*> window);
+void EditDownloadBandwidth(
+	not_null<Window::SessionController*> window,
+	std::vector<Storage::PendingDownloadId> ids);
 
 void ExecuteManagedActions(
 	not_null<Window::SessionController*> window,

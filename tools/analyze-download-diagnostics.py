@@ -83,7 +83,7 @@ class Analysis:
         "permit_retry_deadline", "managed_dispatch", "admission_shutdown",
     )
 
-    def __init__(self, account, file_id):
+    def __init__(self, account, file_id, bandwidth_window=None):
         self.account = account
         self.file_id = file_id
         self.quality = Counter()
@@ -99,6 +99,15 @@ class Analysis:
         self.overlap_buckets = 0
         self.largest_overlap = 0
         self.overlap_examples = []
+        self.bandwidth_window = bandwidth_window
+        self.bandwidth_jobs = defaultdict(Counter)
+        self.bandwidth_peak = 0
+        self.bandwidth_seconds = Counter()
+        self.bandwidth_limits = []
+        self.bandwidth_waits = {}
+        self.bandwidth_closed = []
+        self.first_at = None
+        self.last_at = 0
 
     def selected(self, row):
         return ((self.account is None or self.account == row.get("account"))
@@ -121,6 +130,7 @@ class Analysis:
                 self.sink.close_all()
                 self.interrupted_waits.extend(self.open_waits.values())
                 self.open_waits.clear()
+                self.bandwidth_waits.clear()
             self.batch(observations, incomplete)
         self.ready.close_all()
         self.sink.close_all()
@@ -133,6 +143,12 @@ class Analysis:
             event = row["event"]
             self.events[event] += 1
             selected = self.selected(row)
+            if self.first_at is None:
+                self.first_at = row["at"]
+            self.last_at = row["at"]
+            if event == "bandwidth_global_rate" or (selected and (
+                    event.startswith("bandwidth_") or event in {"queue_rate", "job_retire"})):
+                self.observe_bandwidth(row, incomplete)
             if event == "gap":
                 self.quality["dropped_observations"] += row.get("dropped", 1)
             if event != "candidate" and probe:
@@ -192,6 +208,8 @@ class Analysis:
                 key = (*scope, row.get("task"))
                 keys.add(key)
                 skipped = (probe.get("selected", 0) > 0 and row.get("ready") == 1
+                           and not any(job[:2] == (row.get("account", 0), row.get("file", 0))
+                                       for job in self.bandwidth_waits)
                            and row.get("kind") in {"later", "priority"})
                 self.ready.observe(key, row["at"],
                                    (row.get("file"), row.get("sent")) if skipped else None)
@@ -216,6 +234,79 @@ class Analysis:
                 self.open_waits[key] = row
         elif key in self.open_waits:
             self.closed_waits.append((self.open_waits.pop(key), row))
+
+    def observe_bandwidth(self, row, incomplete):
+        event = row["event"]
+        key = (row.get("account", 0), row.get("file", 0), row.get("job", 0))
+        at = row.get("transmit_at", row["at"])
+        value = row.get("value", 0)
+        if event in {"bandwidth_global_rate", "bandwidth_job_rate", "queue_rate"}:
+            self.bandwidth_limits.append((at, event, key, value))
+        elif event in {"bandwidth_wait", "job_retire"}:
+            if not incomplete and event == "bandwidth_wait" and value:
+                self.bandwidth_waits.setdefault(key, at)
+            elif key in self.bandwidth_waits:
+                self.bandwidth_closed.append((key, self.bandwidth_waits.pop(key), at))
+        if event in {"bandwidth_reserve", "bandwidth_settle"}:
+            stats = self.bandwidth_jobs[key]
+            stats[event] += 1
+            if event == "bandwidth_settle":
+                stats["settled_attempts"] += value
+                if not value:
+                    stats["unsent"] += 1
+            self.bandwidth_peak = max(self.bandwidth_peak, row.get("aux", 0))
+        if self.bandwidth_window:
+            start, end = self.bandwidth_window
+            if not start <= at < end:
+                return
+        if event in {"bandwidth_transmit", "bandwidth_received", "bandwidth_useful_network",
+                     "bandwidth_useful_cache", "bandwidth_useful_shared"}:
+            self.bandwidth_jobs[key][event] += value
+            if event == "bandwidth_transmit":
+                self.bandwidth_jobs[key]["timestamped_attempts"] += 1
+                self.bandwidth_seconds[at // 1000] += value
+
+    def print_bandwidth(self):
+        if not self.bandwidth_jobs and not self.bandwidth_limits:
+            print("No M5 bandwidth observations in this scope.")
+            return
+        start, end = self.bandwidth_window or (self.first_at, self.last_at + 1)
+        print(f"M5 observed payload over [{start}, {end}) ms. Worker transmit times are "
+              "published at settlement. These are RPC observations, not socket measurements.")
+        for at, event, key, rate in self.bandwidth_limits[:60]:
+            print(f"  {at} ms {event} {key}: {rate} B/s" if rate else
+                  f"  {at} ms {event} {key}: unlimited")
+        if len(self.bandwidth_limits) > 60:
+            print("  Additional rate changes are available in the timeline.")
+        accounts = defaultdict(Counter)
+        for key, stats in sorted(self.bandwidth_jobs.items()):
+            accounts[key[0]].update(stats)
+            admitted = stats["bandwidth_transmit"]
+            received = stats["bandwidth_received"]
+            useful = sum(stats[name] for name in (
+                "bandwidth_useful_network", "bandwidth_useful_cache", "bandwidth_useful_shared"))
+            print(f"  {key}: admitted {admitted} B, received {received} B, useful {useful} B "
+                  f"(shared {stats['bandwidth_useful_shared']} B, "
+                  f"cache {stats['bandwidth_useful_cache']} B)")
+            if stats["bandwidth_reserve"] != stats["bandwidth_settle"]:
+                print("    Reservation boundaries are incomplete. Work may still be active or "
+                      "evidence may be missing.")
+            if not self.bandwidth_window and stats["settled_attempts"] != stats["timestamped_attempts"]:
+                print("    Some attempts lack timestamps. The admitted-byte timeline is partial.")
+        total = Counter()
+        for account, stats in sorted(accounts.items()):
+            total.update(stats)
+            print(f"  Account {account}: {mean_kib_per_sec(stats['bandwidth_transmit'], start, end)} "
+                  f"admitted, {mean_kib_per_sec(stats['bandwidth_received'], start, end)} received")
+        print(f"  Total admitted: {total['bandwidth_transmit']} B. "
+              f"Total received: {total['bandwidth_received']} B.")
+        print(f"  Observed peak outstanding snapshot: {self.bandwidth_peak} B. "
+              f"Largest aligned 1-second transmit bucket: "
+              f"{max(self.bandwidth_seconds.values(), default=0)} B.")
+        for key, began, ended in self.bandwidth_closed[:30]:
+            print(f"  Bandwidth wait {key}: {began}–{ended} ms (UI-observed)")
+        for key, began in list(self.bandwidth_waits.items())[:30]:
+            print(f"  Bandwidth wait {key}: {began} ms, no matching end observed")
 
     def print_report(self, minimum_ms):
         if not self.events["trace_start"]:
@@ -283,6 +374,7 @@ class Analysis:
             print("Observed managed scheduling events:", managed)
             print("Use the timeline to pair permits and distinguish capacity blocks from local readiness. "
                   "Missing or filtered events do not prove an imbalance.")
+        self.print_bandwidth()
 
 
 def main():
@@ -294,12 +386,18 @@ def main():
                         help="Minimum duration of an observed stall interval")
     parser.add_argument("--timeline", action="store_true",
                         help="Print matching events, including their original timestamps")
+    parser.add_argument("--bandwidth-window", nargs=2, type=int, metavar=("START_MS", "END_MS"),
+                        help="Restrict M5 byte totals to a capture-relative half-open interval")
     arguments = parser.parse_args()
-    analysis = Analysis(arguments.account, arguments.file)
+    if arguments.bandwidth_window:
+        start, end = arguments.bandwidth_window
+        if not 0 <= start < end:
+            parser.error("--bandwidth-window requires 0 <= START_MS < END_MS")
+    analysis = Analysis(arguments.account, arguments.file, arguments.bandwidth_window)
     try:
         if arguments.timeline:
             for row in read_rows(arguments.log, Counter()):
-                if analysis.selected(row):
+                if analysis.selected(row) or row["event"] == "bandwidth_global_rate":
                     print(" ".join(f"{key}={value}" for key, value in row.items()))
         else:
             analysis.analyze(arguments.log)

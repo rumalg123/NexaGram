@@ -41,6 +41,7 @@ public:
 		Attachment attachment = 0;
 		LoadedPart part;
 		bool downloadNetwork = false;
+		bool sharedPlayback = false;
 	};
 
 	enum class FillState : uchar {
@@ -252,7 +253,8 @@ private:
 		Attachment attachment,
 		LoadedPart part,
 		const char *source,
-		bool downloadNetwork = false);
+		bool downloadNetwork = false,
+		bool sharedPlayback = false);
 	void loadDownloadOffset(Attachment attachment, uint32 offset);
 	void cancelRemoteOffset(uint32 offset);
 	void traceNetworkOffset(uint32 offset, const char *consumer) const;

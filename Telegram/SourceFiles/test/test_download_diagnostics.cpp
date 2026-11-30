@@ -163,6 +163,7 @@ public:
 	Trace();
 
 	[[nodiscard]] crl::time now() const { return crl::now() - _start; }
+	[[nodiscard]] crl::time relative(crl::time at) const { return at - _start; }
 	[[nodiscard]] int64 batch() const { return _batch; }
 	[[nodiscard]] bool enabled() const { return _file.isOpen(); }
 	void drop() { ++_dropped; }
@@ -669,6 +670,22 @@ void DownloadDiagnosticsEvent(const char *event, int64 value) {
 	}
 }
 
+bool DownloadDiagnosticsActive() {
+	return Capture() != nullptr;
+}
+
+void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id,
+		std::span<const qint64> attempts, qint64 bytes) {
+	const auto trace = Capture();
+	if (const auto data = trace ? trace->job(session, id) : nullptr) {
+		for (const auto at : attempts) {
+			trace->record("bandwidth_transmit", data->ids, {
+				{ "value", bytes }, { "transmit_at", trace->relative(at) },
+			});
+		}
+	}
+}
+
 void RegisterDownloadTask(const DownloadTask *task, Main::Session *session) {
 	if (const auto trace = Capture()) {
 		trace->registerTask(task, session);
@@ -943,6 +960,8 @@ namespace Test {
 void TrackDownloadDiagnostics(Main::Session*, rpl::lifetime&) {}
 void FinishDownloadDiagnostics() {}
 void DownloadDiagnosticsEvent(const char*, int64) {}
+bool DownloadDiagnosticsActive() { return false; }
+void DownloadBandwidthAttempts(Main::Session*, const QUuid&, std::span<const qint64>, qint64) {}
 void RegisterDownloadTask(const DownloadTask*, Main::Session*) {}
 void DownloadTaskBackend(const DownloadTask*, const char*, int64, bool) {}
 void DownloadTaskQueued(const DownloadTask*, int) {}

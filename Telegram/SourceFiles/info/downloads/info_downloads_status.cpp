@@ -17,6 +17,7 @@ QString StatusText(Storage::DownloadStatus status) {
 	switch (status) {
 	case Status::Preparing: return tr::lng_downloads_status_preparing(tr::now);
 	case Status::Downloading: return tr::lng_downloads_status_downloading(tr::now);
+	case Status::BandwidthLimited: return tr::lng_downloads_bandwidth_waiting(tr::now);
 	case Status::Pausing: return tr::lng_downloads_status_pausing(tr::now);
 	case Status::Paused: return tr::lng_downloads_status_paused(tr::now);
 	case Status::Interrupted: return tr::lng_downloads_status_interrupted(tr::now);

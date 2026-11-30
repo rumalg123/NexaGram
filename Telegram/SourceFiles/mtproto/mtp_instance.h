@@ -151,6 +151,7 @@ public:
 	void syncHttpUnixtime();
 
 	void sendAnything(ShiftedDcId shiftedDcId = 0, crl::time msCanWait = 0);
+	void wakeExistingSession(ShiftedDcId shiftedDcId);
 
 	template <typename Request>
 	mtpRequestId send(
@@ -159,13 +160,18 @@ public:
 			ShiftedDcId shiftedDcId = 0,
 			crl::time msCanWait = 0,
 			mtpRequestId afterRequestId = 0,
-			mtpRequestId overrideRequestId = 0) {
+			mtpRequestId overrideRequestId = 0,
+			Fn<crl::time()> sendGate = {},
+			Fn<void()> sendGateParked = {}) {
 		const auto requestId = overrideRequestId
 			? overrideRequestId
 			: details::GetNextRequestId();
+		auto serialized = details::SerializedRequest::Serialize(request);
+		serialized->sendGate = std::move(sendGate);
+		serialized->sendGateParked = std::move(sendGateParked);
 		sendSerialized(
 			requestId,
-			details::SerializedRequest::Serialize(request),
+			std::move(serialized),
 			std::move(callbacks),
 			shiftedDcId,
 			msCanWait,
@@ -181,14 +187,18 @@ public:
 			ShiftedDcId shiftedDcId = 0,
 			crl::time msCanWait = 0,
 			mtpRequestId afterRequestId = 0,
-			mtpRequestId overrideRequestId = 0) {
+			mtpRequestId overrideRequestId = 0,
+			Fn<crl::time()> sendGate = {},
+			Fn<void()> sendGateParked = {}) {
 		return send(
 			request,
 			ResponseHandler{ std::move(onDone), std::move(onFail) },
 			shiftedDcId,
 			msCanWait,
 			afterRequestId,
-			overrideRequestId);
+			overrideRequestId,
+			std::move(sendGate),
+			std::move(sendGateParked));
 	}
 
 	template <typename Request>

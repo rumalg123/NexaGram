@@ -29,6 +29,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "export/export_manager.h"
 #include "info/downloads/info_downloads_widget.h"
+#include "info/downloads/info_downloads_actions.h"
 #include "info/info_memento.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
@@ -400,6 +401,16 @@ void BuildManagedDownloadsSection(SectionBuilder &builder) {
 		},
 	});
 	builder.addDividerText(tr::lng_downloads_advanced_limit_about());
+	builder.addButton({
+		.id = u"advanced/download_manager_bandwidth"_q,
+		.title = tr::lng_downloads_bandwidth_global(),
+		.st = &st::settingsButtonNoIcon,
+		.label = values() | rpl::map([=] {
+			return Info::Downloads::BandwidthLimitText(settings->managedBandwidthLimit());
+		}),
+		.onClick = [=] { Info::Downloads::EditGlobalBandwidth(controller); },
+	});
+	builder.addDividerText(tr::lng_downloads_bandwidth_scope());
 	const auto manualButton = builder.addButton({
 		.id = u"advanced/download_manager_mode"_q,
 		.title = tr::lng_downloads_advanced_manual(),

@@ -19,6 +19,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
 #include "info/downloads/info_downloads_status.h"
+#include "info/downloads/info_downloads_actions.h"
 #include "info/media/info_media_list_section.h"
 #include "info/media/info_media_widget.h"
 #include "info/info_controller.h"
@@ -550,6 +551,10 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 						status += middle + tr::lng_downloads_queue_position(tr::now,
 							lt_position, QString::number(view->queue->order));
 					}
+					if (view->queue->bytesPerSecond) {
+						status += middle + tr::lng_downloads_bandwidth_row_limit(tr::now,
+							lt_rate, BandwidthLimitText(view->queue->bytesPerSecond));
+					}
 					auto bytes = Storage::DownloadByteTotals();
 					bytes.add(progress.written, view->total);
 					status += middle + QString::number(bytes.percent()) + u"%"_q;
@@ -560,7 +565,8 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				if (!issue.isEmpty()) {
 					status += middle + issue;
 				} else if (progress.bytesPerSecond > 0) {
-					rate = TransferRateText(progress.bytesPerSecond);
+					rate = view->queue ? BandwidthLimitText(progress.bytesPerSecond)
+						: TransferRateText(progress.bytesPerSecond);
 					if (const auto seconds = Storage::DownloadEta(
 							progress.written, view->total, progress.bytesPerSecond)) {
 						eta = tr::lng_downloads_transfer_eta(

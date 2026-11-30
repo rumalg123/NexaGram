@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/basic_types.h"
 
 #include <algorithm>
+#include <span>
 
 class QUuid;
 
@@ -44,6 +45,9 @@ void TrackDownloadDiagnostics(
 	rpl::lifetime &lifetime);
 void FinishDownloadDiagnostics();
 void DownloadDiagnosticsEvent(const char *event, int64 value = 0);
+[[nodiscard]] bool DownloadDiagnosticsActive();
+void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id,
+	std::span<const qint64> attempts, qint64 bytes);
 
 void RegisterDownloadTask(const DownloadTask *task, Main::Session *session);
 void DownloadTaskBackend(const DownloadTask *task, const char *backend,

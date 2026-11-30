@@ -883,7 +883,8 @@ Reader::Reader(
 			}
 		}
 		if (download && (!failed || !_remoteRequests.empty(Consumer::Download))) {
-			deliverDownloadPart(download, std::move(part), "network delivery", downloadNetwork);
+			deliverDownloadPart(download, std::move(part), "network delivery",
+				downloadNetwork, !failed && forPlayback && isRemoteLoader());
 		}
 	}, _lifetime);
 
@@ -1018,7 +1019,8 @@ void Reader::deliverDownloadPart(
 		Attachment attachment,
 		LoadedPart part,
 		const char *source,
-		bool downloadNetwork) {
+		bool downloadNetwork,
+		bool sharedPlayback) {
 	const auto failed = part.offset == LoadedPart::kFailedOffset;
 	if (failed
 		? !_downloadAttachment.matches(attachment)
@@ -1037,7 +1039,7 @@ void Reader::deliverDownloadPart(
 		qInfo() << "Persistent download" << _downloadTraceId << source
 			<< "attachment" << attachment << "offset" << part.offset;
 	}
-	_partsForDownloader.fire({ attachment, std::move(part), downloadNetwork });
+	_partsForDownloader.fire({ attachment, std::move(part), downloadNetwork, sharedPlayback });
 }
 
 void Reader::traceNetworkOffset(uint32 offset, const char *consumer) const {

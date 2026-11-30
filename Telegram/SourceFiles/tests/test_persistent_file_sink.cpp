@@ -6,6 +6,7 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/persistent_file_sink.h"
+#include "storage/download_bandwidth.h"
 #include "storage/pending_downloads.h"
 #include "storage/download_presentation.h"
 #include "storage/download_policy.h"
@@ -916,6 +917,8 @@ void TestManagedDownloadPresentation() {
 		&& Storage::MatchesDownloadFilter(Status::WaitingCapacity, Filter::Blocked)
 		&& Storage::MatchesDownloadFilter(Status::WaitingSource, Filter::Blocked)
 		&& Storage::MatchesDownloadFilter(Status::WaitingRetry, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::BandwidthLimited, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::BandwidthLimited, Filter::Active)
 		&& Storage::MatchesDownloadFilter(Status::StartupHeld, Filter::Blocked)
 		&& Storage::MatchesDownloadFilter(Status::AdvancedDisabled, Filter::Blocked)
 		&& !Storage::MatchesDownloadFilter(Status::StartupHeld, Filter::Active),
@@ -1088,6 +1091,24 @@ void TestQueueTransactions(const QTemporaryDir &dir) {
 	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(next), write)
 		&& current->queueFormat && Read(staging.checkpointPath()) == sidecar
 		&& Read(staging.stagingPath()) == stageBytes, "migration never changes a partial or sidecar");
+	auto rated = *current;
+	rated.jobs.front().queue->bytesPerSecond = Storage::kMinDownloadQueueRate;
+	rated.jobs.back().queue->bytesPerSecond = Storage::kMaxDownloadQueueRate;
+	const auto beforeRateChange = Read(registryPath);
+	Check(!Storage::CommitPendingDownloadRegistry(*current, rated, [&](const auto &attempt) {
+		Check(attempt.jobs.front().queue->bytesPerSecond == Storage::kMinDownloadQueueRate,
+			"the rate candidate is available to the durable writer");
+		return false;
+	}) && current->jobs.front().queue->bytesPerSecond == 0
+		&& current->jobs.back().queue->bytesPerSecond == 0 && Read(registryPath) == beforeRateChange,
+		"failed bulk rate update keeps both persisted rates and the previously applied snapshot");
+	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(rated), write),
+		"bulk rate update publishes together");
+	const auto persistedRates = Storage::ParsePendingDownloads(owner, Read(registryPath));
+	Check(persistedRates && persistedRates->jobs.front().queue->bytesPerSecond == Storage::kMinDownloadQueueRate
+		&& persistedRates->jobs.back().queue->bytesPerSecond == Storage::kMaxDownloadQueueRate
+		&& Storage::PendingDownloadManuallyPaused(persistedRates->jobs.front()),
+		"limits restore from V4 alongside explicit manual intent");
 	auto reopened = Sink(current->jobs.front().file);
 	Check(reopened.open(true, partial.stagingIdentity) == Result::Ok
 		&& reopened.committed().testBit(0) && !reopened.committed().testBit(1)
@@ -1536,6 +1557,125 @@ void TestDownloadOverridesAndPolicy() {
 #endif
 }
 
+void TestManagedBandwidthBucket() {
+	using namespace Storage;
+	const auto chunk = kBandwidthChunk;
+	auto bucket = DownloadBandwidthBucket(kMinDownloadQueueRate, 100);
+	Check(bucket.capacity() == chunk && bucket.wait(chunk, 100) == 4000,
+		"finite buckets start empty and fit one full Telegram request");
+	Check(bucket.wait(chunk, 101) == 3999 && bucket.wait(chunk, 500) == 3600,
+		"millisecond refill retains fractional byte credit");
+	Check(bucket.wait(chunk, -1) == 3600 && bucket.wait(chunk, 4100) == 0,
+		"backward readings add no credit and minimum rate wakes at four seconds");
+	bucket.spend(chunk);
+	Check(bucket.wait(chunk, 4100) == 4000, "a transmitted chunk spends the full requested limit");
+	bucket.setRate(kMinDownloadQueueRate * 2, 5100);
+	Check(bucket.wait(chunk, 5100) == 1500, "raising a cap preserves earned credit");
+	bucket.setRate(kMaxDownloadQueueRate, 6600);
+	Check(bucket.wait(bucket.capacity(), std::numeric_limits<qint64>::max()) == 0
+		&& bucket.capacity() == 4 * 1024 * 1024, "long idle safely saturates the maximum burst");
+	bucket.setRate(kMinDownloadQueueRate, std::numeric_limits<qint64>::max());
+	Check(bucket.capacity() == chunk && bucket.outstandingLimit() == chunk
+		&& bucket.wait(chunk, std::numeric_limits<qint64>::max()) == 0,
+		"reducing finite rate clamps credit and outstanding windows");
+	bucket.setRate(0, std::numeric_limits<qint64>::max());
+	Check(bucket.wait(10 * chunk, std::numeric_limits<qint64>::max()) == 0,
+		"unlimited skips the rate check");
+	bucket.setRate(kMinDownloadQueueRate, std::numeric_limits<qint64>::max());
+	Check(bucket.wait(chunk, std::numeric_limits<qint64>::max()) == 4000,
+		"unlimited time cannot accumulate a new finite burst");
+
+	auto meter = DownloadBandwidthBucket(kMinDownloadQueueRate, 0);
+	auto sent = qint64(0);
+	for (auto now = qint64(0); now <= 20000; now += 37) {
+		if (!meter.wait(chunk, now)) {
+			meter.spend(chunk);
+			sent += chunk;
+		}
+		Check(sent * 1000 <= now * kMinDownloadQueueRate,
+			"admitted bytes stay inside the empty-bucket prefix envelope");
+	}
+}
+
+void TestManagedBandwidthReservations() {
+	using namespace Storage;
+	const auto chunk = kBandwidthChunk;
+	auto bandwidth = DownloadBandwidth();
+	auto a = bandwidth.createJob(kMinDownloadQueueRate, 0);
+	auto b = bandwidth.createJob(0, 0);
+	bandwidth.setGlobalRate(2 * kMinDownloadQueueRate, 0);
+	Check(a->sequence < b->sequence && !bandwidth.reserve(a, 2000),
+		"an individual rejection consumes neither application tokens nor a slot");
+	auto unsent = bandwidth.reserve(b, 2000);
+	Check(unsent && bandwidth.outstanding() == chunk && !bandwidth.reserve(b, 2000),
+		"global outstanding window spans accounts and DCs");
+	Check(unsent->settle().attempts == 0 && unsent->settle().attempts == 0
+		&& unsent->transmit(2000) == -1 && bandwidth.outstanding() == 0,
+		"unsent cancellation and late replays settle a request exactly once");
+	auto first = bandwidth.reserve(a, 4000);
+	Check(first && first->transmit(4000) == 0, "both rate scopes allow the same payload attempt");
+	first->park();
+	Check(bandwidth.outstanding() == 0 && first->transmit(6000) == 2000,
+		"server-delayed work releases outstanding capacity and needs current tokens");
+	auto second = bandwidth.reserve(b, 6000);
+	Check(second && second->transmit(6000) == 0 && first->transmit(8000) == -2
+		&& bandwidth.hasWaitingForSlot(), "replay waits for an actual slot release");
+	Check(second->settle().managedResponse && first->transmit(8000) == 0
+		&& !bandwidth.hasWaitingForSlot(), "current tokens and a released slot allow the replay");
+	const auto settled = first->settle();
+	Check(settled.attempts == 2 && settled.managedResponse && bandwidth.outstanding() == 0
+		&& !bandwidth.reserve(b, 8000), "replaying pays again and settlement never refunds sent credit");
+
+	bandwidth.setGlobalRate(0, 9000);
+	auto shared = bandwidth.reserve(b, 9000);
+	Check(shared != nullptr, "unlimited accounts reserve only outstanding ownership");
+	shared->promotePlayback();
+	Check(shared->transmit(9000) == 0 && !shared->settle().managedResponse
+		&& bandwidth.outstanding() == 0, "playback owns an unsent shared offset without a bandwidth charge");
+	auto pending = bandwidth.reserve(b, 10000);
+	Check(pending != nullptr, "a disconnected transport can own a pending reservation");
+	bandwidth.setGlobalRate(kMinDownloadQueueRate, 12000);
+	Check(pending->transmit(12000) == 4000 && pending->transmit(16000) == 0,
+		"rate reduction applies before any unsent request reaches the transport");
+	const auto resumed = pending->settle();
+	Check(resumed.attempts == 1 && resumed.lastTransmit == 16000,
+		"only authorized transmission is counted, and timing excludes the gate delay");
+
+	auto cold = bandwidth.reserve(a, 20000);
+	Check(cold && !bandwidth.reserve(b, 20000),
+		"a cold session temporarily holds the finite global request slot");
+	auto warm = bandwidth.reserve(b, 21000);
+	Check(warm && warm->transmit(21000) == 0 && cold->transmit(21000) == -2,
+		"an expired unsent claim redistributes credit to another route");
+	Check(warm->settle().managedResponse && cold->transmit(21000) == 4000,
+		"the cold route must reacquire current credit once it can send");
+	Check(cold->settle().attempts == 0 && bandwidth.outstanding() == 0,
+		"cancelling an expired unsent claim releases no extra capacity");
+}
+
+void TestManagedBandwidthMeter() {
+	using namespace Storage;
+	auto meter = DownloadBandwidthMeter();
+	meter.add(kBandwidthChunk, 0);
+	Check(!meter.speed(1000), "one useful delivery cannot establish a meaningful speed");
+	meter.add(kBandwidthChunk, 4000);
+	Check(meter.speed(4000) == kMinDownloadQueueRate && meter.speed(7500) > 0,
+		"sparse minimum-rate chunks produce a measurement that survives the next interval");
+	meter.add(0, 19000);
+	Check(!meter.speed(20000), "zero-byte or duplicate deliveries do not extend the window");
+	meter.reset();
+	Check(!meter.speed(4000), "no rate or ETA state survives an explicit transfer reset");
+	Check(ParseDownloadBandwidth(u"32"_s, 1024) == kMinDownloadQueueRate
+		&& ParseDownloadBandwidth(u"256"_s, 1024 * 1024) == kMaxDownloadQueueRate
+		&& ParseDownloadBandwidth(u"0"_s) == 0
+		&& !ParseDownloadBandwidth(u"31"_s, 1024)
+		&& !ParseDownloadBandwidth(u"257"_s, 1024 * 1024)
+		&& !ParseDownloadBandwidth(u"999999999999999999999"_s)
+		&& !ParseDownloadBandwidth(u"32.5"_s, 1024)
+		&& !ParseDownloadBandwidth(u"-32"_s, 1024),
+		"settings accept canonical binary rates and reject invalid values before multiplication");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1576,6 +1716,9 @@ int main(int argc, char **argv) {
 	TestManagedAdmissionPolicy();
 	TestManagedDownloadPresentation();
 	TestManagedDispatchPolicy();
+	TestManagedBandwidthBucket();
+	TestManagedBandwidthReservations();
+	TestManagedBandwidthMeter();
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);
 	TestPublicationExit(dir);

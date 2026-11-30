@@ -87,6 +87,8 @@ public:
 	}
 
 	SerializedRequest after;
+	Fn<crl::time()> sendGate;
+	Fn<void()> sendGateParked;
 	crl::time lastSentTime = 0;
 	crl::time lastStateCheckTime = 0;
 	mtpRequestId requestId = 0;

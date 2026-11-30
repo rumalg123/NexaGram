@@ -26,6 +26,8 @@ public:
 	[[nodiscard]] std::optional<Storage::DownloadQueueMode> advancedQueueMode() const;
 	[[nodiscard]] int managedDownloadLimit() const;
 	[[nodiscard]] bool setManagedDownloadLimit(int value);
+	[[nodiscard]] qint64 managedBandwidthLimit() const;
+	[[nodiscard]] bool setManagedBandwidthLimit(qint64 value);
 	[[nodiscard]] bool restartRequired() const;
 	[[nodiscard]] rpl::producer<> changes() const;
 

@@ -207,7 +207,7 @@ private:
 				++pending;
 				_bytes.add(view.transfer.written, view.total);
 			}
-			downloading += (status == Status::Downloading);
+			downloading += (status == Status::Downloading || status == Status::BandwidthLimited);
 			paused += Storage::MatchesDownloadFilter(status, Filter::Paused);
 			interrupted += Storage::MatchesDownloadFilter(status, Filter::Interrupted);
 			failed += Storage::MatchesDownloadFilter(status, Filter::Failed);
@@ -248,9 +248,15 @@ private:
 				+ u"\n"_q + tr::lng_downloads_queue_count_queued(tr::now, lt_result_count, QString::number(queued))
 				+ middle + tr::lng_downloads_queue_count_held(tr::now, lt_result_count, QString::number(held))
 				+ middle + tr::lng_downloads_queue_count_paused(tr::now, lt_result_count, QString::number(managedPaused));
-			if (rate > 0) {
-				summary += u"\n"_q + tr::lng_downloads_queue_account_rate(tr::now, lt_rate, TransferRateText(rate));
-			}
+			const auto speedText = [](qint64 speed) {
+				return speed ? BandwidthLimitText(speed) : tr::lng_downloads_bandwidth_unmeasured(tr::now);
+			};
+			summary += u"\n"_q + tr::lng_downloads_bandwidth_app_rate(tr::now,
+				lt_rate, speedText(manager.managedNetworkSpeed()));
+			summary += middle + tr::lng_downloads_bandwidth_global_value(tr::now,
+				lt_rate, BandwidthLimitText(settings.managedBandwidthLimit()));
+			summary += u"\n"_q + tr::lng_downloads_bandwidth_account_rate(tr::now,
+				lt_rate, speedText(manager.managedNetworkSpeed(_account)));
 		} else if (!settings.activation().enabled) {
 			summary = tr::lng_downloads_resumable_disabled(tr::now);
 		} else if (rate > 0) {
@@ -293,6 +299,9 @@ private:
 		_menu->addAction(tr::lng_downloads_select_visible(tr::now), [=] {
 			_inner->selectAllResults();
 		}, &st::menuIconSelect);
+		_menu->addAction(tr::lng_downloads_bandwidth_global(tr::now), [=] {
+			EditGlobalBandwidth(_controller->parentController());
+		}, &st::menuIconDownload);
 		if (Core::App().downloadSettings().advancedQueueMode()) {
 			using Managed = Data::ManagedQueueAction;
 			auto held = std::vector<Id>();
@@ -330,6 +339,15 @@ private:
 		add(Action::Pause, tr::lng_downloads_pause_selected(tr::now), &st::menuIconDownload);
 		add(Action::Resume, tr::lng_downloads_resume_selected(tr::now), &st::menuIconDownload);
 		add(Action::Cancel, tr::lng_downloads_cancel_selected(tr::now), &st::menuIconCancel);
+		const auto editable = ranges::count_if(_selected, [&](const auto &id) {
+			const auto view = Core::App().downloadManager().pendingView(id);
+			return view && view->queueEditable;
+		});
+		if (editable) {
+			_menu->addAction(CountLabel(tr::lng_downloads_bandwidth_file(tr::now), int(editable)), [=] {
+				EditDownloadBandwidth(_controller->parentController(), _selected);
+			}, &st::menuIconDownload);
+		}
 		using Managed = Data::ManagedQueueAction;
 		const auto enabled = Core::App().downloadSettings().advancedQueueMode().has_value();
 		for (const auto action : { Managed::Now, Managed::Hold, Managed::Release, Managed::Retry,

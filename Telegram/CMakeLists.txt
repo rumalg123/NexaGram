@@ -2155,6 +2155,7 @@ PRIVATE
     storage/download_manager_mtproto.cpp
     storage/download_manager_mtproto.h
     storage/download_scheduling.h
+    storage/download_bandwidth.h
     storage/file_download.cpp
     storage/file_download.h
     storage/file_download_mtproto.cpp

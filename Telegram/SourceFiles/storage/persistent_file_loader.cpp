@@ -62,6 +62,7 @@ struct PersistentFileLoader::Persistent {
 	int64 ready = 0;
 	int64 committed = 0;
 	DownloadRate rate;
+	DownloadBandwidthMeter usefulRate;
 	DownloadIssue issue = DownloadIssue::None;
 	bool checkpointQueued = false;
 };
@@ -219,7 +220,8 @@ std::optional<DownloadTransferView> PersistentFileLoader::persistentTransferView
 		.written = state.ready,
 		.committed = state.committed,
 		.bytesPerSecond = (status == DownloadStatus::Downloading)
-			? state.rate.rate(crl::now()) : 0,
+			? (state.job.queue ? state.usefulRate.speed(crl::now()) : state.rate.rate(crl::now()))
+			: 0,
 	};
 }
 
@@ -277,6 +279,7 @@ void PersistentFileLoader::openPersistent(bool resume) {
 	state.state = Persistent::State::Opening;
 	state.issue = DownloadIssue::None;
 	state.rate = {};
+	state.usefulRate.reset();
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	state.requests.invalidate();
 	const auto generation = state.requests.generation();
@@ -568,7 +571,8 @@ void PersistentFileLoader::publishPersistent() {
 bool PersistentFileLoader::feedPersistentPart(
 		int64 offset,
 		const QByteArray &bytes,
-		bool network) {
+		bool network,
+		bool sharedPlayback) {
 	if (!persistentCanSuspend()) {
 		return false;
 	}
@@ -593,8 +597,17 @@ bool PersistentFileLoader::feedPersistentPart(
 			qInfo() << "Persistent download" << state.id
 				<< "accepted write offset" << offset << "written bytes" << size;
 		}
-		if (network && size > state.ready) {
-			state.rate.accept(size - state.ready, crl::now());
+		if (size > state.ready) {
+			const auto delta = size - state.ready;
+			const auto now = crl::now();
+			if (state.job.queue) {
+				state.usefulRate.add(delta, now);
+				Test::DownloadJobEvent(&session(), state.id, sharedPlayback
+					? "bandwidth_useful_shared" : network
+					? "bandwidth_useful_network" : "bandwidth_useful_cache", delta);
+			} else if (network) {
+				state.rate.accept(delta, now);
+			}
 		}
 		state.ready = size;
 		state.committed = committed;

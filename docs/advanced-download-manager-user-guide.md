@@ -39,6 +39,27 @@ select a folder. Check the summary when part of the selection is excluded.
 Each account has room for up to 64 pending records. NexaGram assigns unique
 names to files that would otherwise collide. Protected items are excluded.
 
+## Speed limits and statistics
+
+Open **Global managed speed limit** under Advanced Download Manager settings
+or from the Downloads filter menu. Choose **Unlimited**, a preset, or a
+custom whole number in KiB/s or MiB/s. The finite range is 32 KiB/s to
+256 MiB/s. The global cap applies across accounts. For an individual cap,
+use **Set file speed limit** in the row or selection menu. Individual caps
+take effect after saving. A file must satisfy both of its applicable caps.
+
+Downloads shows managed network speed across accounts and for the current
+account. The rate in a row measures that file's useful progress, which can
+include data reused from cache or playback. **Bandwidth limited** means
+the transfer is waiting for payload credit or a rate-limited request slot.
+Very low speeds may deliver one chunk every few seconds. The ETA appears
+after enough useful progress has been observed.
+
+The caps apply to managed document saves. Playback, automatic caching,
+ordinary downloads, independent HTTP downloads, uploads, exports and
+updates retain their native rates. Existing managed jobs finishing after
+opt-out still use the configured caps. Both preferences survive restart.
+
 ## Accounts and recovery
 
 Downloads shows the current account. Its header also shows the application

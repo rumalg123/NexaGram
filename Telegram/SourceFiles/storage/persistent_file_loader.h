@@ -50,7 +50,8 @@ protected:
 	bool preservePersistentOnDestruction();
 	[[nodiscard]] bool persistentCanRequest(int limit) const;
 	[[nodiscard]] int64 takePersistentOffset();
-	bool feedPersistentPart(int64 offset, const QByteArray &bytes, bool network = true);
+	bool feedPersistentPart(
+		int64 offset, const QByteArray &bytes, bool network = true, bool sharedPlayback = false);
 	void failPersistent(PersistentFileSink::Result result);
 
 private:
