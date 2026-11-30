@@ -88,6 +88,7 @@ include(cmake/test_text_contracts.cmake)
 include(cmake/test_wallet_card_tint.cmake)
 include(cmake/test_wallet_phrase_shares.cmake)
 include(cmake/test_persistent_file_sink.cmake)
+include(cmake/test_bulk_member_policy.cmake)
 
 set_target_properties(Telegram PROPERTIES AUTOMOC ON)
 
@@ -165,6 +166,7 @@ PRIVATE
     api/api_chat_invite.h
     api/api_chat_links.cpp
     api/api_chat_links.h
+    api/api_bulk_member_policy.h
     api/api_chat_participants.cpp
     api/api_chat_participants.h
     api/api_cloud_password.cpp

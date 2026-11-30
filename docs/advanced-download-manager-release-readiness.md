@@ -54,6 +54,16 @@ attachment traces or legacy application logs are required for distribution.
 
 ## Beta rollout
 
+The next candidate is Windows-only. It also includes searchable bulk
+member and subscriber removal. Validate it in disposable communities
+with consenting accounts before approving the beta. Required gates
+include permissions, confirmation, history retention, sequential
+requests, Stop Remaining and authoritative reconciliation. The combined
+candidate also needs Debug and Release builds, both download fixture
+selectors, the full download regression suite, the bulk member policy
+fixture and the M8 product matrix after upstream integration.
+[Bulk member validation](bulk-member-management-validation-windows.md)
+
 After the Windows gates pass and integration is approved, start with a
 small Windows x64 opt-in cohort with profiles backed up before first
 use. Keep the feature disabled by default. Request reports for migrated
@@ -80,6 +90,11 @@ disk protection can hold a save until space is available. Improved
 handling of reconnection, temporary storage loss and shutdown helps
 preserve progress. Telegram restrictions and available storage still
 affect how many downloads can proceed.
+
+Authorized moderators can search members and subscribers, apply the
+existing filters and remove a reviewed selection in one confirmed
+operation. The progress view reports individual outcomes by category and
+offers Stop Remaining.
 
 ## Signoff record
 

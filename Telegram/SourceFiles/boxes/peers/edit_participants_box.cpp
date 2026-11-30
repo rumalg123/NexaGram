@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/generic_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/vertical_list.h"
@@ -49,6 +50,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_chat.h"
 #include "styles/style_menu_icons.h"
+
+#include <QtCore/QStringList>
 
 namespace {
 
@@ -60,6 +63,17 @@ constexpr auto kParticipantsFirstPageCount = 16;
 constexpr auto kParticipantsPerPage = 200;
 constexpr auto kSortByOnlineDelay = crl::time(1000);
 constexpr auto kFilteredMemberRequestDelay = crl::time(350);
+
+QString BulkSummaryText(const Api::BulkMemberSummary &counts) {
+	return tr::lng_bulk_member_summary(tr::now,
+		lt_requested, QString::number(counts.requested),
+		lt_removed, QString::number(counts.removed),
+		lt_absent, QString::number(counts.absent),
+		lt_skipped, QString::number(counts.skipped),
+		lt_failed, QString::number(counts.failed),
+		lt_uncertain, QString::number(counts.uncertain),
+		lt_stopped, QString::number(counts.stopped));
+}
 
 [[nodiscard]] bool SupportsMemberTags(not_null<PeerData*> peer) {
 	const auto channel = peer->asChannel();
@@ -1148,6 +1162,7 @@ ParticipantsBoxController::ParticipantsBoxController(
 , _api(&_peer->session().mtp())
 , _role(role)
 , _additional(peer, _role) {
+	_bulkTimer.setCallback([=] { removeNextBulk(); });
 	subscribeToMigration();
 	if (_role == Role::Profile) {
 		setupListChangeViewers();
@@ -1289,6 +1304,9 @@ void ParticipantsBoxController::Start(
 				controller->addNewItem();
 			});
 		}
+		if (role == Role::Members) {
+			controller->initBulkControls(box);
+		}
 	};
 	navigation->parentController()->show(
 		Box<PeerListBox>(std::move(controller), initBox));
@@ -1314,6 +1332,9 @@ void ParticipantsBoxController::StartFiltered(
 					MemberFilter::Bots,
 					MemberFilter::Deleted,
 				};
+				if (index < 0 || index >= int(kFilters.size())) {
+					return;
+				}
 				const auto filter = kFilters[index];
 				crl::on_main(window, [=] { OpenFiltered(navigation, peer, filter); });
 			},
@@ -1334,24 +1355,8 @@ void ParticipantsBoxController::OpenFiltered(
 	navigation->parentController()->show(Box<PeerListBox>(
 		std::move(controller),
 		[=](not_null<PeerListBox*> list) {
-			list->addButton(tr::lng_filter_members_remove_selected(), [=] {
-				raw->removeCheckedFiltered();
-			});
 			list->addButton(tr::lng_close(), [=] { list->closeBox(); });
-			list->addLeftButton(tr::lng_filter_members_select_shown(), [=] {
-				if (raw->_removingFiltered) {
-					return;
-				}
-				const auto delegate = raw->delegate();
-				const auto count = delegate->peerListFullRowsCount();
-				for (auto i = 0; i != count; ++i) {
-					const auto row = delegate->peerListRowAt(i);
-					if (!delegate->peerListIsRowChecked(row)
-						&& raw->canRemoveFiltered(row->peer())) {
-						delegate->peerListSetRowChecked(row, true);
-					}
-				}
-			});
+			raw->initBulkControls(list);
 		}));
 }
 
@@ -1370,115 +1375,337 @@ bool ParticipantsBoxController::matchesMemberFilter(
 		&& (user->isBot() == (_memberFilter == MemberFilter::Bots));
 }
 
-bool ParticipantsBoxController::canRemoveFiltered(
-		not_null<PeerData*> peer) const {
-	const auto user = peer->asUser();
-	return user
-		&& !_peer->session().frozen()
-		&& !user->isSelf()
-		&& !_additional.isCreator(user)
-		&& !_additional.adminRights(user).has_value()
-		&& _additional.canRemoveParticipant(peer);
+bool ParticipantsBoxController::canStartBulk() const {
+	if (_role != Role::Members || session().frozen()) {
+		return false;
+	} else if (const auto chat = _peer->asChat()) {
+		return chat->amIn() && (chat->canBanMembers() || !chat->invitedByMe.empty());
+	} else if (const auto channel = _peer->asChannel()) {
+		return (channel->isMegagroup() || channel->isBroadcast()) && !channel->isForbidden()
+			&& channel->canViewMembers() && channel->canBanMembers();
+	}
+	return false;
 }
 
-void ParticipantsBoxController::removeCheckedFiltered() {
-	auto peers = std::vector<not_null<PeerData*>>();
-	const auto count = delegate()->peerListFullRowsCount();
-	for (auto i = 0; i != count; ++i) {
-		const auto row = delegate()->peerListRowAt(i);
-		if (delegate()->peerListIsRowChecked(row)) {
-			peers.push_back(row->peer());
+bool ParticipantsBoxController::canRemoveFiltered(not_null<PeerData*> peer) const {
+	const auto user = peer->asUser();
+	if (!user || !canStartBulk() || user->isSelf() || _additional.isCreator(user)
+		|| _additional.adminRights(user) || _additional.isExternal(user)
+		|| _additional.isKicked(user) || !_additional.infoLoaded(user)) {
+		return false;
+	}
+	if (const auto chat = _peer->asChat()) {
+		if (chat->noParticipantInfo() || !chat->participants.contains(user)
+			|| chat->admins.contains(user) || chat->creator == peerToUser(user->id)) {
+			return false;
 		}
 	}
-	confirmFilteredRemoval(std::move(peers));
+	return _additional.canRemoveParticipant(user);
 }
 
-void ParticipantsBoxController::confirmFilteredRemoval(
-		std::vector<not_null<PeerData*>> peers) {
-	if (_removingFiltered) {
+void ParticipantsBoxController::initBulkControls(not_null<PeerListBox*> box) {
+	if (!canStartBulk()) {
 		return;
 	}
-	std::erase_if(peers, [=](not_null<PeerData*> peer) {
-		return !delegate()->peerListFindRow(peer->id.value)
-			|| !matchesMemberFilter(peer)
-			|| !canRemoveFiltered(peer);
+	_bulkList = box;
+	box->addLeftButton(tr::lng_bulk_member_actions(), [=] { showBulkMenu(); });
+	box->appendQueryChangedCallback([=](QString) {
+		crl::on_main(this, [=] { updateBulkSelection(); });
 	});
-	if (peers.empty()) {
+}
+
+void ParticipantsBoxController::showBulkMenu() {
+	_bulkMenu = base::make_unique_q<Ui::PopupMenu>(_bulkList, st::popupMenuWithIcons);
+	const auto add = [&](QString title, Fn<void()> action) {
+		_bulkMenu->addAction(std::move(title), std::move(action));
+	};
+	if (_bulkRemoval) {
+		add(tr::lng_bulk_member_stop(tr::now), [=] {
+			if (_bulkRemoval) {
+				_bulkRemoval->queue.stop();
+				updateBulkSelection();
+				removeNextBulk();
+			}
+		});
+	} else {
+		if (!_selectingBulk && canStartBulk()) {
+			add(tr::lng_bulk_member_begin(tr::now), [=] {
+				_selectingBulk = true;
+				rebuildRowTypes();
+			});
+		} else if (_selectingBulk) {
+			add(tr::lng_filter_members_select_shown(tr::now), [=] {
+				for (const auto row : _bulkList->shownRows()) {
+					if (_bulkSelected.size() >= Api::kBulkMemberLimit) {
+						Ui::Toast::Show(tr::lng_bulk_member_limit(tr::now, lt_total,
+							QString::number(Api::kBulkMemberLimit)));
+						break;
+					}
+					if (canRemoveFiltered(row->peer())) {
+						_bulkSelected.emplace(row->peer()->id);
+					}
+				}
+				updateBulkSelection();
+			});
+			add(tr::lng_bulk_member_clear(tr::now), [=] { clearBulkSelection(); });
+			add(tr::lng_bulk_member_review(tr::now), [=] {
+				if (!_bulkSelected.empty()) {
+					showBox(Ui::MakeInformBox(bulkSelectionPreview(Api::kBulkMemberLimit)));
+				}
+			});
+			add(tr::lng_filter_members_remove_selected(tr::now), [=] { confirmBulkRemoval(); });
+			add(tr::lng_bulk_member_exit(tr::now), [=] {
+				clearBulkSelection();
+				_selectingBulk = false;
+				rebuildRowTypes();
+			});
+		}
+		_bulkMenu->addSeparator();
+		add(tr::lng_bulk_member_all(tr::now), [=] { setMemberFilter(MemberFilter::None); });
+		add(tr::lng_filter_members_regular(tr::now), [=] { setMemberFilter(MemberFilter::Members); });
+		add(tr::lng_filter_members_bots(tr::now), [=] { setMemberFilter(MemberFilter::Bots); });
+		add(tr::lng_filter_members_deleted(tr::now), [=] { setMemberFilter(MemberFilter::Deleted); });
+	}
+	_bulkMenu->popup(_bulkList->mapToGlobal(QPoint(0, _bulkList->height())));
+}
+
+void ParticipantsBoxController::setMemberFilter(MemberFilter filter) {
+	if (_memberFilter == filter || _bulkRemoval) {
+		return;
+	}
+	_bulkList->clearSearchQuery();
+	_memberFilter = filter;
+	unload();
+	delegate()->peerListSetTitle([&] {
+		switch (filter) {
+		case MemberFilter::Members: return tr::lng_filter_members_regular();
+		case MemberFilter::Bots: return tr::lng_filter_members_bots();
+		case MemberFilter::Deleted: return tr::lng_filter_members_deleted();
+		case MemberFilter::None:
+			return (_peer->isChannel() && !_peer->isMegagroup())
+				? tr::lng_profile_subscribers_section()
+				: tr::lng_profile_participants_section();
+		}
+		Unexpected("Member filter.");
+	}());
+	rebuild();
+}
+
+void ParticipantsBoxController::toggleBulkRow(not_null<PeerListRow*> row, bool checked) {
+	if (!checked) {
+		_bulkSelected.remove(row->peer()->id);
+	} else if (canRemoveFiltered(row->peer())) {
+		if (_bulkSelected.size() == Api::kBulkMemberLimit) {
+			Ui::Toast::Show(tr::lng_bulk_member_limit(tr::now, lt_total,
+				QString::number(Api::kBulkMemberLimit)));
+		} else {
+			_bulkSelected.emplace(row->peer()->id);
+		}
+	}
+	updateBulkSelection();
+}
+
+void ParticipantsBoxController::clearBulkSelection() {
+	_bulkSelected.clear();
+	for (auto i = 0; i != delegate()->peerListFullRowsCount(); ++i) {
+		const auto row = delegate()->peerListRowAt(i);
+		if (row->checked()) {
+			delegate()->peerListSetRowChecked(row, false);
+		}
+	}
+	updateBulkSelection();
+}
+
+int ParticipantsBoxController::hiddenBulkSelection() const {
+	const auto rows = _bulkList->shownRows();
+	return int(_bulkSelected.size()) - int(ranges::count_if(rows, [&](not_null<PeerListRow*> row) {
+		return _bulkSelected.contains(row->peer()->id);
+	}));
+}
+
+void ParticipantsBoxController::updateBulkSelection() {
+	if (!_bulkList) {
+		return;
+	} else if (_selectingBulk) {
+		for (const auto row : _bulkList->shownRows()) {
+			const auto checked = _bulkSelected.contains(row->peer()->id);
+			if (row->checked() != checked) {
+				delegate()->peerListSetRowChecked(row, checked);
+			}
+		}
+	}
+	const auto wait = _bulkRemoval
+		? session().api().chatParticipants().bulkKickWaitUntil() - crl::now()
+		: 0;
+	auto text = QString();
+	if (_bulkRemoval && wait > 0 && !_bulkRemoval->queue.stopping()) {
+		text = tr::lng_bulk_member_wait(tr::now, lt_total, QString::number((wait + 999) / 1000));
+	} else if (_bulkRemoval) {
+		const auto &counts = _bulkRemoval->queue.summary();
+		text = tr::lng_bulk_member_progress(tr::now,
+			lt_processed, QString::number(counts.processed()),
+			lt_requested, QString::number(counts.requested),
+			lt_removed, QString::number(counts.removed),
+			lt_remaining, QString::number(counts.requested - counts.processed()));
+	} else if (_selectingBulk) {
+		text = tr::lng_bulk_member_selected(tr::now,
+			lt_total, QString::number(_bulkSelected.size()),
+			lt_hidden, QString::number(hiddenBulkSelection()));
+	}
+	delegate()->peerListSetAdditionalTitle(rpl::single(std::move(text)));
+}
+
+QString ParticipantsBoxController::bulkSelectionPreview(int limit) const {
+	auto lines = QStringList();
+	for (const auto id : _bulkSelected) {
+		if (lines.size() == limit) {
+			lines.push_back(tr::lng_bulk_member_more(tr::now, lt_total,
+				QString::number(_bulkSelected.size() - lines.size())));
+			break;
+		}
+		const auto peer = session().data().peerLoaded(id);
+		const auto username = peer ? peer->username() : QString();
+		lines.push_back(!peer ? tr::lng_bulk_member_unavailable(tr::now) : username.isEmpty()
+			? peer->name().simplified()
+			: peer->name().simplified() + u" (@"_q + username + u")"_q);
+	}
+	return lines.join(u'\n');
+}
+
+void ParticipantsBoxController::confirmBulkRemoval() {
+	if (_bulkRemoval || !canStartBulk()) {
+		return;
+	}
+	auto eligible = std::vector<quint64>();
+	for (const auto id : _bulkSelected) {
+		if (const auto peer = session().data().peerLoaded(id); peer && canRemoveFiltered(peer)) {
+			eligible.push_back(id.value);
+		}
+	}
+	if (eligible.empty()) {
 		Ui::Toast::Show(tr::lng_filter_members_no_selection(tr::now));
 		return;
 	}
 	const auto target = _peer->id;
+	const auto excluded = int(_bulkSelected.size() - eligible.size());
+	const auto text = tr::lng_bulk_member_confirm(tr::now,
+		lt_community, _peer->name(),
+		lt_requested, QString::number(_bulkSelected.size()),
+		lt_eligible, QString::number(eligible.size()),
+		lt_skipped, QString::number(excluded),
+		lt_hidden, QString::number(hiddenBulkSelection()))
+		+ u"\n\n"_q + (_peer->isChannel() ? tr::lng_bulk_member_channel_effect(tr::now)
+			: tr::lng_bulk_member_chat_effect(tr::now))
+		+ u" "_q + tr::lng_bulk_member_stop_effect(tr::now)
+		+ u"\n\n"_q + bulkSelectionPreview(10);
 	showBox(Ui::MakeConfirmBox({
-		.text = tr::lng_filter_members_confirm(
-			tr::now,
-			lt_count,
-			peers.size()),
-		.confirmed = crl::guard(this, [=](Fn<void()> close) {
+		.text = text,
+		.confirmed = crl::guard(this, [=, eligible = std::move(eligible)](Fn<void()> close) {
 			close();
-			if (_removingFiltered || _peer->id != target) {
+			if (_bulkRemoval || _peer->id != target || !canStartBulk()) {
 				return;
 			}
-			_filteredRemoval = peers;
-			_filteredTarget = target;
-			_filteredRemoved = _filteredFailed = 0;
-			_removingFiltered = true;
-			delegate()->peerListSetAdditionalTitle(
-				tr::lng_filter_members_removing());
+			auto lease = session().api().chatParticipants().acquireBulkKick();
+			if (!lease) {
+				Ui::Toast::Show(tr::lng_bulk_member_busy(tr::now));
+				return;
+			}
+			_bulkRemoval.emplace(BulkRemoval{
+				target, std::move(lease), Api::BulkMemberQueue(eligible, excluded),
+			});
+			_bulkList->clearSearchQuery();
 			if (const auto id = base::take(_loadRequestId)) {
 				_api.request(id).cancel();
 			}
-			removeNextFiltered();
+			removeNextBulk();
 		}),
-		.confirmText = tr::lng_box_remove(),
+		.confirmText = tr::lng_filter_members_remove_selected(),
 	}));
 }
 
-void ParticipantsBoxController::removeNextFiltered() {
-	while (!_filteredRemoval.empty()) {
-		const auto peer = _filteredRemoval.back();
-		_filteredRemoval.pop_back();
-		if (_peer->id != _filteredTarget
-			|| !delegate()->peerListFindRow(peer->id.value)
-			|| !matchesMemberFilter(peer)
-			|| !canRemoveFiltered(peer)) {
-			++_filteredFailed;
-			continue;
+void ParticipantsBoxController::removeNextBulk() {
+	using Result = Api::BulkMemberResult;
+	if (!_bulkRemoval || _bulkRemoval->queue.active()) {
+		return;
+	}
+	auto &batch = *_bulkRemoval;
+	if (_peer->id != batch.community || !canStartBulk()) {
+		batch.queue.stop();
+	}
+	if (batch.queue.finished()) {
+		finishBulkRemoval();
+		return;
+	}
+	auto &api = session().api().chatParticipants();
+	if (const auto wait = api.bulkKickWaitUntil() - crl::now(); wait > 0) {
+		updateBulkSelection();
+		_bulkTimer.callOnce(std::min(wait, crl::time(1000)));
+		return;
+	}
+	const auto id = batch.queue.take();
+	const auto target = batch.community;
+	const auto lease = std::weak_ptr(batch.lease);
+	const auto done = crl::guard(this, [=](Result result) {
+		if (!_bulkRemoval || _bulkRemoval->lease != lease.lock()
+			|| !_bulkRemoval->queue.settle(id, result)) {
+			return;
 		}
-		const auto done = crl::guard(this, [=](bool removed) {
-			if (removed) {
-				++_filteredRemoved;
-				if (_peer->id == _filteredTarget) {
+		if (result == Result::Removed || result == Result::Absent) {
+			_bulkSelected.remove(PeerId(id));
+			if (_peer->id == target) {
+				if (const auto peer = session().data().peerLoaded(PeerId(id))) {
 					removeRow(peer);
 					refreshRows();
 				}
-			} else {
-				++_filteredFailed;
 			}
-			base::call_delayed(kFilteredMemberRequestDelay, crl::guard(this, [=] {
-				removeNextFiltered();
-			}));
-		});
-		auto &api = _peer->session().api().chatParticipants();
-		if (const auto chat = _peer->asChat()) {
-			api.kick(chat, peer, done);
-		} else if (const auto channel = _peer->asChannel()) {
-			const auto rights = _additional.restrictedRights(peer);
-			api.kick(channel, peer, rights ? *rights : ChatRestrictionsInfo(), done);
 		}
+		updateBulkSelection();
+		_bulkTimer.callOnce(kFilteredMemberRequestDelay);
+	});
+	const auto peer = session().data().peerLoaded(PeerId(id));
+	const auto user = peer ? peer->asUser() : nullptr;
+	if (!user || !canRemoveFiltered(user)) {
+		done(Result::Skipped);
 		return;
 	}
-	_removingFiltered = false;
-	delegate()->peerListSetAdditionalTitle(rpl::single(QString()));
-	Ui::Toast::Show(tr::lng_filter_members_removed_result(
-		tr::now,
-		lt_removed,
-		QString::number(_filteredRemoved),
-		lt_failed,
-		QString::number(_filteredFailed)));
-	if (_filteredRemoved && _peer->isChannel()) {
+	const auto weak = base::make_weak(this);
+	api.kickForBulk(batch.lease, _peer, user, [=]() -> std::optional<Result> {
+		const auto self = weak.get();
+		if (!self || !self->_bulkRemoval || self->_bulkRemoval->lease != lease.lock()
+			|| self->_bulkRemoval->queue.stopping()) {
+			return Result::Stopped;
+		} else if (self->_peer->id != target || !self->canStartBulk()) {
+			return Result::AccessLost;
+		} else if (!self->canRemoveFiltered(user)) {
+			return Result::Skipped;
+		}
+		return std::nullopt;
+	}, done);
+	updateBulkSelection();
+}
+
+void ParticipantsBoxController::finishBulkRemoval() {
+	const auto counts = _bulkRemoval->queue.summary();
+	const auto target = _bulkRemoval->community;
+	_bulkRemoval.reset();
+	_bulkTimer.cancel();
+	updateBulkSelection();
+	if (_peer->id == target && counts.absent) {
+		_peer->updateFullForced();
+	}
+	if (_peer->id == target && _peer->isChannel() && (counts.removed || counts.absent)) {
 		unload();
 		rebuild();
 	}
+	const auto text = BulkSummaryText(counts);
+	showBox(Box([=](not_null<Ui::GenericBox*> box) {
+		box->setTitle(tr::lng_bulk_member_result());
+		box->addRow(object_ptr<Ui::FlatLabel>(box, text));
+		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
+		box->addLeftButton(tr::lng_bulk_member_copy(), [=] {
+			TextUtilities::SetClipboardText(TextForMimeData::Simple(text));
+		});
+	}));
 }
 
 void ParticipantsBoxController::addNewItem() {
@@ -1543,11 +1770,19 @@ void ParticipantsBoxController::addNewParticipants() {
 
 void ParticipantsBoxController::peerListSearchAddRow(
 		not_null<PeerData*> peer) {
+	if (!matchesMemberFilter(peer)) {
+		return;
+	}
 	PeerListController::peerListSearchAddRow(peer);
 	if (_role == Role::Restricted
 		&& delegate()->peerListFullRowsCount() > 0) {
 		setDescriptionText(QString());
 	}
+}
+
+void ParticipantsBoxController::peerListSearchRefreshRows() {
+	PeerListController::peerListSearchRefreshRows();
+	updateBulkSelection();
 }
 
 std::unique_ptr<PeerListRow> ParticipantsBoxController::createSearchRow(
@@ -1716,9 +1951,7 @@ void ParticipantsBoxController::prepare() {
 			delegate()->peerListSetAboveWidget(validator.createButton());
 		}
 	}
-	delegate()->peerListSetSearchMode((_memberFilter == MemberFilter::None)
-		? PeerListSearchMode::Enabled
-		: PeerListSearchMode::Disabled);
+	delegate()->peerListSetSearchMode(PeerListSearchMode::Enabled);
 	delegate()->peerListSetTitle(std::move(title));
 	setDescriptionText(tr::lng_contacts_loading(tr::now));
 	setSearchNoResultsText(tr::lng_blocked_list_not_found(tr::now));
@@ -1979,10 +2212,9 @@ void ParticipantsBoxController::rebuildRowTypes() {
 }
 
 void ParticipantsBoxController::loadMoreRows() {
-	if (_removingFiltered) {
+	if (_bulkRemoval) {
 		return;
-	} else if (_memberFilter == MemberFilter::None
-		&& searchController()
+	} else if (searchController()
 		&& searchController()->loadMoreRows()) {
 		return;
 	} else if (!_peer->isChannel() || _loadRequestId || _allLoaded) {
@@ -2153,11 +2385,9 @@ bool ParticipantsBoxController::feedMegagroupLastParticipants() {
 
 void ParticipantsBoxController::rowClicked(not_null<PeerListRow*> row) {
 	const auto participant = row->peer();
-	if (_memberFilter != MemberFilter::None && canRemoveFiltered(participant)) {
-		if (!_removingFiltered) {
-			delegate()->peerListSetRowChecked(
-				row,
-				!delegate()->peerListIsRowChecked(row));
+	if (_selectingBulk) {
+		if (!_bulkRemoval) {
+			toggleBulkRow(row, !_bulkSelected.contains(participant->id));
 		}
 		return;
 	}
@@ -2204,6 +2434,10 @@ void ParticipantsBoxController::rowRightActionClicked(
 void ParticipantsBoxController::rowElementClicked(
 		not_null<PeerListRow*> row,
 		int element) {
+	if (_selectingBulk) {
+		rowClicked(row);
+		return;
+	}
 	const auto participant = row->peer();
 	const auto user = participant->asUser();
 	const auto memberRow = static_cast<Row*>(row.get());
@@ -2244,6 +2478,9 @@ void ParticipantsBoxController::rowElementClicked(
 base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 		QWidget *parent,
 		not_null<PeerListRow*> row) {
+	if (_selectingBulk) {
+		return nullptr;
+	}
 	const auto channel = _peer->asChannel();
 	const auto participant = row->peer();
 	const auto user = participant->asUser();
@@ -2547,8 +2784,7 @@ void ParticipantsBoxController::editRestrictedDone(
 }
 
 void ParticipantsBoxController::kickParticipant(not_null<PeerData*> participant) {
-	if (_memberFilter != MemberFilter::None) {
-		confirmFilteredRemoval({ participant });
+	if (_memberFilter != MemberFilter::None && !canRemoveFiltered(participant)) {
 		return;
 	}
 	const auto user = participant->asUser();
@@ -2577,7 +2813,7 @@ void ParticipantsBoxController::kickParticipant(not_null<PeerData*> participant)
 		}
 	};
 
-	if (user && user->isInaccessible()) {
+	if (user && user->isInaccessible() && _memberFilter == MemberFilter::None) {
 		return kick();
 	}
 	const auto text = ((_peer->isChat() || _peer->isMegagroup())
@@ -2771,6 +3007,9 @@ auto ParticipantsBoxController::computeType(
 	if (user) {
 		result.rank = _additional.memberRank(user);
 	}
+	if (_selectingBulk) {
+		return result;
+	}
 
 	const auto chat = _peer->asChat();
 	const auto channel = _peer->asChannel();
@@ -2912,6 +3151,14 @@ void ParticipantsBoxController::subscribeToMigration() {
 void ParticipantsBoxController::migrate(
 		not_null<ChatData*> chat,
 		not_null<ChannelData*> channel) {
+	if (_bulkList) {
+		if (_bulkRemoval) {
+			_bulkRemoval->queue.stop();
+			_bulkTimer.callOnce(crl::time(1));
+		}
+		clearBulkSelection();
+		_selectingBulk = false;
+	}
 	_peer = channel;
 	_additional.migrate(chat, channel);
 	subscribeToCreatorChange(channel);
@@ -2972,6 +3219,7 @@ void ParticipantsBoxController::fullListRefresh() {
 void ParticipantsBoxController::refreshRows() {
 	_fullCountValue = delegate()->peerListFullRowsCount();
 	delegate()->peerListRefreshRows();
+	updateBulkSelection();
 }
 
 int ParticipantsBoxController::memberRoleTier(
@@ -3110,8 +3358,9 @@ ParticipantsBoxSearchController::ParticipantsBoxSearchController(
 }
 
 void ParticipantsBoxSearchController::searchQuery(const QString &query) {
-	if (_query != query) {
-		_query = query;
+	auto normalized = (_role == Role::Members) ? Api::BulkMemberQuery(query) : query;
+	if (_query != normalized) {
+		_query = std::move(normalized);
 		_offset = 0;
 		_requestId = 0;
 		_allLoaded = false;

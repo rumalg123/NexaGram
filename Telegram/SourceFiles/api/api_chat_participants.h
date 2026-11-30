@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/timer.h"
+#include "api/api_bulk_member_policy.h"
 #include "data/data_chat_participant_status.h"
 #include "mtproto/sender.h"
 
@@ -127,15 +128,27 @@ public:
 		not_null<ChannelData*> channel,
 		Fn<void(const TLMembers&)> callback);
 
-	void kick(
+	mtpRequestId kick(
 		not_null<ChatData*> chat,
 		not_null<PeerData*> participant,
-		Fn<void(bool)> done = nullptr);
-	void kick(
+		Fn<void(bool)> done = nullptr,
+		Fn<void(const MTP::Error &)> failed = nullptr);
+	mtpRequestId kick(
 		not_null<ChannelData*> channel,
 		not_null<PeerData*> participant,
 		ChatRestrictionsInfo currentRights,
-		Fn<void(bool)> done = nullptr);
+		Fn<void(bool)> done = nullptr,
+		Fn<void(const MTP::Error &)> failed = nullptr);
+
+	struct BulkKickLease {};
+	[[nodiscard]] std::shared_ptr<BulkKickLease> acquireBulkKick();
+	[[nodiscard]] crl::time bulkKickWaitUntil() const;
+	void kickForBulk(
+		std::shared_ptr<BulkKickLease> lease,
+		not_null<PeerData*> community,
+		not_null<UserData*> user,
+		Fn<std::optional<BulkMemberResult>()> check,
+		Fn<void(BulkMemberResult)> done);
 	void unblock(
 		not_null<ChannelData*> channel,
 		not_null<PeerData*> participant);
@@ -191,6 +204,11 @@ private:
 		not_null<ChannelData*>,
 		not_null<PeerData*>>;
 	base::flat_map<KickRequest, mtpRequestId> _kickRequests;
+	base::flat_map<std::pair<not_null<ChatData*>, not_null<PeerData*>>, mtpRequestId> _chatKickRequests;
+	std::weak_ptr<BulkKickLease> _bulkKickLease;
+	std::shared_ptr<BulkKickLease> _bulkKickPendingLease;
+	base::Timer _bulkKickTimeout;
+	crl::time _bulkKickWaitUntil = 0;
 
 	struct Kicked {
 		rpl::variable<bool> value = false;

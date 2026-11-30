@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <rpl/variable.h>
 #include "base/timer.h"
 #include "base/weak_ptr.h"
+#include "api/api_chat_participants.h"
 #include "info/profile/info_profile_members_controllers.h"
 #include "mtproto/sender.h"
 
@@ -218,10 +219,11 @@ public:
 		not_null<PeerListRow*> row) override;
 	void loadMoreRows() override;
 	bool trackSelectedList() override {
-		return !_stories && _memberFilter == MemberFilter::None;
+		return !_stories && !_selectingBulk;
 	}
 
 	void peerListSearchAddRow(not_null<PeerData*> peer) override;
+	void peerListSearchRefreshRows() override;
 	std::unique_ptr<PeerListRow> createSearchRow(
 		not_null<PeerData*> peer) override;
 	std::unique_ptr<PeerListRow> createRestoredRow(
@@ -267,9 +269,24 @@ private:
 		MemberFilter filter);
 	[[nodiscard]] bool matchesMemberFilter(not_null<PeerData*> peer) const;
 	[[nodiscard]] bool canRemoveFiltered(not_null<PeerData*> peer) const;
-	void removeCheckedFiltered();
-	void confirmFilteredRemoval(std::vector<not_null<PeerData*>> peers);
-	void removeNextFiltered();
+	[[nodiscard]] bool canStartBulk() const;
+	void initBulkControls(not_null<PeerListBox*> box);
+	void showBulkMenu();
+	void setMemberFilter(MemberFilter filter);
+	void toggleBulkRow(not_null<PeerListRow*> row, bool checked);
+	void clearBulkSelection();
+	void updateBulkSelection();
+	[[nodiscard]] int hiddenBulkSelection() const;
+	[[nodiscard]] QString bulkSelectionPreview(int limit) const;
+	void confirmBulkRemoval();
+	void removeNextBulk();
+	void finishBulkRemoval();
+
+	struct BulkRemoval {
+		PeerId community = 0;
+		std::shared_ptr<Api::ChatParticipants::BulkKickLease> lease;
+		Api::BulkMemberQueue queue;
+	};
 
 	struct SavedState : SavedStateBase {
 		explicit SavedState(const ParticipantsAdditionalData &additional);
@@ -351,11 +368,12 @@ private:
 	MTP::Sender _api;
 	Role _role = Role::Admins;
 	MemberFilter _memberFilter = MemberFilter::None;
-	std::vector<not_null<PeerData*>> _filteredRemoval;
-	PeerId _filteredTarget = 0;
-	int _filteredRemoved = 0;
-	int _filteredFailed = 0;
-	bool _removingFiltered = false;
+	PeerListBox *_bulkList = nullptr;
+	bool _selectingBulk = false;
+	base::flat_set<PeerId> _bulkSelected;
+	base::unique_qptr<Ui::PopupMenu> _bulkMenu;
+	std::optional<BulkRemoval> _bulkRemoval;
+	base::Timer _bulkTimer;
 	int _offset = 0;
 	mtpRequestId _loadRequestId = 0;
 	mtpRequestId _adminsRequestId = 0;

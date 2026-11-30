@@ -753,47 +753,65 @@ void ChatParticipants::requestSelf(not_null<ChannelData*> channel) {
 	}).afterDelay(kSmallDelayMs).send();
 }
 
-void ChatParticipants::kick(
+mtpRequestId ChatParticipants::kick(
 		not_null<ChatData*> chat,
 		not_null<PeerData*> participant,
-		Fn<void(bool)> done) {
+		Fn<void(bool)> done,
+		Fn<void(const MTP::Error &)> failed) {
 	Expects(participant->isUser());
+	const auto kick = std::pair(chat, participant);
+	if (_chatKickRequests.contains(kick)) {
+		if (done) {
+			done(false);
+		}
+		return 0;
+	}
 
-	_api.request(MTPmessages_DeleteChatUser(
+	auto builder = _api.request(MTPmessages_DeleteChatUser(
 		MTP_flags(0),
 		chat->inputChat(),
 		participant->asUser()->inputUser()
-	)).done([=](const MTPUpdates &result) {
+	));
+	auto &request = builder.done([=](const MTPUpdates &result) {
+		_chatKickRequests.remove(kick);
 		chat->session().api().applyUpdates(result);
 		if (done) {
 			done(true);
 		}
-	}).fail([=] {
-		if (done) {
+	}).fail([=](const MTP::Error &error) {
+		_chatKickRequests.remove(kick);
+		if (failed) {
+			failed(error);
+		} else if (done) {
 			done(false);
 		}
-	}).send();
+	});
+	const auto requestId = failed ? request.handleAllErrors().send() : request.send();
+	_chatKickRequests.emplace(kick, requestId);
+	return requestId;
 }
 
-void ChatParticipants::kick(
+mtpRequestId ChatParticipants::kick(
 		not_null<ChannelData*> channel,
 		not_null<PeerData*> participant,
 		ChatRestrictionsInfo currentRights,
-		Fn<void(bool)> done) {
+		Fn<void(bool)> done,
+		Fn<void(const MTP::Error &)> failed) {
 	const auto kick = KickRequest(channel, participant);
 	if (_kickRequests.contains(kick)) {
 		if (done) {
 			done(false);
 		}
-		return;
+		return 0;
 	}
 
 	const auto rights = ChannelData::KickedRestrictedRights(participant);
-	const auto requestId = _api.request(MTPchannels_EditBanned(
+	auto builder = _api.request(MTPchannels_EditBanned(
 		channel->inputChannel(),
 		participant->input(),
 		RestrictionsToMTP(rights)
-	)).done([=](const MTPUpdates &result) {
+	));
+	auto &request = builder.done([=](const MTPUpdates &result) {
 		channel->session().api().applyUpdates(result);
 
 		_kickRequests.remove(KickRequest(channel, participant));
@@ -802,14 +820,144 @@ void ChatParticipants::kick(
 		if (done) {
 			done(true);
 		}
-	}).fail([this, kick, done] {
+	}).fail([this, kick, done, failed](const MTP::Error &error) {
 		_kickRequests.remove(kick);
-		if (done) {
+		if (failed) {
+			failed(error);
+		} else if (done) {
 			done(false);
 		}
-	}).send();
+	});
 
+	const auto requestId = failed ? request.handleAllErrors().send() : request.send();
 	_kickRequests.emplace(kick, requestId);
+	return requestId;
+}
+
+std::shared_ptr<ChatParticipants::BulkKickLease> ChatParticipants::acquireBulkKick() {
+	if (!_bulkKickLease.expired()) {
+		return {};
+	}
+	auto lease = std::make_shared<BulkKickLease>();
+	_bulkKickLease = lease;
+	return lease;
+}
+
+crl::time ChatParticipants::bulkKickWaitUntil() const {
+	return _bulkKickWaitUntil;
+}
+
+void ChatParticipants::kickForBulk(
+		std::shared_ptr<BulkKickLease> lease,
+		not_null<PeerData*> community,
+		not_null<UserData*> user,
+		Fn<std::optional<BulkMemberResult>()> check,
+		Fn<void(BulkMemberResult)> done) {
+	using Result = BulkMemberResult;
+	if (!lease || _bulkKickLease.lock() != lease || _bulkKickPendingLease
+		|| _bulkKickWaitUntil > crl::now()) {
+		done(Result::Stopped);
+		return;
+	}
+	if (const auto blocked = check()) {
+		done(*blocked);
+		return;
+	}
+	_bulkKickPendingLease = std::move(lease);
+	const auto complete = [=](Result result) {
+		_bulkKickTimeout.cancel();
+		_bulkKickPendingLease.reset();
+		if (result == Result::Uncertain) {
+			community->updateFullForced();
+		}
+		done(result);
+	};
+	const auto failed = [=](const MTP::Error &error) {
+		const auto type = QStringView(error.type());
+		if (const auto delay = BulkMemberFloodDelay(type)) {
+			_bulkKickWaitUntil = std::max(_bulkKickWaitUntil, crl::now() + crl::time(delay));
+			complete(Result::Failed);
+		} else if (type == u"USER_NOT_PARTICIPANT") {
+			complete(Result::Absent);
+		} else if (type == u"CHAT_ADMIN_REQUIRED" || type == u"CHANNEL_PRIVATE"
+			|| type == u"CHANNEL_INVALID" || type == u"CHAT_ID_INVALID"
+			|| type == u"CHAT_WRITE_FORBIDDEN" || type == u"USER_BANNED_IN_CHANNEL"
+			|| error.code() == 401) {
+			complete(Result::AccessLost);
+		} else if (error.code() < 0 || error.code() >= 500) {
+			complete(Result::Uncertain);
+		} else {
+			complete(Result::Failed);
+		}
+	};
+	const auto watchdog = [=](mtpRequestId id, bool mutation) {
+		if (!id) {
+			return;
+		}
+		_bulkKickTimeout.setCallback([=] {
+			_api.request(id).cancel();
+			if (mutation) {
+				if (const auto channel = community->asChannel()) {
+					_kickRequests.remove(KickRequest(channel, user));
+				} else if (const auto chat = community->asChat()) {
+					_chatKickRequests.remove({ chat, user });
+				}
+			}
+			complete(mutation ? Result::Uncertain : Result::Failed);
+		});
+		_bulkKickTimeout.callOnce(crl::time(30000));
+	};
+	const auto send = [=](ChatRestrictionsInfo oldRights) {
+		_bulkKickTimeout.cancel();
+		if (const auto blocked = check()) {
+			complete(*blocked);
+			return;
+		}
+		const auto kicked = [complete](bool ok) {
+			complete(ok ? Result::Removed : Result::Skipped);
+		};
+		const auto chat = community->asChat();
+		const auto id = chat ? kick(chat, user, kicked, failed)
+			: kick(community->asChannel(), user, oldRights, kicked, failed);
+		watchdog(id, true);
+	};
+	if (const auto chat = community->asChat()) {
+		watchdog(_api.request(MTPmessages_GetFullChat(chat->inputChat()))
+		.done([=](const MTPmessages_ChatFull &result) {
+			_session->api().processFullPeer(chat, result);
+			if (const auto blocked = check()) {
+				complete(*blocked);
+			} else if (chat->noParticipantInfo()) {
+				complete(Result::Skipped);
+			} else if (!chat->participants.contains(user)) {
+				complete(Result::Absent);
+			} else if (chat->admins.contains(user) || chat->creator == peerToUser(user->id)) {
+				complete(Result::Skipped);
+			} else {
+				send(ChatRestrictionsInfo());
+			}
+		}).fail(failed).handleAllErrors().send(), false);
+	} else if (const auto channel = community->asChannel()) {
+		watchdog(_api.request(MTPchannels_GetParticipant(channel->inputChannel(), user->input()))
+		.done([=](const MTPchannels_ChannelParticipant &result) {
+			const auto &data = result.c_channels_channelParticipant();
+			_session->data().processUsers(data.vusers());
+			_session->data().processChats(data.vchats());
+			const auto member = ChatParticipant(data.vparticipant(), channel);
+			using Type = ChatParticipant::Type;
+			if (member.id() != user->id || member.isCreatorOrAdmin()) {
+				complete(Result::Skipped);
+			} else if (member.type() == Type::Left || member.isKicked()) {
+				complete(Result::Absent);
+			} else if (member.type() == Type::Member || member.type() == Type::Restricted) {
+				send(member.restrictions());
+			} else {
+				complete(Result::Skipped);
+			}
+		}).fail(failed).handleAllErrors().send(), false);
+	} else {
+		complete(Result::AccessLost);
+	}
 }
 
 void ChatParticipants::unblock(

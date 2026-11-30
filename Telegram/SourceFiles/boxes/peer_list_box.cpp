@@ -253,6 +253,16 @@ void PeerListBox::searchQueryChanged(const QString &query) {
 	refreshSectionIndex();
 }
 
+std::vector<not_null<PeerListRow*>> PeerListBox::shownRows() {
+	return content()->shownRows();
+}
+
+void PeerListBox::clearSearchQuery() {
+	if (_select) {
+		_select->entity()->clearQuery();
+	}
+}
+
 void PeerListBox::peerListSetShowSectionHeaders(bool shown) {
 	PeerListContentDelegate::peerListSetShowSectionHeaders(shown);
 	if (!shown) {
@@ -2907,6 +2917,16 @@ void PeerListContent::updateRowStatus(not_null<PeerListRow*> row) {
 template <typename Callback>
 bool PeerListContent::enumerateShownRows(Callback callback) {
 	return enumerateShownRows(0, shownRowsCount(), std::move(callback));
+}
+
+std::vector<not_null<PeerListRow*>> PeerListContent::shownRows() {
+	auto result = std::vector<not_null<PeerListRow*>>();
+	result.reserve(shownRowsCount());
+	enumerateShownRows([&](not_null<PeerListRow*> row) {
+		result.push_back(row);
+		return true;
+	});
+	return result;
 }
 
 template <typename Callback>

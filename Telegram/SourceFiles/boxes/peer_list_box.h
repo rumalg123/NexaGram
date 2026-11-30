@@ -755,6 +755,7 @@ public:
 	not_null<PeerListRow*> rowAt(int index) const;
 	int searchRowsCount() const;
 	not_null<PeerListRow*> searchRowAt(int index) const;
+	[[nodiscard]] std::vector<not_null<PeerListRow*>> shownRows();
 	void setDescription(object_ptr<Ui::FlatLabel> description);
 	void setSearchLoading(object_ptr<Ui::FlatLabel> loading);
 	void setSearchNoResults(object_ptr<Ui::FlatLabel> noResults);
@@ -1212,6 +1213,8 @@ public:
 
 	[[nodiscard]] std::vector<PeerListRowId> collectSelectedIds();
 	[[nodiscard]] std::vector<not_null<PeerData*>> collectSelectedRows();
+	[[nodiscard]] std::vector<not_null<PeerListRow*>> shownRows();
+	void clearSearchQuery();
 	[[nodiscard]] rpl::producer<int> multiSelectHeightValue() const;
 	[[nodiscard]] rpl::producer<> noSearchSubmits() const;
 
