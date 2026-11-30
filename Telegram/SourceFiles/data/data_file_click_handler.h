@@ -16,6 +16,7 @@ class PhotoData;
 
 namespace Storage {
 struct PendingDownloadId;
+enum class DownloadQueueResult;
 } // namespace Storage
 
 namespace Ui {
@@ -23,6 +24,15 @@ class Show;
 } // namespace Ui
 
 namespace Data {
+
+enum class ManagedSave { Normal, Queue, Now, High, Native };
+
+[[nodiscard]] bool TryManagedDocumentSave(
+	not_null<DocumentData*> document,
+	FileOrigin origin,
+	const QString &path,
+	ManagedSave intent = ManagedSave::Normal);
+[[nodiscard]] QString ManagedDownloadError(Storage::DownloadQueueResult result);
 
 void RequestPendingDownloadCancellation(
 	const Storage::PendingDownloadId &id,
@@ -71,12 +81,14 @@ public:
 		Data::FileOrigin origin,
 		not_null<DocumentData*> document,
 		Mode mode = Mode::ToCacheOrFile,
-		Fn<void()> started = nullptr);
+		Fn<void()> started = nullptr,
+		Data::ManagedSave intent = Data::ManagedSave::Normal);
 	static void SaveAndTrack(
 		FullMsgId itemId,
 		not_null<DocumentData*> document,
 		Mode mode = Mode::ToCacheOrFile,
-		Fn<void()> started = nullptr);
+		Fn<void()> started = nullptr,
+		Data::ManagedSave intent = Data::ManagedSave::Normal);
 
 protected:
 	void onClickImpl() const override;

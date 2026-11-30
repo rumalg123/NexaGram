@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "apiwrap.h"
 #include "base/call_delayed.h"
 #include "base/random.h"
+#include "base/network_reachability.h"
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "core/core_download_settings.h"
@@ -513,7 +514,8 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 		auto job = MakePendingJob(
 			document, item, destination, false, computeNextStartDate());
 		job.queue = Storage::PendingDownloadQueue{
-			.disposition = disposition,
+			.priority = request.priority,
+			.disposition = request.now ? QueueDisposition::Ready : disposition,
 			.deferred = true,
 		};
 		ids.push_back({ account, job.file.id });
@@ -526,15 +528,202 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 	} else if (!savePending(session, std::move(changed))) {
 		return { QueueResult::WriteFailed };
 	}
-	for (const auto &id : ids) {
+	for (auto index = size_t(0); index != ids.size(); ++index) {
+		const auto &id = ids[index];
 		const auto job = findPending(session, id.job);
 		Assert(job && job->queue);
-		sessionData(session).pendingRuntime.emplace(id.job, PendingRuntime{ .inspected = true });
+		sessionData(session).pendingRuntime.emplace(id.job, PendingRuntime{
+			.inspected = true,
+			.managedNow = requests[index].now ? ++_managedNowSequence : 0,
+		});
 		Test::RegisterDownloadJob(session, id.job, job->document, int(job->state), "queue_registered");
-		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(disposition), job->queue->order);
+		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(job->queue->disposition), job->queue->order);
+		showPendingRow(session, *job);
 	}
 	pendingLoaderUpdated(true);
 	return { QueueResult::Applied, std::move(ids) };
+}
+
+Storage::PendingDownloadId DownloadManager::managedDownloadFor(uint64 account, uint64 document) const {
+	if (const auto session = pendingSession(account)) {
+		for (const auto &job : sessionData(session).pending.jobs) {
+			if (job.queue && job.document == document) {
+				return { account, job.file.id };
+			}
+		}
+	}
+	return {};
+}
+
+int DownloadManager::pendingInventory(uint64 account) const {
+	const auto session = pendingSession(account);
+	return session ? int(sessionData(session).pending.jobs.size()) : 0;
+}
+
+bool DownloadManager::hasPendingDocument(uint64 account, uint64 document) const {
+	const auto session = pendingSession(account);
+	return session && ranges::any_of(sessionData(session).pending.jobs, [&](const auto &job) {
+		return job.document == document;
+	});
+}
+
+int DownloadManager::managedPermitCount(uint64 account) const {
+	auto active = 0;
+	for (const auto &[session, data] : _sessions) {
+		if (!account || session->uniqueId() == account) {
+			for (const auto &[id, runtime] : data.pendingRuntime) {
+				active += runtime.managedPermit;
+			}
+		}
+	}
+	return active;
+}
+
+int DownloadManager::authorizeManagedStartup(uint64 account) {
+	const auto session = pendingSession(account);
+	if (_pendingQuitting || !pendingRegistryWritable(session)
+		|| !Core::App().downloadSettings().advancedQueueMode()) {
+		return 0;
+	}
+	auto count = 0;
+	auto &data = sessionData(session);
+	for (const auto &job : data.pending.jobs) {
+		if (Storage::PendingDownloadQueueEligible(job)) {
+			auto &runtime = data.pendingRuntime[job.file.id];
+			if (std::exchange(runtime.queueStartupHeld, false)) {
+				++count;
+				Test::DownloadJobEvent(session, job.file.id, "queue_startup_authorized");
+			}
+		}
+	}
+	if (count) {
+		pendingLoaderUpdated(true);
+	}
+	return count;
+}
+
+QueueResult DownloadManager::moveQueuedDownloadTo(
+		const Storage::PendingDownloadId &from,
+		const Storage::PendingDownloadId &to) {
+	if (from.account != to.account || from == to) {
+		return QueueResult::Invalid;
+	}
+	const auto views = queuedDownloads(from.account);
+	const auto source = ranges::find(views, from, &QueuedDownload::id);
+	const auto target = ranges::find(views, to, &QueuedDownload::id);
+	if (source == end(views) || target == end(views)
+		|| source->queue.priority != target->queue.priority
+		|| source->admission != DownloadAdmissionState::Queued
+		|| target->admission != DownloadAdmissionState::Queued) {
+		return QueueResult::Invalid;
+	}
+	auto order = std::vector<QUuid>();
+	for (const auto &job : views) {
+		if (job.queue.priority == source->queue.priority) {
+			order.push_back(job.id.job);
+		}
+	}
+	return Storage::MoveDownloadToTargetRank(order, from.job, to.job)
+		? reorderQueuedDownloads(from.account, source->queue.priority, order)
+		: QueueResult::Invalid;
+}
+
+bool AllowsManagedQueueAction(
+		const PendingDownloadView &view,
+		ManagedQueueAction action,
+		bool enabled) {
+	return view.queue && Storage::AllowsManagedQueueControl(*view.queue, action, {
+		.status = view.transfer.status,
+		.enabled = enabled,
+		.editable = view.queueEditable,
+		.permit = view.managedPermit,
+		.canPause = view.canPause,
+		.canResume = view.canResume,
+		.canCancel = view.canCancel,
+	});
+}
+
+DownloadActionResult DownloadManager::editManagedQueue(
+		uint64 account,
+		const std::vector<Storage::PendingDownloadId> &ids,
+		ManagedQueueAction action) {
+	using Action = ManagedQueueAction;
+	const auto session = pendingSession(account);
+	const auto scoped = Storage::ScopedDownloadIds(account, ids);
+	auto result = DownloadActionResult{ .skipped = int(ids.size() - scoped.size()) };
+	if (_pendingQuitting || !pendingRegistryWritable(session) || !Core::App().downloadSettings().advancedQueueMode()) {
+		result.failed = int(scoped.size());
+		return result;
+	}
+	if (action == Action::Now) {
+		for (const auto &id : scoped) {
+			const auto view = pendingView(id);
+			if (!view || !AllowsManagedQueueAction(*view, action, true)) {
+				++result.skipped;
+			} else if (downloadQueuedNow(id) == QueueResult::Applied) {
+				++result.accepted;
+			} else {
+				++result.failed;
+			}
+		}
+		return result;
+	}
+	const auto priority = (action == Action::High) ? std::make_optional(QueuePriority::High)
+		: (action == Action::Normal) ? std::make_optional(QueuePriority::Normal)
+		: (action == Action::Low) ? std::make_optional(QueuePriority::Low) : std::nullopt;
+	const auto disposition = (action == Action::Hold) ? QueueDisposition::Held : QueueDisposition::Ready;
+	auto &data = sessionData(session);
+	auto changed = data.pending.jobs;
+	auto accepted = std::vector<Storage::PendingDownloadId>();
+	for (const auto &id : scoped) {
+		const auto view = pendingView(id);
+		if (!view || !AllowsManagedQueueAction(*view, action, true) || action == Action::Pause || action == Action::Cancel) {
+			++result.skipped;
+			continue;
+		}
+		const auto job = FindJob(changed, id.job);
+		if (priority) {
+			auto queue = *job->queue;
+			job->queue.reset();
+			queue.order = Storage::CompactPendingDownloadQueue(changed) + 1;
+			queue.priority = *priority;
+			job->queue = queue;
+		} else if (!Storage::SetPendingDownloadDisposition(*job, disposition)) {
+			++result.skipped;
+			continue;
+		}
+		accepted.push_back(id);
+	}
+	if (accepted.empty()) {
+		return result;
+	} else if (!savePending(session, std::move(changed))) {
+		result.failed = int(accepted.size());
+		return result;
+	}
+	auto inspect = false;
+	for (const auto &id : accepted) {
+		const auto &queue = *findPending(session, id.job)->queue;
+		auto &runtime = data.pendingRuntime[id.job];
+		if (priority) {
+			session->downloader().setManagedPriority(id.job, *priority);
+			Test::DownloadJobEvent(session, id.job, "queue_priority", int(*priority), queue.order);
+		} else {
+			if (disposition == QueueDisposition::Ready) {
+				runtime.queueStartupHeld = runtime.managedBlocked = false;
+				if (runtime.inspectionFailed) {
+					inspect = true;
+					runtime.inspected = false;
+				}
+			}
+			Test::DownloadJobEvent(session, id.job, "queue_disposition", int(disposition), queue.order);
+		}
+	}
+	if (inspect) {
+		scanPending();
+	}
+	result.accepted = int(accepted.size());
+	pendingLoaderUpdated(true);
+	return result;
 }
 
 std::vector<QueuedDownload> DownloadManager::queuedDownloads(uint64 account) const {
@@ -642,7 +831,9 @@ QueueResult DownloadManager::updateQueuedDownload(
 	}
 	runtime->second.startupResume = false;
 	if (adopting) {
-		hidePendingRow(session, id.job);
+		if (const auto updated = findPending(session, id.job)) {
+			showPendingRow(session, *updated);
+		}
 	}
 	if (update.priority) {
 		session->downloader().setManagedPriority(id.job, queue.priority);
@@ -803,7 +994,7 @@ void DownloadManager::showPendingRow(
 		not_null<Main::Session*> session,
 		const Job &record) {
 	const auto job = record;
-	if (job.queue || job.state == State::Cancelling) {
+	if (!job.queue && job.state == State::Cancelling) {
 		return;
 	}
 	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
@@ -947,6 +1138,56 @@ PendingDownloadView DownloadManager::makePendingView(
 		result.transfer.status = Status::Failed;
 	}
 	const auto status = result.transfer.status;
+	if (job.queue) {
+		const auto enabled = Core::App().downloadSettings().advancedQueueMode().has_value();
+		const auto terminal = job.state == State::Cancelling || job.state == State::Finalizing;
+		const auto running = runtime.active && runtime.active->persistentDownloadId() == job.file.id
+			&& runtime.active->canPauseDownload();
+		result.queue = job.queue;
+		result.queueEditable = !terminal;
+		result.managedPermit = runtime.managedPermit;
+		result.startupHeld = runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job);
+		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
+			result.transfer.status = Status::Finalizing;
+		} else if (!terminal && job.state != State::Unavailable && status != Status::Pausing) {
+			if (job.queue->disposition == QueueDisposition::Paused) {
+				result.transfer.status = Status::Paused;
+			} else if (job.queue->disposition == QueueDisposition::Held) {
+				result.transfer.status = Status::Held;
+			} else if (runtime.managedDraining) {
+				result.transfer.status = Status::Draining;
+			} else if (runtime.inspectionFailed || runtime.managedBlocked || job.state == State::Retryable) {
+				result.transfer.status = Status::Failed;
+			} else if (!runtime.managedPermit && !enabled) {
+				result.transfer.status = Status::AdvancedDisabled;
+			} else if (result.startupHeld) {
+				result.transfer.status = Status::StartupHeld;
+			} else if ((!runtime.managedPermit || running) && !base::NetworkReachability::Instance()->available()) {
+				result.transfer.status = Status::WaitingNetwork;
+			} else if (runtime.managedRetryAt > crl::now()
+				|| session->downloader().managedRetryUntil(job.document)
+				|| (running && session->downloader().managedRequestsWaiting(job.file.id))) {
+				result.transfer.status = Status::WaitingRetry;
+			} else if (!runtime.inspected || runtime.managedPermit) {
+				result.transfer.status = status;
+			} else if (runtime.managedNeedsSource || runtime.resolving || !session->data().message(SourceId(job))) {
+				result.transfer.status = Status::WaitingSource;
+			} else if (runtime.managedCapacityWaiting) {
+				result.transfer.status = Status::WaitingCapacity;
+			} else {
+				result.transfer.status = Status::Queued;
+			}
+		}
+		result.canPause = !terminal && running;
+		result.canResume = enabled && !terminal && !runtime.managedPermit && job.state != State::Unavailable
+			&& (result.startupHeld || result.transfer.status == Status::Failed
+				|| job.queue->disposition != QueueDisposition::Ready);
+		result.canCancel = !terminal;
+		if (result.transfer.status != Status::Downloading) {
+			result.transfer.bytesPerSecond = 0;
+		}
+		return result;
+	}
 	result.canPause = Storage::AllowsDownloadAction(true, status, Action::Pause)
 		&& (status == Status::Downloading
 			|| Storage::PendingDownloadTransition(job.state, State::Paused));
@@ -1035,15 +1276,28 @@ void DownloadManager::pendingLoaderUpdated(
 }
 
 void DownloadManager::flushPendingViews() {
-	const auto transitioned = base::take(_pendingViewsDirty);
+	auto transitioned = base::take(_pendingViewsDirty);
 	auto hasRate = false;
+	auto observingManaged = false;
 	for (auto &[session, data] : _sessions) {
 		for (auto &[id, runtime] : data.pendingRuntime) {
 			const auto view = runtime.active
 				? runtime.active->persistentTransferView()
 				: std::nullopt;
 			const auto rate = view && view->bytesPerSecond > 0;
-			const auto dirty = base::take(runtime.rowDirty);
+			auto dirty = base::take(runtime.rowDirty);
+			if (runtime.managedPermit && runtime.row) {
+				const auto job = findPending(session, id);
+				if (job && job->queue) {
+					observingManaged = true;
+					const auto status = makePendingView(session, *job, runtime).transfer.status;
+					if (std::exchange(runtime.lastManagedStatus, status) != status) {
+						dirty = transitioned = true;
+					}
+				}
+			} else {
+				runtime.lastManagedStatus.reset();
+			}
 			const auto changedRate = std::exchange(runtime.displayingRate, rate) != rate;
 			if (runtime.row && (dirty || transitioned || changedRate)) {
 				session->data().requestItemRepaint(runtime.row);
@@ -1057,7 +1311,7 @@ void DownloadManager::flushPendingViews() {
 	}
 	_pendingProgressChanged.fire({});
 	Test::DownloadDiagnosticsEvent("pending_ui_flush", transitioned);
-	if (hasRate && !_pendingViewTimer.isActive()) {
+	if ((hasRate || observingManaged) && !_pendingViewTimer.isActive()) {
 		_pendingViewTimer.callOnce(crl::time(350));
 	}
 }
@@ -1147,6 +1401,10 @@ DownloadManager::PendingActionOutcome DownloadManager::applyPendingAction(
 		Storage::TracePendingDownload(id.job, "job action skipped, stale or ineligible", int(action));
 		return PendingActionOutcome::Skipped;
 	}
+	if (view->queue && action == Action::Resume) {
+		const auto result = updateQueuedDownload(id, { .disposition = QueueDisposition::Ready });
+		return (result == QueueResult::Applied) ? PendingActionOutcome::Accepted : PendingActionOutcome::Failed;
+	}
 	auto &runtime = sessionData(session).pendingRuntime[id.job];
 	auto accepted = false;
 	if (action == Action::Resume) {
@@ -1156,7 +1414,7 @@ DownloadManager::PendingActionOutcome DownloadManager::applyPendingAction(
 		cancelPending(session, id.job);
 		const auto current = findPending(session, id.job);
 		accepted = !current || current->state == State::Cancelling;
-	} else if (view->transfer.status == Storage::DownloadStatus::Downloading) {
+	} else if (view->queue || view->transfer.status == Storage::DownloadStatus::Downloading) {
 		if (const auto document = runtime.active) {
 			document->pauseDownload();
 			const auto current = findPending(session, id.job);
@@ -1843,10 +2101,14 @@ void DownloadManager::scheduleManagedDownloads() {
 		Test::DownloadJobEvent(session, id.job, "admission_attempt", int(job.queue->priority), aged);
 		auto &transport = session->downloader();
 		if (!transport.reserveManaged(job, document->getDC(), runtime.managedRoute)) {
+			if (!std::exchange(runtime.managedCapacityWaiting, true)) {
+				pendingLoaderUpdated(true);
+			}
 			Test::DownloadJobEvent(session, id.job, "admission_dc_block", document->getDC(),
 				Storage::SmallDownload(job.file.size));
 			continue;
 		}
+		runtime.managedCapacityWaiting = false;
 		runtime.managedPermit = true;
 		auto changed = data.pending.jobs;
 		const auto next = FindJob(changed, id.job);

@@ -47,6 +47,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_experimental.h"
 #include "settings/settings_power_saving.h"
 #include "storage/localstorage.h"
+#include "storage/download_scheduling.h"
 #include "storage/storage_domain.h"
 #include "tray.h"
 #include "ui/boxes/confirm_box.h"
@@ -327,6 +328,97 @@ void BuildResumableDownloadsSection(SectionBuilder &builder) {
 		.st = &st::settingsButtonNoIcon,
 		.onClick = [] { Core::Restart(); },
 		.shown = values() | rpl::map([=] { return settings->restartRequired(); }),
+	});
+	builder.addSkip();
+}
+
+void BuildManagedDownloadsSection(SectionBuilder &builder) {
+	using Preference = Storage::DownloadPreference;
+	const auto controller = builder.controller();
+	const auto settings = &Core::App().downloadSettings();
+	const auto values = [=] { return rpl::single(rpl::empty) | rpl::then(settings->changes()); };
+	const auto failed = [=] { controller->showToast(tr::lng_settings_resumable_save_failed(tr::now)); };
+	builder.addDivider();
+	builder.addSkip();
+	builder.addSubsectionTitle({
+		.id = u"advanced/download_manager"_q,
+		.title = tr::lng_downloads_advanced(),
+		.keywords = { u"downloads"_q, u"queue"_q },
+	});
+	const auto enabledButton = builder.addButton({
+		.id = u"advanced/download_manager_enabled"_q,
+		.title = tr::lng_downloads_advanced_enable(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			const auto prefs = settings->preferences();
+			if (!prefs.advancedEnabled && !settings->activation().enabled) {
+				const auto override = Storage::DownloadOverrideValue(Storage::PersistentDownloadOverrides().enabled);
+				if (prefs.enabled || override.has_value()) {
+					controller->show(Ui::MakeInformBox(tr::lng_downloads_advanced_dependency()));
+				} else {
+					controller->show(Ui::MakeConfirmBox({
+						.text = tr::lng_downloads_advanced_dependency(),
+						.confirmed = crl::guard(controller, [=] {
+							if (!settings->setPreference(Preference::Enabled, true)) {
+								failed();
+							}
+						}),
+						.confirmText = tr::lng_settings_resumable_enabled(),
+					}));
+				}
+			} else if (!settings->setPreference(Preference::AdvancedEnabled, !prefs.advancedEnabled)) {
+				failed();
+			}
+		},
+	});
+	if (enabledButton) {
+		enabledButton->toggleOn(values() | rpl::map([=] { return settings->preferences().advancedEnabled; }), true);
+	}
+	builder.addDividerText(tr::lng_downloads_advanced_about());
+	builder.addButton({
+		.id = u"advanced/download_manager_limit"_q,
+		.title = tr::lng_downloads_advanced_limit(),
+		.st = &st::settingsButtonNoIcon,
+		.label = values() | rpl::map([=] { return QString::number(settings->managedDownloadLimit()); }),
+		.onClick = [=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				auto options = std::vector<QString>();
+				for (auto count = 1; count <= Storage::kMaxManagedDownloads; ++count) {
+					options.push_back(QString::number(count));
+				}
+				SingleChoiceBox(box, {
+					.title = tr::lng_downloads_advanced_limit(),
+					.options = std::move(options),
+					.initialSelection = settings->managedDownloadLimit() - 1,
+					.callback = crl::guard(controller, [=](int index) {
+						if (!settings->setManagedDownloadLimit(index + 1)) {
+							failed();
+						}
+					}),
+				});
+			}));
+		},
+	});
+	builder.addDividerText(tr::lng_downloads_advanced_limit_about());
+	const auto manualButton = builder.addButton({
+		.id = u"advanced/download_manager_mode"_q,
+		.title = tr::lng_downloads_advanced_manual(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			if (!settings->setPreference(Preference::ManualQueue, !settings->preferences().manualQueue)) {
+				failed();
+			}
+		},
+	});
+	if (manualButton) {
+		manualButton->toggleOn(values() | rpl::map([=] { return settings->preferences().manualQueue; }), true);
+	}
+	builder.addDividerText(tr::lng_downloads_advanced_manual_about());
+	builder.addButton({
+		.id = u"advanced/download_manager_open"_q,
+		.title = tr::lng_downloads_open_manager(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] { controller->showSection(Info::Downloads::Make(controller->session().user())); },
 	});
 	builder.addSkip();
 }
@@ -1483,6 +1575,7 @@ const auto kMeta = BuildHelper({
 	}
 	BuildDataStorageSection(builder);
 	BuildResumableDownloadsSection(builder);
+	BuildManagedDownloadsSection(builder);
 	BuildAutoDownloadSection(builder);
 	BuildWindowTitleSection(builder);
 #if !defined Q_OS_WIN && !defined Q_OS_MACOS

@@ -150,6 +150,7 @@ public:
 		Default,
 		Explicit,
 		ExplicitWithOverwrite,
+		Open,
 	};
 	void save(
 		Data::FileOrigin origin,

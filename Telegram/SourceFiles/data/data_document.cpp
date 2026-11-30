@@ -1240,6 +1240,13 @@ void DocumentData::save(
 	Test::DownloadFileEvent(&session(), id,
 		autoLoading ? "automatic_save" : "document_save", size, !toFile.isEmpty());
 	Test::NotifyDocumentSave(this, toFile, autoLoading);
+	const auto explicitSave = intent == SaveIntent::Explicit || intent == SaveIntent::ExplicitWithOverwrite;
+	if (const auto source = explicitSave ? std::get_if<FullMsgId>(&origin.data) : nullptr) {
+		const auto item = owner().message(*source);
+		if (!item || item->forbidsSaving()) {
+			return;
+		}
+	}
 	if (const auto error = Data::PendingDownloadDestinationError(toFile); !error.isEmpty()) {
 		Ui::show(Ui::MakeInformBox(error));
 		return;
@@ -1286,6 +1293,11 @@ void DocumentData::save(
 		return;
 	}
 
+	if (explicitSave && !autoLoading && fromCloud == LoadFromCloudOrLocal && !toFile.isEmpty()
+		&& Data::TryManagedDocumentSave(this, origin, toFile)) {
+		return;
+	}
+
 	if (_loader) {
 		if (!_loader->setFileName(toFile)) {
 			if (hasPersistentDownload()) {
@@ -1306,6 +1318,7 @@ void DocumentData::save(
 		status = FileReady;
 		auto reader = owner().streaming().sharedReader(this, origin, true);
 		const auto persistent = intent != SaveIntent::Default
+			&& (intent != SaveIntent::Open || !Core::App().downloadSettings().advancedQueueMode())
 			&& Core::App().downloadSettings().activation().enabled
 			&& !autoLoading
 			&& fromCloud == LoadFromCloudOrLocal

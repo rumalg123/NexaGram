@@ -8,6 +8,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/downloads/info_downloads_inner_widget.h"
 
 #include "info/downloads/info_downloads_widget.h"
+#include "core/application.h"
+#include "core/core_download_settings.h"
+#include "data/data_file_click_handler.h"
+#include "data/data_download_manager.h"
 #include "info/downloads/info_downloads_provider.h"
 #include "info/media/info_media_list_widget.h"
 #include "info/info_controller.h"
@@ -124,6 +128,40 @@ object_ptr<Media::ListWidget> InnerWidget::setupList() {
 	auto provider = std::make_unique<Provider>(_controller);
 	_provider = provider.get();
 	auto result = object_ptr<Media::ListWidget>(this, _controller, std::move(provider));
+	result->setAccessibleName(tr::lng_downloads_section(tr::now));
+	result->setReorderDescriptor({
+		.filter = [=](HistoryItem *item) { return _provider->canReorder(item); },
+		.target = [=](HistoryItem *from, HistoryItem *to) { return _provider->canDrop(from, to); },
+		.saveItems = [=](HistoryItem *from, HistoryItem *to) {
+			auto &manager = Core::App().downloadManager();
+			const auto outcome = manager.moveQueuedDownloadTo(manager.pendingIdForRow(from), manager.pendingIdForRow(to));
+			if (outcome != Storage::DownloadQueueResult::Applied) {
+				_controller->parentController()->showToast(Data::ManagedDownloadError(outcome));
+			}
+		},
+		.keyMove = [=](const HistoryItem *item, int key) {
+			using Move = Data::DownloadQueueMove;
+			const auto move = (key == Qt::Key_Up) ? std::make_optional(Move::Up)
+				: (key == Qt::Key_Down) ? std::make_optional(Move::Down)
+				: (key == Qt::Key_Home) ? std::make_optional(Move::First)
+				: (key == Qt::Key_End) ? std::make_optional(Move::Last) : std::nullopt;
+			if (!item || !move || !Core::App().downloadSettings().advancedQueueMode()) {
+				return false;
+			}
+			auto &manager = Core::App().downloadManager();
+			const auto id = manager.pendingIdForRow(item);
+			const auto view = manager.pendingView(id);
+			if (!view || !view->queue || !view->queueEditable || view->managedPermit) {
+				return false;
+			}
+			const auto outcome = manager.moveQueuedDownload(id, *move);
+			if (outcome != Storage::DownloadQueueResult::Applied) {
+				_controller->parentController()->showToast(Data::ManagedDownloadError(outcome));
+			}
+			return true;
+		},
+		.enabled = [=] { return _provider->canDragQueue(); },
+	});
 	result->heightValue(
 	) | rpl::on_next(
 		[this] { refreshHeight(); },

@@ -7,6 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/media/info_media_list_widget.h"
 
+#include "data/data_document_resolver.h"
+#include "info/downloads/info_downloads_actions.h"
+
 #include "base/platform/base_platform_info.h"
 #include "base/call_delayed.h"
 #include "base/weak_ptr.h"
@@ -545,7 +548,7 @@ void ListWidget::setPreloadEnabled(bool enabled) {
 
 void ListWidget::setReorderDescriptor(ReorderDescriptor descriptor) {
 	_reorderDescriptor = std::move(descriptor);
-	if (!_reorderDescriptor.save) {
+	if (!canReorder()) {
 		cancelReorder();
 	}
 }
@@ -1390,6 +1393,11 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	}
 
 	if (_mouseAction == MouseAction::Reordering && _reorderState.item) {
+		if (_reorderDescriptor.saveItems && _reorderState.index != _reorderState.targetIndex) {
+			const auto target = itemGeometryByIndex(_reorderState.targetIndex);
+			const auto y = (_reorderState.index < _reorderState.targetIndex) ? target.bottom() : target.top();
+			p.fillRect(target.x(), y, target.width(), st::lineWidth, st::windowBgActive);
+		}
 		const auto o = ScopedPainterOpacity(p, 0.8);
 		p.translate(_reorderState.currentPos);
 		const auto isOneColumn = _reorderState.section
@@ -1500,6 +1508,58 @@ bool ListWidget::handleDownloadSelectionPress(QMouseEvent *e) {
 
 void ListWidget::keyPressEvent(QKeyEvent *e) {
 	if (downloadSelectionEnabled()) {
+		const auto key = e->key();
+		const auto modifiers = e->modifiers();
+		if (modifiers == Qt::NoModifier && (key == Qt::Key_Up || key == Qt::Key_Down)) {
+			auto rows = std::vector<not_null<HistoryItem*>>();
+			for (const auto &section : _sections) {
+				for (const auto &layout : section.items()) {
+					rows.push_back(layout->getItem());
+				}
+			}
+			if (!rows.empty()) {
+				const auto current = (_selected.size() == 1)
+					? std::find_if(begin(rows), end(rows), [&](const auto row) {
+						return row.get() == _selected.begin()->first.get();
+					}) : end(rows);
+				const auto index = (current == end(rows))
+					? (key == Qt::Key_Down ? 0 : int(rows.size()) - 1)
+					: std::clamp(int(current - begin(rows)) + (key == Qt::Key_Down ? 1 : -1),
+						0, int(rows.size()) - 1);
+				const auto item = rows[index];
+				clearSelected();
+				selectItem(item);
+				if (const auto found = findItemByItem(item)) {
+					if (found->geometry.top() < _visibleTop || found->geometry.bottom() > _visibleBottom) {
+						_scrollToRequests.fire_copy(found->geometry.top());
+					}
+				}
+				const auto &manager = Core::App().downloadManager();
+				if (const auto view = manager.pendingView(manager.pendingIdForRow(item))) {
+					setAccessibleDescription(view->filename + u" · "_q + Downloads::StatusText(view->transfer.status));
+				} else {
+					setAccessibleDescription(QString());
+				}
+				e->accept();
+				return;
+			}
+		}
+		if ((key == Qt::Key_Menu || (key == Qt::Key_F10 && modifiers == Qt::ShiftModifier))
+			&& _selected.size() == 1) {
+			if (const auto found = findItemByItem(_selected.begin()->first)) {
+				const auto position = found->geometry.center();
+				mouseActionUpdate(mapToGlobal(position));
+				auto menu = QContextMenuEvent(QContextMenuEvent::Keyboard, position, mapToGlobal(position));
+				showContextMenu(&menu, ContextMenuSource::Other);
+				e->accept();
+				return;
+			}
+		}
+		if (_reorderDescriptor.keyMove && _selected.size() == 1 && e->modifiers() == Qt::AltModifier
+			&& _reorderDescriptor.keyMove(_selected.begin()->first, e->key())) {
+			e->accept();
+			return;
+		}
 		if (e->matches(QKeySequence::SelectAll)) {
 			selectAll();
 			e->accept();
@@ -1696,9 +1756,14 @@ void ListWidget::showContextMenu(
 					icon);
 			}
 		};
-		add(Action::Pause, &st::menuIconDownload);
-		add(Action::Resume, &st::menuIconDownload);
-		add(Action::Cancel, &st::menuIconCancel);
+		if (pending->queue) {
+			Downloads::AddManagedDownloadActions(Ui::Menu::CreateAddActionCallback(_contextMenu),
+				_controller->parentController(), pendingId);
+		} else {
+			add(Action::Pause, &st::menuIconDownload);
+			add(Action::Resume, &st::menuIconDownload);
+			add(Action::Cancel, &st::menuIconCancel);
+		}
 	} else if (externalState && !externalState->done) {
 		_contextMenu->addAction(
 			tr::lng_context_cancel_download(tr::now),
@@ -1724,6 +1789,12 @@ void ListWidget::showContextMenu(
 		} else {
 			const auto filepath = _provider->showInFolderPath(item, document);
 			if (!filepath.isEmpty()) {
+				if (_controller->isDownloads()) {
+					_contextMenu->addAction(tr::lng_downloads_open_file(tr::now),
+						crl::guard(this, [=] {
+							Data::LaunchWithWarning(filepath, MessageByGlobalId(globalId));
+						}), &st::menuIconDownload);
+				}
 				const auto handler = base::fn_delayed(
 					st::defaultDropdownMenu.menu.ripple.hideDuration,
 					this,
@@ -2377,6 +2448,8 @@ void ListWidget::mouseActionUpdate(const QPoint &globalPosition) {
 	const auto inDragArea = canReorder()
 		&& section
 		&& section->isOneColumn()
+		&& (!_reorderDescriptor.saveItems || !_reorderDescriptor.filter
+			|| (state.item && _reorderDescriptor.filter(state.item)))
 		&& point.y() >= geometry.y()
 		&& point.y() < geometry.bottom()
 		&& ((point.x() - geometry.x())
@@ -2989,10 +3062,18 @@ void ListWidget::updateReorder(const QPoint &globalPos) {
 		}
 
 		_reorderState.currentPos = localPos;
-		const auto newIndex = itemIndexFromPoint(mapped);
+		auto newIndex = itemIndexFromPoint(mapped);
+		if (_reorderDescriptor.target) {
+			const auto target = (newIndex >= 0) ? itemByIndex(newIndex) : nullptr;
+			if (!target || !_reorderDescriptor.target(_reorderState.item->getItem(), target->getItem())) {
+				newIndex = _reorderState.index;
+			}
+		}
 		if (newIndex >= 0 && newIndex != _reorderState.targetIndex) {
 			_reorderState.targetIndex = newIndex;
-			updateShiftAnimations();
+			if (!_reorderDescriptor.saveItems) {
+				updateShiftAnimations();
+			}
 		}
 		update();
 	}
@@ -3004,6 +3085,16 @@ void ListWidget::finishReorder() {
 	}
 	if (!_reorderState.enabled || _mouseAction != MouseAction::Reordering) {
 		cancelReorder();
+		return;
+	}
+	if (_reorderDescriptor.saveItems) {
+		const auto from = _reorderState.item;
+		const auto to = itemByIndex(_reorderState.targetIndex);
+		cancelReorder();
+		if (from && to && from != to
+			&& (!_reorderDescriptor.target || _reorderDescriptor.target(from->getItem(), to->getItem()))) {
+			_reorderDescriptor.saveItems(from->getItem(), to->getItem());
+		}
 		return;
 	}
 	finishShiftAnimations();
@@ -3178,7 +3269,8 @@ BaseLayout* ListWidget::itemByIndex(int index) {
 }
 
 bool ListWidget::canReorder() const {
-	return !!_reorderDescriptor.save;
+	return (!!_reorderDescriptor.save || !!_reorderDescriptor.saveItems)
+		&& (!_reorderDescriptor.enabled || _reorderDescriptor.enabled());
 }
 
 void ListWidget::reorderItemsInSections(int oldIndex, int newIndex) {

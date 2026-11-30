@@ -65,6 +65,7 @@ public:
 	void setManagedPriority(const QUuid &id, DownloadQueuePriority priority);
 	[[nodiscard]] bool managedCanSend(const QUuid &id) const;
 	[[nodiscard]] bool managedHasRequests(const QUuid &id) const;
+	[[nodiscard]] bool managedRequestsWaiting(const QUuid &id) const;
 	[[nodiscard]] MTP::DcId managedRoute(const QUuid &id) const;
 	[[nodiscard]] crl::time managedRetryUntil(DocumentId document) const;
 	[[nodiscard]] rpl::producer<> managedChanges() const { return _managedChanges.events(); }

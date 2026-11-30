@@ -110,6 +110,10 @@ public:
 	struct ReorderDescriptor {
 		Fn<void(int old, int pos, Fn<void()> done, Fn<void()> fail)> save;
 		Fn<bool(HistoryItem*)> filter;
+		Fn<bool(HistoryItem*, HistoryItem*)> target;
+		Fn<void(HistoryItem*, HistoryItem*)> saveItems;
+		Fn<bool(const HistoryItem*, int)> keyMove;
+		Fn<bool()> enabled;
 	};
 
 	void setReorderDescriptor(ReorderDescriptor descriptor);

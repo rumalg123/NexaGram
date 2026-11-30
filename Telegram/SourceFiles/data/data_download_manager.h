@@ -92,6 +92,10 @@ struct PendingDownloadView {
 	bool canPause = false;
 	bool canResume = false;
 	bool canCancel = false;
+	std::optional<Storage::PendingDownloadQueue> queue;
+	bool managedPermit = false;
+	bool startupHeld = false;
+	bool queueEditable = false;
 
 	[[nodiscard]] bool allows(Storage::DownloadAction action) const {
 		switch (action) {
@@ -103,6 +107,10 @@ struct PendingDownloadView {
 	}
 };
 
+using ManagedQueueAction = Storage::ManagedQueueAction;
+[[nodiscard]] bool AllowsManagedQueueAction(
+	const PendingDownloadView &view, ManagedQueueAction action, bool enabled);
+
 struct DownloadActionResult {
 	int accepted = 0;
 	int skipped = 0;
@@ -113,6 +121,8 @@ struct EnqueueDownloadRequest {
 	FullMsgId source;
 	uint64 document = 0;
 	QString destination;
+	Storage::DownloadQueuePriority priority = Storage::DownloadQueuePriority::Normal;
+	bool now = false;
 };
 
 struct EnqueueDownloadResult {
@@ -162,6 +172,15 @@ public:
 	[[nodiscard]] EnqueueDownloadResult enqueueDownloads(
 		uint64 account, const std::vector<EnqueueDownloadRequest> &requests);
 	[[nodiscard]] std::vector<QueuedDownload> queuedDownloads(uint64 account) const;
+	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
+	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
+	[[nodiscard]] int pendingInventory(uint64 account) const;
+	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
+	int authorizeManagedStartup(uint64 account);
+	[[nodiscard]] DownloadActionResult editManagedQueue(
+		uint64 account, const std::vector<Storage::PendingDownloadId> &ids, ManagedQueueAction action);
+	[[nodiscard]] Storage::DownloadQueueResult moveQueuedDownloadTo(
+		const Storage::PendingDownloadId &from, const Storage::PendingDownloadId &to);
 	[[nodiscard]] Storage::DownloadQueueResult updateQueuedDownload(
 		const Storage::PendingDownloadId &id, const DownloadQueueUpdate &update);
 	[[nodiscard]] Storage::DownloadQueueResult reorderQueuedDownloads(
@@ -245,8 +264,8 @@ public:
 
 	void clearIfFinished();
 	void deleteFiles(const std::vector<GlobalMsgId> &ids);
-	void deleteAll();
-	[[nodiscard]] bool loadedHasNonCloudFile() const;
+	void deleteAll(uint64 account = 0);
+	[[nodiscard]] bool loadedHasNonCloudFile(uint64 account = 0) const;
 
 	[[nodiscard]] auto loadingList() const
 		-> ranges::any_view<const DownloadingId*, ranges::category::input>;
@@ -292,10 +311,12 @@ private:
 		bool managedDraining = false;
 		bool managedBlocked = false;
 		bool managedNeedsSource = false;
+		bool managedCapacityWaiting = false;
 		int managedRoute = 0;
 		crl::time managedEligibleSince = 0;
 		crl::time managedRetryAt = 0;
 		quint64 managedNow = 0;
+		std::optional<Storage::DownloadStatus> lastManagedStatus;
 	};
 	struct SessionData {
 		Storage::PendingDownloadRegistry pending;

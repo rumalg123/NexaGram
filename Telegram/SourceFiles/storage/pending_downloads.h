@@ -40,6 +40,19 @@ struct PendingDownloadQueue {
 	bool deferred = false;
 };
 
+struct ManagedQueueControlState {
+	DownloadStatus status = DownloadStatus::Queued;
+	bool enabled = false;
+	bool editable = false;
+	bool permit = false;
+	bool canPause = false;
+	bool canResume = false;
+	bool canCancel = false;
+};
+
+[[nodiscard]] bool AllowsManagedQueueControl(
+	const PendingDownloadQueue &queue, ManagedQueueAction action, ManagedQueueControlState state);
+
 struct PendingDownload {
 	PersistentFileSink::Job file;
 	QByteArray stagingIdentity;

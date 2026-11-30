@@ -194,10 +194,8 @@ void DownloadManager::trackSession(not_null<Main::Session*> session) {
 		wakeManagedDownloads();
 	}, data.lifetime);
 	base::NetworkReachability::Instance()->availableChanges(
-	) | rpl::on_next([=](bool available) {
-		if (available) {
-			wakeManagedDownloads();
-		}
+	) | rpl::on_next([=](bool) {
+		pendingLoaderUpdated(true);
 	}, data.lifetime);
 	policyChanged();
 	data.downloaded = deserialize(session);
@@ -657,9 +655,12 @@ void DownloadManager::deleteFiles(const std::vector<GlobalMsgId> &ids) {
 	finishFilesDelete(std::move(descriptor));
 }
 
-void DownloadManager::deleteAll() {
+void DownloadManager::deleteAll(uint64 account) {
 	auto descriptor = DeleteFilesDescriptor();
 	for (auto &[session, data] : _sessions) {
+		if (account && session->uniqueId() != account) {
+			continue;
+		}
 		if (!data.downloaded.empty()) {
 			descriptor.sessions.emplace(session);
 		} else if (data.downloading.empty()) {
@@ -733,8 +734,11 @@ void DownloadManager::finishFilesDelete(DeleteFilesDescriptor &&descriptor) {
 	});
 }
 
-bool DownloadManager::loadedHasNonCloudFile() const {
+bool DownloadManager::loadedHasNonCloudFile(uint64 account) const {
 	for (const auto &[session, data] : _sessions) {
+		if (account && session->uniqueId() != account) {
+			continue;
+		}
 		for (const auto &id : data.downloaded) {
 			if (const auto object = id.object.get()) {
 				if (!object->item->isHistoryEntry()) {

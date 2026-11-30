@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/downloads/info_downloads_provider.h"
 
+#include "core/core_download_settings.h"
+
 #include "core/application.h"
 #include "data/data_document.h"
 #include "data/data_download_manager.h"
@@ -119,6 +121,33 @@ void Provider::setDownloadFilter(Storage::DownloadFilter filter) {
 	}
 }
 
+bool Provider::canDragQueue() const {
+	return !searchMode() && _filter == Storage::DownloadFilter::All
+		&& Core::App().downloadSettings().advancedQueueMode().has_value();
+}
+
+bool Provider::canReorder(HistoryItem *item) const {
+	if (!item || !canDragQueue()) {
+		return false;
+	}
+	auto &manager = Core::App().downloadManager();
+	const auto view = manager.pendingView(manager.pendingIdForRow(item));
+	return view && view->queue && view->queueEditable && !view->managedPermit
+		&& view->transfer.status != Storage::DownloadStatus::Verifying
+		&& view->transfer.status != Storage::DownloadStatus::WaitingSource;
+}
+
+bool Provider::canDrop(HistoryItem *from, HistoryItem *to) const {
+	if (!canReorder(from) || !canReorder(to)) {
+		return false;
+	}
+	auto &manager = Core::App().downloadManager();
+	const auto first = manager.pendingView(manager.pendingIdForRow(from));
+	const auto second = manager.pendingView(manager.pendingIdForRow(to));
+	return first && second && first->id.account == second->id.account
+		&& first->queue->priority == second->queue->priority;
+}
+
 void Provider::jumpToMessage(MsgId messageId, Fn<void(FullMsgId)>) {
 }
 
@@ -135,6 +164,9 @@ void Provider::refreshViewer() {
 		for (const auto id : manager.loadingList()) {
 			if (!id->done) {
 				const auto item = id->object.item;
+				if (&item->history()->session() != &_controller->session()) {
+					continue;
+				}
 				if (!copy.remove(item) && !_downloaded.contains(item)) {
 					_downloading.emplace(item);
 					addElementNow({
@@ -159,9 +191,10 @@ void Provider::refreshViewer() {
 
 	manager.pendingViewsChanged(
 	) | rpl::on_next([=] {
-		if (_filter != Storage::DownloadFilter::All) {
-			refreshPostponed(false);
-		}
+		refreshPostponed(true);
+	}, _lifetime);
+	Core::App().downloadSettings().changes() | rpl::on_next([=] {
+		refreshPostponed(false);
 	}, _lifetime);
 
 	for (const auto id : manager.loadedList()) {
@@ -200,6 +233,9 @@ void Provider::addPostponed(not_null<const Data::DownloadedId*> entry) {
 	Expects(entry->object != nullptr);
 
 	const auto item = entry->object->item;
+	if (&item->history()->session() != &_controller->session()) {
+		return;
+	}
 	trackItemSession(item);
 	const auto i = ranges::find(_addPostponed, item, &Element::item);
 	if (i != end(_addPostponed)) {
@@ -280,7 +316,15 @@ void Provider::performRefresh() {
 		_fullCount = _elements.size();
 	}
 	if (base::take(_postponedRefreshSort)) {
-		ranges::sort(_elements, ranges::less(), &Element::started);
+		for (auto &element : _elements) {
+			const auto pending = Core::App().downloadManager().pendingView(element.pending);
+			element.priority = pending && pending->queue ? int(pending->queue->priority) : 0;
+			element.rank = pending && pending->queue ? pending->queue->order : 0;
+		}
+		std::stable_sort(begin(_elements), end(_elements), [](const auto &a, const auto &b) {
+			return a.priority != b.priority ? a.priority < b.priority
+				: a.rank != b.rank ? a.rank > b.rank : a.started < b.started;
+		});
 	}
 	_refreshed.fire({});
 }
@@ -363,11 +407,7 @@ BaseLayout *Provider::lookupLayout(const HistoryItem *item) {
 }
 
 bool Provider::isMyItem(not_null<const HistoryItem*> item) {
-	if (_filter == Storage::DownloadFilter::All && !searchMode()) {
-		return _downloading.contains(item) || _downloaded.contains(item);
-	}
-	const auto i = ranges::find(_elements, item, &Element::item);
-	return i != end(_elements) && visible(*i);
+	return _downloading.contains(item) || _downloaded.contains(item);
 }
 
 bool Provider::isAfter(
@@ -499,6 +539,21 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				const auto &progress = view->transfer;
 				const auto middle = u" · "_q;
 				auto status = StatusText(progress.status);
+				if (view->queue) {
+					using Priority = Storage::DownloadQueuePriority;
+					const auto priority = view->queue->priority;
+					status += middle + (priority == Priority::High
+						? tr::lng_downloads_priority_high(tr::now)
+						: priority == Priority::Low ? tr::lng_downloads_priority_low(tr::now)
+						: tr::lng_downloads_priority_normal(tr::now));
+					if (!view->managedPermit && view->queueEditable) {
+						status += middle + tr::lng_downloads_queue_position(tr::now,
+							lt_position, QString::number(view->queue->order));
+					}
+					auto bytes = Storage::DownloadByteTotals();
+					bytes.add(progress.written, view->total);
+					status += middle + QString::number(bytes.percent()) + u"%"_q;
+				}
 				auto rate = QString();
 				auto eta = QString();
 				const auto issue = IssueText(progress.issue);

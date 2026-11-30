@@ -3714,7 +3714,9 @@ void SessionController::openDocument(
 				DocumentSaveClickHandler::Save(
 					message.id,
 					document,
-					DocumentSaveClickHandler::Mode::ToFile);
+					DocumentSaveClickHandler::Mode::ToFile,
+					nullptr,
+					Data::ManagedSave::Native);
 				return;
 			}
 			File::Launch(filepath);

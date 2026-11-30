@@ -376,6 +376,30 @@ MTP::DcId DownloadManagerMtproto::managedRoute(const QUuid &id) const {
 	return (i != end(_managed)) ? i->second.routed : 0;
 }
 
+bool DownloadManagerMtproto::managedRequestsWaiting(const QUuid &id) const {
+	const auto permit = _managed.find(id);
+	if (permit == end(_managed)) {
+		return false;
+	}
+	const auto queue = _queues.find(permit->second.logical);
+	if (queue == end(_queues)) {
+		return false;
+	}
+	auto waiting = false;
+	const auto now = crl::now();
+	for (const auto &entry : queue->second.tasks()) {
+		for (const auto &[request, data] : entry.task->_sentRequests) {
+			if (data.managed == id) {
+				if (api().instance().fileDownloadRetryDeadline(request) <= now) {
+					return false;
+				}
+				waiting = true;
+			}
+		}
+	}
+	return waiting;
+}
+
 crl::time DownloadManagerMtproto::managedRetryUntil(DocumentId document) const {
 	const auto i = _managedRetryDeadlines.find(document);
 	return (i != end(_managedRetryDeadlines) && i->second > crl::now()) ? i->second : 0;

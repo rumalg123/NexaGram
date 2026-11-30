@@ -105,6 +105,31 @@ bool ValidDownloadQueueRate(qint64 bytesPerSecond) {
 			&& bytesPerSecond <= kMaxDownloadQueueRate);
 }
 
+bool AllowsManagedQueueControl(
+		const PendingDownloadQueue &queue,
+		ManagedQueueAction action,
+		ManagedQueueControlState state) {
+	using Action = ManagedQueueAction;
+	if (action == Action::Pause) {
+		return state.canPause;
+	} else if (action == Action::Cancel) {
+		return state.canCancel;
+	} else if (!state.enabled || !state.editable) {
+		return false;
+	}
+	switch (action) {
+	case Action::High: return queue.priority != Priority::High;
+	case Action::Normal: return queue.priority != Priority::Normal;
+	case Action::Low: return queue.priority != Priority::Low;
+	case Action::Now: return !state.permit && state.status != DownloadStatus::Unavailable;
+	case Action::Hold: return !state.permit && queue.disposition == Disposition::Ready;
+	case Action::Release: return state.canResume && queue.disposition == Disposition::Held;
+	case Action::Resume: return state.canResume && queue.disposition == Disposition::Paused;
+	case Action::Retry: return state.canResume && state.status == DownloadStatus::Failed;
+	default: return false;
+	}
+}
+
 bool PendingDownloadQueueEligible(const PendingDownload &job) {
 	return job.queue && job.queue->disposition == Disposition::Ready
 		&& (job.state == State::Initializing

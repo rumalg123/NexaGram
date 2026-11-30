@@ -897,6 +897,69 @@ void TestManagedAdmissionPolicy() {
 		"next compatible opening and account rotation");
 }
 
+void TestManagedDownloadPresentation() {
+	using Route = Storage::DownloadSaveRoute;
+	using Status = Storage::DownloadStatus;
+	using Filter = Storage::DownloadFilter;
+	Check(Storage::SelectDownloadSaveRoute(true, true, true, false) == Route::Queue
+		&& Storage::SelectDownloadSaveRoute(false, true, true, false) == Route::Native
+		&& Storage::SelectDownloadSaveRoute(true, false, true, false) == Route::Native
+		&& Storage::SelectDownloadSaveRoute(true, false, true, true) == Route::Refused
+		&& Storage::SelectDownloadSaveRoute(false, true, true, true) == Route::Refused
+		&& Storage::SelectDownloadSaveRoute(true, true, false, false) == Route::Native,
+		"explicit queue routing preserves native cache and unsupported saves");
+	Check(Storage::MatchesDownloadFilter(Status::Queued, Filter::Queued)
+		&& !Storage::MatchesDownloadFilter(Status::Held, Filter::Queued)
+		&& Storage::MatchesDownloadFilter(Status::Held, Filter::Held)
+		&& Storage::MatchesDownloadFilter(Status::Paused, Filter::Paused)
+		&& Storage::MatchesDownloadFilter(Status::Draining, Filter::Active)
+		&& Storage::MatchesDownloadFilter(Status::WaitingCapacity, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::WaitingSource, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::WaitingRetry, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::StartupHeld, Filter::Blocked)
+		&& Storage::MatchesDownloadFilter(Status::AdvancedDisabled, Filter::Blocked)
+		&& !Storage::MatchesDownloadFilter(Status::StartupHeld, Filter::Active),
+		"filter matches queue intent and scheduler status independently of position");
+	const auto a = QUuid::createUuid();
+	const auto b = QUuid::createUuid();
+	const auto c = QUuid::createUuid();
+	const auto outside = QUuid::createUuid();
+	auto order = std::vector{ a, b, c };
+	Check(Storage::MoveDownloadToTargetRank(order, a, c)
+		&& order == std::vector{ b, c, a }
+		&& Storage::MoveDownloadToTargetRank(order, a, b)
+		&& order == std::vector{ a, b, c }, "drag uses persistent identities in both directions");
+	Check(!Storage::MoveDownloadToTargetRank(order, a, outside)
+		&& !Storage::MoveDownloadToTargetRank(order, a, a)
+		&& order == std::vector{ a, b, c }, "stale and cross-band drops preserve order");
+
+	using Action = Storage::ManagedQueueAction;
+	using Disposition = Storage::DownloadQueueDisposition;
+	auto queue = Storage::PendingDownloadQueue{ .disposition = Disposition::Held, .deferred = true };
+	auto state = Storage::ManagedQueueControlState{
+		.status = Status::Held, .enabled = true, .editable = true, .canResume = true, .canCancel = true,
+	};
+	const auto offers = [&](Action action) { return Storage::AllowsManagedQueueControl(queue, action, state); };
+	Check(offers(Action::Release) && offers(Action::Now) && offers(Action::Cancel)
+		&& !offers(Action::Pause) && !offers(Action::Resume) && !offers(Action::Normal),
+		"held deferred jobs expose release even without an active transfer");
+	queue.disposition = Disposition::Paused;
+	state.status = Status::Paused;
+	Check(offers(Action::Resume) && !offers(Action::Hold) && !offers(Action::Release),
+		"pause intent cannot be converted to Hold by a mixed selection");
+	state.status = Status::Failed;
+	Check(offers(Action::Retry), "retryable jobs expose Retry");
+	queue.disposition = Disposition::Ready;
+	state.status = Status::Downloading;
+	state.permit = state.canPause = true;
+	state.canResume = false;
+	Check(offers(Action::Pause) && offers(Action::High) && !offers(Action::Now) && !offers(Action::Hold),
+		"active jobs can change priority and release safely through Pause");
+	state.enabled = false;
+	Check(offers(Action::Pause) && offers(Action::Cancel) && !offers(Action::High),
+		"opt-out leaves safe management controls on active work");
+}
+
 void TestManagedDispatchPolicy() {
 	using Ticket = Storage::DownloadDispatchTicket;
 	using Priority = Storage::DownloadQueuePriority;
@@ -1511,6 +1574,7 @@ int main(int argc, char **argv) {
 	TestQueueOperations(dir);
 	TestQueueTransactions(dir);
 	TestManagedAdmissionPolicy();
+	TestManagedDownloadPresentation();
 	TestManagedDispatchPolicy();
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);

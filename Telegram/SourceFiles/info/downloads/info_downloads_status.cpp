@@ -29,6 +29,15 @@ QString StatusText(Storage::DownloadStatus status) {
 	case Status::Finalizing: return tr::lng_downloads_status_finalizing(tr::now);
 	case Status::Cancelling: return tr::lng_downloads_status_cancelling(tr::now);
 	case Status::Completed: return tr::lng_downloads_status_completed(tr::now);
+	case Status::Queued: return tr::lng_downloads_queue_status(tr::now);
+	case Status::Held: return tr::lng_downloads_held_status(tr::now);
+	case Status::StartupHeld: return tr::lng_downloads_startup_status(tr::now);
+	case Status::Draining: return tr::lng_downloads_drain_status(tr::now);
+	case Status::WaitingNetwork: return tr::lng_downloads_status_network(tr::now);
+	case Status::WaitingRetry: return tr::lng_downloads_retry_status(tr::now);
+	case Status::WaitingSource: return tr::lng_downloads_source_status(tr::now);
+	case Status::WaitingCapacity: return tr::lng_downloads_capacity_status(tr::now);
+	case Status::AdvancedDisabled: return tr::lng_downloads_advanced_off_status(tr::now);
 	}
 	return {};
 }
@@ -63,6 +72,9 @@ QString FilterText(Storage::DownloadFilter filter) {
 	case Filter::Interrupted: return StatusText(Storage::DownloadStatus::Interrupted);
 	case Filter::Failed: return StatusText(Storage::DownloadStatus::Failed);
 	case Filter::Completed: return StatusText(Storage::DownloadStatus::Completed);
+	case Filter::Queued: return StatusText(Storage::DownloadStatus::Queued);
+	case Filter::Held: return StatusText(Storage::DownloadStatus::Held);
+	case Filter::Blocked: return tr::lng_downloads_filter_blocked(tr::now);
 	}
 	return {};
 }
@@ -72,7 +84,11 @@ QString ActionText(Storage::DownloadAction action, Storage::DownloadStatus statu
 	using Action = Storage::DownloadAction;
 	switch (action) {
 	case Action::Pause: return tr::lng_downloads_pause(tr::now);
-	case Action::Resume: return (status == Status::Failed || status == Status::Waiting)
+	case Action::Resume:
+		if (status == Status::Held) {
+			return tr::lng_downloads_release(tr::now);
+		}
+		return (status == Status::Failed || status == Status::Waiting)
 		? tr::lng_downloads_retry(tr::now)
 		: tr::lng_downloads_resume(tr::now);
 	case Action::Cancel: return tr::lng_context_cancel_download(tr::now);

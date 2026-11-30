@@ -29,14 +29,43 @@ enum class DownloadStatus {
 	Preparing, Downloading, Pausing, Paused, Interrupted, Resolving,
 	Verifying, Resuming, Waiting, Failed, Unavailable, Finalizing,
 	Cancelling, Completed,
+	Queued, Held, StartupHeld, Draining, WaitingNetwork, WaitingRetry,
+	WaitingSource, WaitingCapacity, AdvancedDisabled,
 };
 
-enum class DownloadFilter { All, Active, Paused, Interrupted, Failed, Completed };
+enum class DownloadFilter { All, Active, Paused, Interrupted, Failed, Completed, Queued, Held, Blocked };
 enum class DownloadAction { Pause, Resume, Cancel };
+enum class ManagedQueueAction { Now, Hold, Release, Pause, Resume, Retry, Cancel, High, Normal, Low };
 enum class DownloadIssue {
 	None, SourceLookup, MissingFile, ChangedFile, Checkpoint,
 	Storage, Destination, Transfer,
 };
+
+enum class DownloadSaveRoute { Native, Queue, Refused };
+
+[[nodiscard]] constexpr DownloadSaveRoute SelectDownloadSaveRoute(
+		bool enabled, bool eligible, bool explicitSave, bool requireQueue) {
+	if (!explicitSave) {
+		return DownloadSaveRoute::Native;
+	}
+	return (enabled && eligible) ? DownloadSaveRoute::Queue
+		: requireQueue ? DownloadSaveRoute::Refused : DownloadSaveRoute::Native;
+}
+
+[[nodiscard]] inline bool MoveDownloadToTargetRank(
+		std::vector<QUuid> &order,
+		const QUuid &from,
+		const QUuid &to) {
+	const auto source = std::find(begin(order), end(order), from);
+	const auto target = std::find(begin(order), end(order), to);
+	if (source == end(order) || target == end(order) || source == target) {
+		return false;
+	}
+	const auto index = target - begin(order);
+	order.erase(source);
+	order.insert(begin(order) + index, from);
+	return true;
+}
 
 [[nodiscard]] constexpr bool MatchesDownloadFilter(
 		DownloadStatus status,
@@ -45,6 +74,13 @@ enum class DownloadIssue {
 	switch (filter) {
 	case DownloadFilter::All: return true;
 	case DownloadFilter::Paused: return status == Status::Paused;
+	case DownloadFilter::Queued: return status == Status::Queued;
+	case DownloadFilter::Held: return status == Status::Held;
+	case DownloadFilter::Blocked:
+		return status == Status::Waiting || status == Status::StartupHeld
+			|| status == Status::WaitingNetwork || status == Status::WaitingRetry
+			|| status == Status::WaitingSource || status == Status::WaitingCapacity
+			|| status == Status::AdvancedDisabled;
 	case DownloadFilter::Interrupted:
 		return status == Status::Interrupted || status == Status::Waiting;
 	case DownloadFilter::Failed:
@@ -54,7 +90,8 @@ enum class DownloadIssue {
 		return status == Status::Preparing || status == Status::Downloading
 			|| status == Status::Pausing || status == Status::Resolving
 			|| status == Status::Verifying || status == Status::Resuming
-			|| status == Status::Finalizing || status == Status::Cancelling;
+			|| status == Status::Finalizing || status == Status::Cancelling
+			|| status == Status::Draining;
 	}
 	return false;
 }

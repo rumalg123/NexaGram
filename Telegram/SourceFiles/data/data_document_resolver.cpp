@@ -311,7 +311,10 @@ void ResolveDocument(
 			|| document->status == FileDownloadFailed) {
 			DocumentSaveClickHandler::Save(
 				item ? item->fullId() : Data::FileOrigin(),
-				document);
+				document,
+				DocumentSaveClickHandler::Mode::ToCacheOrFile,
+				nullptr,
+				ManagedSave::Native);
 		}
 	}
 }

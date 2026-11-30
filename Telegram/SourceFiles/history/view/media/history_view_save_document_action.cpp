@@ -10,9 +10,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "data/data_document.h"
 #include "core/application.h"
+#include "core/core_download_settings.h"
+#include "core/core_settings.h"
+#include "core/file_utilities.h"
 #include "data/data_download_manager.h"
 #include "main/main_session.h"
 #include "info/downloads/info_downloads_status.h"
+#include "info/downloads/info_downloads_actions.h"
+#include "info/downloads/info_downloads_widget.h"
+#include "info/info_memento.h"
 #include "data/data_file_click_handler.h"
 #include "data/data_file_origin.h"
 #include "data/data_peer.h"
@@ -64,6 +70,38 @@ void AddSaveDocumentAction(
 		not_null<DocumentData*> document,
 		not_null<Window::SessionController*> controller) {
 	const auto contextId = item->fullId();
+	const auto existing = Core::App().downloadManager().managedDownloadFor(
+		controller->session().uniqueId(), document->id);
+	const auto enabled = Core::App().downloadSettings().advancedQueueMode()
+		&& Core::App().settings().downloadPath() != FileDialog::Tmp();
+	if (!item->forbidsSaving() && ((!existing.job.isNull())
+		|| (enabled && document->persistentSourceAllowed(contextId)))) {
+		addAction(Ui::Menu::MenuCallback::Args{
+			.text = tr::lng_downloads_advanced(tr::now),
+			.handler = nullptr,
+			.icon = &st::menuIconDownload,
+			.fillSubmenu = [=](not_null<Ui::PopupMenu*> menu) {
+				if (!existing.job.isNull()) {
+					Info::Downloads::AddManagedDownloadActions(
+						Ui::Menu::CreateAddActionCallback(menu), controller, existing);
+				} else {
+					const auto save = [&](QString text, Data::ManagedSave intent) {
+						menu->addAction(text, crl::guard(controller.get(), [=] {
+							DocumentSaveClickHandler::SaveAndTrack(contextId, document,
+								DocumentSaveClickHandler::Mode::ToFile, nullptr, intent);
+						}), &st::menuIconDownload);
+					};
+					save(tr::lng_downloads_add_queue(tr::now), Data::ManagedSave::Queue);
+					save(tr::lng_downloads_now(tr::now), Data::ManagedSave::Now);
+					save(tr::lng_downloads_high_download(tr::now), Data::ManagedSave::High);
+				}
+				menu->addAction(tr::lng_downloads_open_manager(tr::now), crl::guard(controller.get(), [=] {
+					controller->showSection(Info::Downloads::Make(controller->session().user()));
+				}), &st::menuIconDownload);
+			},
+			.submenuSt = &st::popupMenuWithIcons,
+		});
+	}
 	const auto fromSaved = item->history()->peer->isSelf();
 	const auto savedMusic = &document->owner().savedMusic();
 	const auto show = controller->uiShow();

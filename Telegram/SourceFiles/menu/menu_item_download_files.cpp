@@ -10,10 +10,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/flat_set.h"
 #include "base/unixtime.h"
 #include "core/application.h"
+#include "core/core_download_settings.h"
 #include "core/core_settings.h"
 #include "core/file_utilities.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
+#include "data/data_download_manager.h"
 #include "data/data_file_click_handler.h"
 #include "data/data_photo.h"
 #include "data/data_photo_media.h"
@@ -22,10 +24,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_list_widget.h"
 #include "history/history_inner_widget.h"
 #include "history/history_item.h"
+#include "info/downloads/info_downloads_actions.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "mainwindow.h"
 #include "storage/storage_account.h"
+#include "test/test_download_diagnostics.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/text/text_utilities.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/popup_menu.h"
@@ -41,6 +46,163 @@ namespace {
 
 using Documents = std::vector<std::pair<not_null<DocumentData*>, FullMsgId>>;
 using Photos = std::vector<std::pair<not_null<PhotoData*>, FullMsgId>>;
+using Selection = std::vector<FullMsgId>;
+
+bool ManagedSelectionEnabled() {
+	return Core::App().downloadSettings().advancedQueueMode().has_value()
+		&& Core::App().settings().downloadPath() != FileDialog::Tmp();
+}
+
+DocumentData *ManagedSource(Main::Session &session, FullMsgId id) {
+	const auto item = session.data().message(id);
+	const auto media = item && !item->forbidsSaving() ? item->media() : nullptr;
+	const auto document = media ? media->document() : nullptr;
+	return document && document->persistentSourceAllowed(id) ? document : nullptr;
+}
+
+void QueueSelectionInFolder(
+		not_null<Window::SessionController*> controller,
+		const Selection &ids,
+		QString folder,
+		Fn<void()> done) {
+	if (!ManagedSelectionEnabled()) {
+		controller->showToast(tr::lng_downloads_advanced_off_status(tr::now));
+		return;
+	}
+	const auto session = &controller->session();
+	const auto account = session->uniqueId();
+	if (folder.isEmpty()) {
+		folder = Core::App().settings().downloadPath();
+		if (folder.isEmpty()) {
+			folder = File::DefaultDownloadPath(session);
+		}
+	}
+	if (folder.isEmpty() || !QDir().mkpath(folder)) {
+		controller->showToast(tr::lng_downloads_queue_invalid(tr::now));
+		return;
+	}
+	const auto directory = QDir(QDir::fromNativeSeparators(folder));
+	using Destination = Data::DownloadManager::PendingDestination;
+	using Result = Storage::DownloadQueueResult;
+	auto &manager = Core::App().downloadManager();
+	const auto remaining = std::max(0, Storage::kPendingDownloadLimit - manager.pendingInventory(account));
+	auto requests = std::vector<Data::EnqueueDownloadRequest>();
+	auto names = base::flat_set<QString>();
+	auto documents = base::flat_set<uint64>();
+	auto duplicate = 0;
+	auto skipped = 0;
+	auto overflow = 0;
+	for (const auto id : ids) {
+		const auto document = ManagedSource(*session, id);
+		if (!document) {
+			++skipped;
+			continue;
+		} else if (!documents.emplace(document->id).second || document->loading()
+			|| manager.hasPendingDocument(account, document->id)) {
+			++duplicate;
+			continue;
+		} else if (int(requests.size()) == remaining) {
+			++overflow;
+			continue;
+		}
+		const auto requested = DocumentFileNameForSave(document, false, QString(), directory);
+		if (requested.isEmpty()) {
+			++skipped;
+			continue;
+		}
+		const auto info = QFileInfo(requested);
+		const auto extension = info.suffix().isEmpty() ? QString() : u"."_q + info.suffix();
+		const auto prefix = requested.chopped(extension.size());
+		auto path = QDir::fromNativeSeparators(requested);
+		for (auto number = 2;; ++number) {
+			const auto available = manager.pendingDestination(path);
+			if (available == Destination::Checking || available == Destination::Unavailable) {
+				controller->showToast(Data::PendingDownloadDestinationError(path));
+				return;
+			}
+			const auto key = QFileInfo(path).fileName().normalized(QString::NormalizationForm_C).toCaseFolded();
+			if (available == Destination::Available && Storage::PersistentDownloadPathMissing(path)
+				&& names.emplace(key).second) {
+				break;
+			}
+			path = QDir::fromNativeSeparators(prefix + u" (%1)"_q.arg(number) + extension);
+			if (number == 1024 || !Storage::SafePersistentDownloadPath(path)) {
+				path.clear();
+				break;
+			}
+		}
+		if (path.isEmpty() || !Storage::SafePersistentDownloadPath(path)) {
+			++skipped;
+		} else {
+			requests.push_back({ id, document->id, std::move(path) });
+		}
+	}
+	const auto duplicates = tr::lng_downloads_queue_duplicate_count(tr::now, lt_result_count, QString::number(duplicate));
+	const auto limit = overflow ? u"\n"_q + tr::lng_downloads_queue_overflow_count(tr::now,
+		lt_result_count, QString::number(overflow)) : QString();
+	if (requests.empty()) {
+		controller->showToast(Info::Downloads::ActionSummary({ .skipped = skipped + overflow })
+			+ u" · "_q + duplicates + limit);
+		return;
+	}
+	const auto commit = crl::guard(controller.get(), [=, requests = std::move(requests)] {
+		if (controller->window().sessionController() != controller.get()
+			|| controller->session().uniqueId() != account) {
+			return;
+		}
+		const auto outcome = Core::App().downloadManager().enqueueDownloads(account, requests);
+		const auto applied = outcome.result == Result::Applied;
+		Test::DownloadDcEvent(&controller->session(), 0, "managed_bulk_enqueue", int(outcome.result));
+		const auto summary = Info::Downloads::ActionSummary({
+			.accepted = int(outcome.ids.size()),
+			.skipped = skipped + overflow,
+			.failed = applied ? 0 : int(requests.size()),
+		}) + u" · "_q + duplicates;
+		controller->showToast(applied ? summary : Data::ManagedDownloadError(outcome.result) + u"\n"_q + summary);
+		if (applied && done) {
+			done();
+		}
+	});
+	if (!skipped && !duplicate && !overflow) {
+		commit();
+		return;
+	}
+	const auto count = int(ids.size()) - skipped - overflow - duplicate;
+	controller->show(Ui::MakeConfirmBox({
+		.text = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
+			+ tr::lng_downloads_queue_eligible_count(tr::now, lt_result_count, QString::number(count))
+			+ u"\n"_q + duplicates + u"\n"_q + tr::lng_downloads_bulk_skipped(tr::now,
+				lt_result_count, QString::number(skipped)) + limit,
+		.confirmed = commit,
+		.confirmText = tr::lng_downloads_add_queue(),
+	}));
+}
+
+void AddQueueSelectionAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> controller,
+		const Selection &ids,
+		Fn<void()> done) {
+	if (!ManagedSelectionEnabled() || !ranges::any_of(ids, [&](FullMsgId id) {
+		return ManagedSource(controller->session(), id) != nullptr;
+	})) {
+		return;
+	}
+	const auto account = controller->session().uniqueId();
+	const auto weak = base::make_weak(controller.get());
+	menu->addAction(tr::lng_downloads_add_queue(tr::now), [=] {
+		if (const auto window = weak.get()) {
+			FileDialog::GetFolder(window->window().widget().get(), tr::lng_download_path_choose(tr::now),
+				Core::App().settings().downloadPath(), [=](const QString &folder) {
+					const auto window = weak.get();
+					if (window && !folder.isEmpty() && window->window().sessionController() == window
+						&& window->session().uniqueId() == account) {
+						QueueSelectionInFolder(window, ids, folder, done);
+					}
+				});
+		}
+	}, &st::menuIconDownload);
+}
 
 [[nodiscard]] bool Collected(
 		HistoryItem *item,
@@ -123,6 +285,10 @@ void AddAction(
 		auto views = std::vector<std::shared_ptr<Data::PhotoMedia>>();
 		auto dates = std::vector<TimeId>();
 		for (const auto &[photo, fullId] : photos) {
+			const auto current = session->data().message(fullId);
+			if (!current || current->forbidsSaving() || !current->media() || current->media()->photo() != photo) {
+				continue;
+			}
 			if (const auto view = photo->createMediaView()) {
 				view->wanted(Data::PhotoSize::Large, fullId);
 				views.push_back(view);
@@ -184,7 +350,7 @@ void AddAction(
 			}, *lifetime);
 		}
 	};
-	const auto saveDocuments = [=](const QString &folderPath) {
+	const auto saveDocuments = [=](const QString &folderPath, bool queueEligible) {
 		const auto nameKey = [](const QString &path) {
 			return QFileInfo(path).fileName().normalized(
 				QString::NormalizationForm_C).toCaseFolded();
@@ -200,7 +366,16 @@ void AddAction(
 			}
 		}
 		auto savedDocuments = base::flat_set<not_null<DocumentData*>>();
+		auto managed = Selection();
 		for (const auto &[document, origin] : documents) {
+			const auto current = document->owner().message(origin);
+			if (!current || current->forbidsSaving() || !current->media() || current->media()->document() != document) {
+				continue;
+			}
+			if (queueEligible && document->persistentSourceAllowed(origin)) {
+				managed.push_back(origin);
+				continue;
+			}
 			if (!savedDocuments.emplace(document).second) {
 				continue;
 			}
@@ -245,13 +420,23 @@ void AddAction(
 				DocumentSaveClickHandler::SaveAndTrack(origin, document);
 			}
 		}
+		return managed;
 	};
 
 	menu->addAction(text, [=] {
+		const auto queueEligible = ManagedSelectionEnabled();
 		const auto save = [=](const QString &folderPath) {
+			const auto window = weak.get();
+			if (!window || window->window().sessionController() != window) {
+				return;
+			}
 			saveImages(folderPath);
-			saveDocuments(folderPath);
-			callback();
+			const auto managed = saveDocuments(folderPath, queueEligible || ManagedSelectionEnabled());
+			if (managed.empty()) {
+				callback();
+			} else {
+				QueueSelectionInFolder(window, managed, folderPath, callback);
+			}
 		};
 		const auto controller = weak.get();
 		if (!controller) {
@@ -297,23 +482,23 @@ void AddDownloadFilesAction(
 	}
 	auto docs = Documents();
 	auto photos = Photos();
+	auto ids = Selection();
+	auto native = true;
 	for (const auto &selectedItem : selectedItems) {
 		const auto &id = selectedItem.msgId;
+		ids.push_back(id);
 		const auto item = window->session().data().message(id);
-
-		if (!Collected(item, docs, photos)) {
-			return;
-		}
-	}
-	if (docs.empty() && photos.empty()) {
-		return;
+		native = Collected(item, docs, photos) && native;
 	}
 	const auto done = [weak = base::make_weak(list)] {
 		if (const auto strong = weak.get()) {
 			strong->cancelSelection();
 		}
 	};
-	AddAction(menu, window, std::move(docs), std::move(photos), done);
+	AddQueueSelectionAction(menu, window, ids, done);
+	if (native && (!docs.empty() || !photos.empty())) {
+		AddAction(menu, window, std::move(docs), std::move(photos), done);
+	}
 }
 
 void AddDownloadFilesAction(
@@ -326,20 +511,21 @@ void AddDownloadFilesAction(
 	}
 	auto docs = Documents();
 	auto photos = Photos();
+	auto ids = Selection();
+	auto native = true;
 	for (const auto &item : items) {
-		if (!Collected(item, docs, photos)) {
-			return;
-		}
-	}
-	if (docs.empty() && photos.empty()) {
-		return;
+		ids.push_back(item->fullId());
+		native = Collected(item, docs, photos) && native;
 	}
 	const auto done = [weak = base::make_weak(list)] {
 		if (const auto strong = weak.get()) {
 			strong->clearSelected();
 		}
 	};
-	AddAction(menu, window, std::move(docs), std::move(photos), done);
+	AddQueueSelectionAction(menu, window, ids, done);
+	if (native && (!docs.empty() || !photos.empty())) {
+		AddAction(menu, window, std::move(docs), std::move(photos), done);
+	}
 }
 
 } // namespace Menu

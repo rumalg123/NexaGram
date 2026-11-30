@@ -13,12 +13,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "history/history_item_helpers.h"
 #include "info/downloads/info_downloads_inner_widget.h"
+#include "info/downloads/info_downloads_actions.h"
 #include "info/downloads/info_downloads_status.h"
 #include "info/info_controller.h"
 #include "info/info_memento.h"
 #include "info/info_wrap_widget.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
+#include "settings/sections/settings_advanced.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/text/format_values.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
@@ -55,12 +57,15 @@ public:
 	, _summary(this, st::boxLabel)
 	, _filter(this, rpl::single(QString()), st::defaultTableSmallButton)
 	, _first(this, rpl::single(QString()), st::defaultTableSmallButton)
-	, _second(this, rpl::single(QString()), st::defaultTableSmallButton) {
-		for (const auto button : { _filter.data(), _first.data(), _second.data() }) {
+	, _second(this, rpl::single(QString()), st::defaultTableSmallButton)
+	, _settings(this, tr::lng_downloads_queue_settings(), st::defaultTableSmallButton) {
+		for (const auto button : { _filter.data(), _first.data(), _second.data(), _settings.data() }) {
 			button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 			button->setFocusPolicy(Qt::TabFocus);
 		}
 		_filter->setClickedCallback([=] { showFilters(); });
+		_settings->setClickedCallback([=] { _controller->parentController()->showSettings(::Settings::AdvancedId()); });
+		_settings->setAccessibleName(tr::lng_downloads_queue_settings(tr::now));
 		_first->setClickedCallback([=] {
 			if (_hasSelection) {
 				showSelectedActions();
@@ -77,6 +82,7 @@ public:
 		});
 		_inner->selectedListValue(
 		) | rpl::on_next([=](const SelectedItems &selected) {
+			_selectionCount = int(selected.list.size());
 			_hasSelection = !selected.list.empty();
 			auto &manager = Core::App().downloadManager();
 			_selected.clear();
@@ -97,6 +103,7 @@ public:
 		) | rpl::on_next([=] { refresh(true); }, lifetime());
 		manager.pendingProgressChanged(
 		) | rpl::on_next([=] { refresh(false); }, lifetime());
+		Core::App().downloadSettings().changes() | rpl::on_next([=] { refresh(true); }, lifetime());
 		manager.pendingCleanupDeferred(
 		) | rpl::on_next([=](uint64 account) {
 			if (account == _account) {
@@ -126,7 +133,10 @@ protected:
 		_filter->moveToLeft(gap, top, width);
 		_first->moveToLeft(2 * gap + third, top, width);
 		_second->moveToLeft(3 * gap + 2 * third, top, width);
-		return top + _first->height() + gap;
+		top += _first->height() + gap;
+		_settings->setFullWidth(available);
+		_settings->moveToLeft(gap, top, width);
+		return top + _settings->height() + gap;
 	}
 
 	void paintEvent(QPaintEvent *event) override {
@@ -156,6 +166,10 @@ private:
 			return result;
 		}
 		for (const auto &view : manager.pendingViews(_account)) {
+			if (action == Action::Resume && view.queue
+				&& (view.queue->disposition == Storage::DownloadQueueDisposition::Held || view.startupHeld)) {
+				continue;
+			}
 			if (view.allows(action) && (!selected
 				|| ranges::find(_selected, view.id) != end(_selected))) {
 				result.push_back(view.id);
@@ -172,12 +186,19 @@ private:
 	}
 
 	void refresh(bool controls) {
-		const auto views = Core::App().downloadManager().pendingViews(_account);
+		auto &manager = Core::App().downloadManager();
+		const auto &settings = Core::App().downloadSettings();
+		const auto mode = settings.advancedQueueMode();
+		const auto views = manager.pendingViews(_account);
 		auto downloading = 0;
 		auto paused = 0;
 		auto interrupted = 0;
 		auto failed = 0;
 		auto pending = 0;
+		auto queued = 0;
+		auto held = 0;
+		auto managedPaused = 0;
+		auto hasManaged = false;
 		auto rate = int64(0);
 		_bytes = {};
 		for (const auto &view : views) {
@@ -190,6 +211,14 @@ private:
 			paused += Storage::MatchesDownloadFilter(status, Filter::Paused);
 			interrupted += Storage::MatchesDownloadFilter(status, Filter::Interrupted);
 			failed += Storage::MatchesDownloadFilter(status, Filter::Failed);
+			if (view.queue) {
+				hasManaged = true;
+				using Disposition = Storage::DownloadQueueDisposition;
+				held += view.queue->disposition == Disposition::Held;
+				managedPaused += view.queue->disposition == Disposition::Paused;
+				queued += !view.managedPermit && view.queueEditable && view.queue->disposition == Disposition::Ready
+					&& (status == Status::Queued || Storage::MatchesDownloadFilter(status, Filter::Blocked));
+			}
 			rate += view.transfer.bytesPerSecond;
 		}
 		const auto middle = u" · "_q;
@@ -203,7 +232,26 @@ private:
 			+ middle + CountLabel(FilterText(Filter::Paused), paused)
 			+ middle + CountLabel(FilterText(Filter::Interrupted), interrupted)
 			+ middle + CountLabel(FilterText(Filter::Failed), failed);
-		if (!Core::App().downloadSettings().activation().enabled) {
+		if (mode || hasManaged) {
+			const auto active = manager.managedPermitCount();
+			const auto cap = settings.managedDownloadLimit();
+			const auto usage = QString::number(active) + u" / "_q + QString::number(cap);
+			scope += u"\n"_q + tr::lng_downloads_queue_app_count(tr::now, lt_result_count, usage);
+			if (active > cap) {
+				scope += middle + StatusText(Status::Draining);
+			}
+			summary = tr::lng_downloads_queue_account_count(tr::now, lt_result_count,
+				QString::number(manager.managedPermitCount(_account)))
+				+ middle + (!mode ? tr::lng_downloads_advanced_mode_off(tr::now)
+					: *mode == Storage::DownloadQueueMode::Manual ? tr::lng_downloads_advanced_mode_manual(tr::now)
+					: tr::lng_downloads_advanced_mode_auto(tr::now))
+				+ u"\n"_q + tr::lng_downloads_queue_count_queued(tr::now, lt_result_count, QString::number(queued))
+				+ middle + tr::lng_downloads_queue_count_held(tr::now, lt_result_count, QString::number(held))
+				+ middle + tr::lng_downloads_queue_count_paused(tr::now, lt_result_count, QString::number(managedPaused));
+			if (rate > 0) {
+				summary += u"\n"_q + tr::lng_downloads_queue_account_rate(tr::now, lt_rate, TransferRateText(rate));
+			}
+		} else if (!settings.activation().enabled) {
 			summary = tr::lng_downloads_resumable_disabled(tr::now);
 		} else if (rate > 0) {
 			summary += middle + TransferRateText(rate);
@@ -217,7 +265,7 @@ private:
 				? tr::lng_downloads_filter_menu(tr::now)
 				: FilterText(_currentFilter));
 			if (_hasSelection) {
-				setButton(_first.data(), tr::lng_downloads_selection_actions(tr::now),
+				setButton(_first.data(), CountLabel(tr::lng_downloads_selection_actions(tr::now), _selectionCount),
 					!Core::App().downloadManager().pendingBatchActive(_account));
 				setButton(_second.data(), tr::lng_downloads_clear_selection(tr::now));
 			} else {
@@ -233,8 +281,8 @@ private:
 
 	void showFilters() {
 		_menu = base::make_unique_q<Ui::PopupMenu>(this, st::popupMenuWithIcons);
-		for (const auto filter : { Filter::All, Filter::Active, Filter::Paused,
-				Filter::Interrupted, Filter::Failed, Filter::Completed }) {
+		for (const auto filter : { Filter::All, Filter::Active, Filter::Queued, Filter::Held, Filter::Paused,
+				Filter::Blocked, Filter::Interrupted, Filter::Failed, Filter::Completed }) {
 			_menu->addAction(FilterText(filter), [=] {
 				_currentFilter = filter;
 				_inner->setDownloadFilter(filter);
@@ -245,6 +293,28 @@ private:
 		_menu->addAction(tr::lng_downloads_select_visible(tr::now), [=] {
 			_inner->selectAllResults();
 		}, &st::menuIconSelect);
+		if (Core::App().downloadSettings().advancedQueueMode()) {
+			using Managed = Data::ManagedQueueAction;
+			auto held = std::vector<Id>();
+			auto restored = false;
+			for (const auto &view : Core::App().downloadManager().pendingViews(_account)) {
+				restored = restored || view.startupHeld;
+				if (Data::AllowsManagedQueueAction(view, Managed::Release, true)) {
+					held.push_back(view.id);
+				}
+			}
+			if (!held.empty()) {
+				_menu->addAction(tr::lng_downloads_release_all(tr::now), [=] {
+					ExecuteManagedActions(_controller->parentController(), held, Managed::Release);
+				}, &st::menuIconDownload);
+			}
+			if (restored) {
+				_menu->addAction(tr::lng_downloads_authorize_startup(tr::now), [=] {
+					const auto count = Core::App().downloadManager().authorizeManagedStartup(_account);
+					_controller->parentController()->showToast(ActionSummary({ .accepted = count }));
+				}, &st::menuIconDownload);
+			}
+		}
 		_menu->popup(_filter->mapToGlobal(QPoint(0, 0)));
 	}
 
@@ -260,6 +330,20 @@ private:
 		add(Action::Pause, tr::lng_downloads_pause_selected(tr::now), &st::menuIconDownload);
 		add(Action::Resume, tr::lng_downloads_resume_selected(tr::now), &st::menuIconDownload);
 		add(Action::Cancel, tr::lng_downloads_cancel_selected(tr::now), &st::menuIconCancel);
+		using Managed = Data::ManagedQueueAction;
+		const auto enabled = Core::App().downloadSettings().advancedQueueMode().has_value();
+		for (const auto action : { Managed::Now, Managed::Hold, Managed::Release, Managed::Retry,
+				Managed::High, Managed::Normal, Managed::Low }) {
+			const auto count = ranges::count_if(_selected, [&](const auto &id) {
+				const auto view = Core::App().downloadManager().pendingView(id);
+				return view && Data::AllowsManagedQueueAction(*view, action, enabled);
+			});
+			if (count) {
+				_menu->addAction(CountLabel(ManagedActionText(action), int(count)), [=] {
+					ExecuteManagedActions(_controller->parentController(), _selected, action);
+				}, &st::menuIconDownload);
+			}
+		}
 		_menu->popup(_first->mapToGlobal(QPoint(0, 0)));
 	}
 
@@ -324,11 +408,13 @@ private:
 	object_ptr<Ui::RoundButton> _filter;
 	object_ptr<Ui::RoundButton> _first;
 	object_ptr<Ui::RoundButton> _second;
+	object_ptr<Ui::RoundButton> _settings;
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::vector<Id> _selected;
 	Storage::DownloadByteTotals _bytes;
 	Filter _currentFilter = Filter::All;
 	bool _hasSelection = false;
+	int _selectionCount = 0;
 };
 
 Memento::Memento(not_null<Controller*> controller)
@@ -374,7 +460,7 @@ Widget::Widget(
 	) | rpl::on_next([=] { layoutManagementBar(); }, lifetime());
 	const auto refresh = [=] {
 		_management->setVisible(Core::App().downloadSettings().activation().enabled
-			|| Core::App().downloadManager().hasPendingDownloads());
+			|| !Core::App().downloadManager().pendingViews(controller->session().uniqueId()).empty());
 		layoutManagementBar();
 	};
 	Core::App().downloadManager().pendingViewsChanged(
@@ -384,10 +470,11 @@ Widget::Widget(
 
 void Widget::layoutManagementBar() {
 	if (_management && !_management->isHidden()) {
-		_management->moveToLeft(0, height() - _management->height(), width());
-		setScrollBottomSkip(_management->height());
+		_management->moveToLeft(0, 0, width());
+		setScrollTopSkip(_management->height());
+		_management->raise();
 	} else {
-		setScrollBottomSkip(0);
+		setScrollTopSkip(0);
 	}
 }
 
@@ -448,15 +535,16 @@ void AddDeleteAllAction(
 		not_null<Controller*> controller,
 		const Ui::Menu::MenuCallback &addAction) {
 	const auto window = controller->parentController();
+	const auto account = controller->session().uniqueId();
 	const auto deleteAll = [=] {
 		auto &manager = Core::App().downloadManager();
-		const auto phrase = tr::lng_downloads_delete_sure_all(tr::now);
-		const auto added = manager.loadedHasNonCloudFile()
+		const auto phrase = tr::lng_downloads_delete_account(tr::now);
+		const auto added = manager.loadedHasNonCloudFile(account)
 			? QString()
 			: tr::lng_downloads_delete_in_cloud(tr::now);
 		const auto deleteSure = [=, &manager](Fn<void()> close) {
 			Ui::PostponeCall(widget, close);
-			manager.deleteAll();
+			manager.deleteAll(account);
 		};
 		window->show(Ui::MakeConfirmBox({
 			.text = phrase + (added.isEmpty() ? QString() : "\n\n" + added),
