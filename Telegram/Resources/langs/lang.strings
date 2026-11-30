@@ -5910,6 +5910,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_bandwidth_input_kib" = "32–262144 KiB/s";
 "lng_downloads_bandwidth_input_mib" = "1–256 MiB/s";
 "lng_downloads_bandwidth_waiting" = "Bandwidth limited";
+"lng_downloads_refreshing_reference" = "Refreshing file reference";
+"lng_downloads_retry_countdown" = "Waiting for Telegram · {duration}";
 "lng_downloads_bandwidth_row_limit" = "Limit {rate}";
 "lng_downloads_bandwidth_global_value" = "Global limit {rate}";
 "lng_downloads_bandwidth_app_rate" = "Managed network speed across accounts: {rate}";

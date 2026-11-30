@@ -147,6 +147,11 @@ continue to take precedence in presentation.
 
 ## Evidence and M6 boundary
 
+M6 extends the worker gate with revocable route authorization, retry
+deadlines and reversible playback ownership. This document records the
+accepted M5 baseline. See the
+[current recovery rules](advanced-download-manager-m6-protocol-recovery.md).
+
 Enable M1 diagnostics with `TDESKTOP_DOWNLOAD_DIAGNOSTICS=1`. M5 adds rate
 settings, per-job applied rates, pending reservation and settlement snapshots,
 worker transmission timestamps, received and useful payload, and visible

@@ -91,6 +91,11 @@ process restarts. The existing Premium notification and retry mechanisms
 remain in use. [Telegram error handling](https://core.telegram.org/api/errors)
 [Telegram client optimization](https://core.telegram.org/api/optimisation)
 
+M6 extends these rules with route authorization at the native worker,
+safe permit drain during long waits, and wall-clock expiry for managed
+flood waits stored in the encrypted account preferences. See the
+[current recovery rules](advanced-download-manager-m6-protocol-recovery.md).
+
 ## Fairness
 
 A newly Ready account competes using rotation after the last account admitted.

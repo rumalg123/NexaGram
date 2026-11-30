@@ -162,7 +162,7 @@ public:
 			mtpRequestId afterRequestId = 0,
 			mtpRequestId overrideRequestId = 0,
 			Fn<crl::time()> sendGate = {},
-			Fn<void()> sendGateParked = {}) {
+			Fn<void(crl::time, bool)> sendGateParked = {}) {
 		const auto requestId = overrideRequestId
 			? overrideRequestId
 			: details::GetNextRequestId();
@@ -189,7 +189,7 @@ public:
 			mtpRequestId afterRequestId = 0,
 			mtpRequestId overrideRequestId = 0,
 			Fn<crl::time()> sendGate = {},
-			Fn<void()> sendGateParked = {}) {
+			Fn<void(crl::time, bool)> sendGateParked = {}) {
 		return send(
 			request,
 			ResponseHandler{ std::move(onDone), std::move(onFail) },

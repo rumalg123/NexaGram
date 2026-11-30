@@ -72,6 +72,15 @@ def mean_kib_per_sec(byte_count, first_ms, last_ms):
 class Analysis:
     WAIT_EVENTS = {"server_wait", "premium_wait", "rpc_backoff", "authorization_wait"}
     WAIT_LIFECYCLE = WAIT_EVENTS | {"rpc_replay", "rpc_end"}
+    RECOVERY_EVENTS = {
+        "managed_ownership_begin", "managed_replay_route", "managed_retry_deadline",
+        "managed_retry_expired", "managed_network_restored", "reference_refresh",
+        "reference_refreshed", "reference_unchanged", "reference_stale",
+        "reference_source_rejected", "reference_retry_exhausted", "reference_timeout", "source_timeout",
+        "managed_account_teardown", "managed_playback_join", "managed_playback_leave",
+        "managed_response_ambiguous", "file_migrate", "cdn_redirect",
+        "cdn_token_retry", "cdn_hash_invalid", "cdn_reupload_needed", "cdn_reupload_exhausted",
+    }
     TOTALS = ("sent", "replies", "received", "delivered", "cancelled", "failed")
     MANAGED_EVENTS = (
         "admission_wake", "admission_cap", "admission_cap_drain",
@@ -108,6 +117,8 @@ class Analysis:
         self.bandwidth_closed = []
         self.first_at = None
         self.last_at = 0
+        self.recovery = Counter()
+        self.recovery_rpcs = defaultdict(Counter)
 
     def selected(self, row):
         return ((self.account is None or self.account == row.get("account"))
@@ -143,6 +154,14 @@ class Analysis:
             event = row["event"]
             self.events[event] += 1
             selected = self.selected(row)
+            if selected and event in self.RECOVERY_EVENTS:
+                self.recovery[event] += 1
+            if selected and row.get("rpc") and (
+                    event in self.RECOVERY_EVENTS
+                    or event in self.WAIT_LIFECYCLE
+                    or event == "bandwidth_transmit"):
+                key = (row.get("account", 0), row["rpc"])
+                self.recovery_rpcs[key][event] += 1
             if self.first_at is None:
                 self.first_at = row["at"]
             self.last_at = row["at"]
@@ -375,6 +394,18 @@ class Analysis:
             print("Use the timeline to pair permits and distinguish capacity blocks from local readiness. "
                   "Missing or filtered events do not prove an imbalance.")
         self.print_bandwidth()
+        if self.recovery:
+            print("Observed recovery events:", dict(sorted(self.recovery.items())))
+            owned = {key: events for key, events in self.recovery_rpcs.items()
+                     if events["managed_ownership_begin"]}
+            open_owners = [key for key, events in owned.items() if not events["rpc_end"]]
+            replayed = sum(events["bandwidth_transmit"] > 1 for events in owned.values())
+            ambiguous = sum(events["managed_response_ambiguous"] for events in owned.values())
+            print(f"Managed RPC aliases: {len(owned)} observed, {replayed} with multiple "
+                  f"authorized attempts, {ambiguous} with ambiguous responses.")
+            if open_owners:
+                print("Ownership starts without observed settlement (first 30):", open_owners[:30])
+                print("An open alias can reflect active work, sampling, or missing end events.")
 
 
 def main():

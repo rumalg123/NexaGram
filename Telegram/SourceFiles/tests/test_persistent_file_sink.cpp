@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/persistent_file_sink.h"
 #include "storage/download_bandwidth.h"
+#include "storage/download_recovery.h"
 #include "storage/pending_downloads.h"
 #include "storage/download_presentation.h"
 #include "storage/download_policy.h"
@@ -1676,11 +1677,129 @@ void TestManagedBandwidthMeter() {
 		"settings accept canonical binary rates and reject invalid values before multiplication");
 }
 
+void TestManagedReplayRecovery() {
+	using namespace Storage;
+	auto budget = DownloadBandwidth();
+	auto job = budget.createJob(0, 1000);
+	auto other = budget.createJob(0, 1000);
+	auto rpc = budget.reserve(job, 1000, true);
+	Check(rpc != nullptr && rpc->canDrain(), "queued request is safe to drain");
+	Check(rpc->setRouteAllowed(false, true) && rpc->transmit(1100) == -2,
+		"a reserved but unsent request needs strict routed capacity");
+	Check(rpc->setRouteAllowed(true, true) && rpc->transmit(1200) == 0
+		&& !rpc->canDrain(), "first worker authorization makes the result uncertain");
+	Check(rpc->setRouteAllowed(false, true) && rpc->transmit(1300) == 0,
+		"authorized route owner can replay outstanding work while fresh work waits");
+	rpc->park();
+	Check(rpc->canDrain() && !budget.outstanding(),
+		"a parsed retry error safely releases the outstanding slot");
+	rpc->deferUntil(15000);
+	rpc->deferUntil(14000);
+	rpc->promotePlayback();
+	Check(rpc->transmit(14999) == 1 && !budget.outstanding(),
+		"playback takeover and an earlier observation cannot shorten the native deadline");
+	rpc->setSaveOwner(job);
+	Check(rpc->transmit(15000) == -2 && !budget.outstanding(),
+		"an answered RPC needs strict capacity again after the deadline");
+	Check(rpc->setRouteAllowed(true, true) && rpc->transmit(15000) == 0,
+		"the same logical RPC reacquires capacity at the new attempt");
+	budget.revoke(*job);
+	Check(rpc->transmit(16000) == -1 && !budget.reserve(job, 16000),
+		"releasing a permit fences its serialized generation and new attempts");
+	const auto end = rpc->settle();
+	Check(end.attempts == 3 && end.managedResponse && end.lastTransmit == 15000
+		&& rpc->transmittedAt().size() == 3 && !rpc->settle().attempts
+		&& budget.outstanding() == 0 && !budget.hasWaitingForSlot(),
+		"retry, revocation, and duplicate settlement release capacity exactly once");
+	auto independent = budget.reserve(other, 16000);
+	Check(independent && independent->transmit(16000) == 0,
+		"one account's revocation leaves an unrelated job eligible");
+	Check(independent->settle().managedResponse, "independent response settles normally");
+}
+
+void TestManagedPlaybackRecovery() {
+	using namespace Storage;
+	using Owners = Media::Streaming::PartRequestOwners;
+	auto budget = DownloadBandwidth();
+	auto job = budget.createJob(kMinDownloadQueueRate, 0);
+	auto rpc = budget.playback(0);
+	Check(rpc->transmit(0) == 0 && !budget.outstanding(), "playback spends no managed capacity");
+	rpc->setSaveOwner(job, true);
+	rpc->setSaveOwner(job);
+	Check(rpc->transmit(1000) == 3000 && !budget.outstanding(),
+		"seek-away makes the retained offset a rate-limited save");
+	Check(rpc->transmit(4000) == 0 && budget.outstanding() == kBandwidthChunk,
+		"replay charges the save bucket after playback leaves");
+	const auto raced = rpc->settle();
+	Check(raced.attempts == 1 && raced.ambiguousResponse
+		&& raced.playbackResponse && !raced.managedResponse && !budget.outstanding(),
+		"a reply with unresolved attempts on both sides is reported as ambiguous once");
+	auto answered = budget.reserve(job, 8000);
+	Check(answered && answered->transmit(8000) == 0, "managed attempt selected first");
+	answered->park();
+	answered->setSaveOwner(job, true);
+	Check(answered->transmit(8001) == 0, "definitive error permits native playback replay");
+	const auto playback = answered->settle();
+	Check(playback.attempts == 1 && playback.playbackResponse
+		&& !playback.ambiguousResponse && !playback.managedResponse,
+		"the error resolves prior attempt attribution without refunding it");
+
+	auto owners = Owners();
+	owners.add(Owners::Consumer::Playback, 0);
+	owners.add(Owners::Consumer::Playback, 1);
+	owners.add(Owners::Consumer::Download, 1);
+	owners.add(Owners::Consumer::Download, 2);
+	auto shared = std::set<Owners::Offset>();
+	Check(owners.detach(Owners::Consumer::Playback, &shared) == std::set<Owners::Offset>{ 0 }
+		&& shared == std::set<Owners::Offset>{ 1 }
+		&& owners.contains(Owners::Consumer::Download, 1),
+		"stopping playback cancels only its exclusive offset and returns shared work");
+	owners.add(Owners::Consumer::Playback, 2);
+	shared.clear();
+	Check(owners.detach(Owners::Consumer::Download, &shared) == std::set<Owners::Offset>{ 1 }
+		&& shared == std::set<Owners::Offset>{ 2 }
+		&& owners.contains(Owners::Consumer::Playback, 2),
+		"stopping the save leaves shared playback ownership intact");
+}
+
+void TestManagedRetryPersistence() {
+	using namespace Storage;
+	const auto account = quint64(17);
+	const auto now = qint64(1800000000000);
+	const auto deadlines = DownloadRetryDeadlines{
+		{ 10, now + 60000 }, { 11, now - 1 }, { 12, now + kDownloadRetryMaximum + 1 },
+	};
+	const auto encoded = EncodeDownloadRetryDeadlines(account, deadlines);
+	Check(DecodeDownloadRetryDeadlines(encoded, account, now) == DownloadRetryDeadlines{ { 10, now + 60000 } },
+		"account snapshots restore live wall-clock deadlines only");
+	Check(DecodeDownloadRetryDeadlines(
+			EncodeDownloadRetryDeadlines(account, { { 10, now + 60000 } }), account, now + 60000).empty()
+		&& DecodeDownloadRetryDeadlines(encoded.chopped(1), account, now).empty()
+		&& DecodeDownloadRetryDeadlines(encoded + QByteArray(1, 'x'), account, now).empty()
+		&& DecodeDownloadRetryDeadlines(encoded, account + 1, now).empty(),
+		"expiry, truncation, trailing data and another account cannot create waits");
+	auto invalid = encoded;
+	invalid[3] = char(2);
+	Check(DecodeDownloadRetryDeadlines(invalid, account, now).empty(), "unsupported pref format");
+	Check(DownloadCdnHashMatches(13, 13, true)
+		&& !DownloadCdnHashMatches(14, 13, true)
+		&& !DownloadCdnHashMatches(13, 13, false)
+		&& !DownloadCdnHashMatches(0, 0, true),
+		"CDN acceptance requires both the exact authenticated range and matching digest");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
 	const auto app = QCoreApplication(argc, argv);
 	const auto args = QCoreApplication::arguments();
+	if (args.size() == 2 && args[1] == u"--m6-recovery-only"_s) {
+		TestManagedReplayRecovery();
+		TestManagedPlaybackRecovery();
+		TestManagedRetryPersistence();
+		qInfo("Managed download recovery fixtures passed.");
+		return EXIT_SUCCESS;
+	}
 	if (args.size() == 4 && args[1] == u"--write-and-exit"_s) {
 		WriteAndExit(args[2], args[3]);
 	}
@@ -1719,6 +1838,9 @@ int main(int argc, char **argv) {
 	TestManagedBandwidthBucket();
 	TestManagedBandwidthReservations();
 	TestManagedBandwidthMeter();
+	TestManagedReplayRecovery();
+	TestManagedPlaybackRecovery();
+	TestManagedRetryPersistence();
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);
 	TestPublicationExit(dir);

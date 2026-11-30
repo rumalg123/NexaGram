@@ -90,6 +90,7 @@ struct PendingDownloadView {
 	QString destination;
 	int64 total = 0;
 	Storage::DownloadTransferView transfer;
+	crl::time retryUntil = 0;
 	bool canPause = false;
 	bool canResume = false;
 	bool canCancel = false;
@@ -177,6 +178,8 @@ public:
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] int pendingInventory(uint64 account) const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
+	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,
+		const QUuid &id, uint64 documentId, int64 size) const;
 	[[nodiscard]] Storage::DownloadBandwidth &bandwidth() { return _bandwidth; }
 	void wakeBandwidth(crl::time delay = 0);
 	void wakeBandwidthSlots();

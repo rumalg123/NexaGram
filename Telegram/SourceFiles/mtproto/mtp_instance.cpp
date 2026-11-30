@@ -687,21 +687,33 @@ void Instance::Private::cancel(mtpRequestId requestId) {
 	DEBUG_LOG(("MTP Info: Cancel request %1.").arg(requestId));
 	const auto shiftedDcId = queryRequestByDc(requestId);
 	auto msgId = mtpMsgId(0);
+	auto gated = false;
 	{
 		QWriteLocker locker(&_requestMapLock);
 		auto it = _requestMap.find(requestId);
 		if (it != _requestMap.end()) {
-			msgId = *(mtpMsgId*)(it->second->constData() + 4);
+			gated = it->second->sendGate || it->second->sendGateParked;
+			if (!gated) {
+				msgId = *(mtpMsgId*)(it->second->constData() + 4);
+			}
 			_requestMap.erase(it);
 		}
 	}
 	unregisterRequest(requestId);
+	if (gated) {
+		std::erase_if(_delayedRequests, [&](const auto &entry) { return entry.first == requestId; });
+	}
 	for (auto &[dcId, waiters] : _authWaiters) {
 		waiters.erase(ranges::remove(waiters, requestId), end(waiters));
 	}
 	if (shiftedDcId) {
-		const auto session = getSession(std::abs(*shiftedDcId));
-		session->cancel(requestId, msgId);
+		if (gated) {
+			if (const auto session = findSession(std::abs(*shiftedDcId))) {
+				session->cancelGated(requestId);
+			}
+		} else {
+			getSession(std::abs(*shiftedDcId))->cancel(requestId, msgId);
+		}
 	}
 
 	QMutexLocker locker(&_parserMapLock);
@@ -1066,7 +1078,8 @@ void Instance::Private::checkDelayedRequests() {
 	}
 
 	if (!_delayedRequests.empty()) {
-		_checkDelayedTimer.callOnce(_delayedRequests.front().second - now);
+		_checkDelayedTimer.callOnce(std::min(_delayedRequests.front().second - now,
+			crl::time(std::numeric_limits<int>::max())));
 	}
 }
 
@@ -1255,7 +1268,7 @@ void Instance::Private::processCallback(const Response &response) {
 			if (error.read(from, from + response.reply.size())) {
 				const auto request = getRequest(requestId);
 				if (request && request->sendGateParked) {
-					request->sendGateParked();
+					request->sendGateParked(0, false);
 				}
 				handleError(Error(error));
 			} else {
@@ -1734,16 +1747,18 @@ bool Instance::Private::onErrorDefault(
 			} else {
 				_requestsDelays.emplace(requestId, secs);
 			}
-		} else if (m1.hasMatch()) {
-			secs = m1.captured(1).toInt();
-//			if (secs >= 60) return false;
-		} else if (m2.hasMatch()) {
-			secs = m2.captured(1).toInt();
-			nonPremiumDelay = true;
+		} else if (m1.hasMatch() || m2.hasMatch()) {
+			nonPremiumDelay = m2.hasMatch();
+			const auto &wait = nonPremiumDelay ? m2 : m1;
+			auto valid = false;
+			secs = wait.captured(1).toInt(&valid);
+			if (!valid) {
+				secs = std::numeric_limits<int>::max();
+			}
 		} else if (m3.hasMatch()) {
 			secs = m3.captured(1).toInt();
 		}
-		auto sendAt = crl::now() + secs * 1000 + 10;
+		auto sendAt = crl::now() + crl::time(secs) * 1000 + 10;
 		auto it = _delayedRequests.begin(), e = _delayedRequests.end();
 		for (; it != e; ++it) {
 			if (it->first == requestId) {
@@ -1753,6 +1768,10 @@ bool Instance::Private::onErrorDefault(
 			}
 		}
 		_delayedRequests.insert(it, std::make_pair(requestId, sendAt));
+		const auto request = getRequest(requestId);
+		if (request && request->sendGateParked) {
+			request->sendGateParked(sendAt, nonPremiumDelay || m1.hasMatch());
+		}
 		Test::DownloadRpcEvent(requestId, nonPremiumDelay
 			? "premium_wait"
 			: m1.hasMatch()

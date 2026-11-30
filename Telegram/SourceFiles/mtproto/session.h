@@ -184,6 +184,7 @@ public:
 
 	void ping();
 	void cancel(mtpRequestId requestId, mtpMsgId msgId);
+	void cancelGated(mtpRequestId requestId);
 	int requestState(mtpRequestId requestId) const;
 	int getState() const;
 	QString transport() const;

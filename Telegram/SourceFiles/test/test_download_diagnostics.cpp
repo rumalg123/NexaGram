@@ -674,13 +674,19 @@ bool DownloadDiagnosticsActive() {
 	return Capture() != nullptr;
 }
 
-void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id,
+void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id, int request,
 		std::span<const qint64> attempts, qint64 bytes) {
 	const auto trace = Capture();
 	if (const auto data = trace ? trace->job(session, id) : nullptr) {
+		auto ids = data->ids;
+		if (const auto rpc = trace->request(request)) {
+			ids.rpc = rpc->id;
+		}
+		auto ordinal = 0;
 		for (const auto at : attempts) {
-			trace->record("bandwidth_transmit", data->ids, {
+			trace->record("bandwidth_transmit", ids, {
 				{ "value", bytes }, { "transmit_at", trace->relative(at) },
+				{ "attempt", ++ordinal },
 			});
 		}
 	}
@@ -961,7 +967,7 @@ void TrackDownloadDiagnostics(Main::Session*, rpl::lifetime&) {}
 void FinishDownloadDiagnostics() {}
 void DownloadDiagnosticsEvent(const char*, int64) {}
 bool DownloadDiagnosticsActive() { return false; }
-void DownloadBandwidthAttempts(Main::Session*, const QUuid&, std::span<const qint64>, qint64) {}
+void DownloadBandwidthAttempts(Main::Session*, const QUuid&, int, std::span<const qint64>, qint64) {}
 void RegisterDownloadTask(const DownloadTask*, Main::Session*) {}
 void DownloadTaskBackend(const DownloadTask*, const char*, int64, bool) {}
 void DownloadTaskQueued(const DownloadTask*, int) {}

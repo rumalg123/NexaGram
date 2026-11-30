@@ -295,6 +295,21 @@ const Storage::PendingDownload *DownloadManager::findPending(
 	return i == end(owner->second.pending.jobs) ? nullptr : &*i;
 }
 
+bool DownloadManager::managedSourceCurrent(
+		not_null<Main::Session*> session,
+		const QUuid &id,
+		uint64 documentId,
+		int64 size) const {
+	const auto job = findPending(session, id);
+	if (!job || !job->queue || job->document != documentId || job->file.size != size) {
+		return false;
+	}
+	const auto source = SourceId(*job);
+	const auto document = PendingSourceDocument(session->data().message(source), *job);
+	return document && document->id == documentId && document->size == size
+		&& document->persistentSourceAllowed(source);
+}
+
 bool DownloadManager::savePending(
 		not_null<Main::Session*> session,
 		Storage::PendingDownloadList changed,
@@ -1189,6 +1204,8 @@ PendingDownloadView DownloadManager::makePendingView(
 		result.queueEditable = !terminal;
 		result.managedPermit = runtime.managedPermit;
 		result.startupHeld = runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job);
+		result.retryUntil = std::max(runtime.managedRetryAt,
+			session->downloader().managedRetryUntil(job.document));
 		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
 			result.transfer.status = Status::Finalizing;
 		} else if (!terminal && job.state != State::Unavailable && status != Status::Pausing) {
@@ -1196,8 +1213,6 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::Paused;
 			} else if (job.queue->disposition == QueueDisposition::Held) {
 				result.transfer.status = Status::Held;
-			} else if (runtime.managedDraining) {
-				result.transfer.status = Status::Draining;
 			} else if (runtime.inspectionFailed || runtime.managedBlocked || job.state == State::Retryable) {
 				result.transfer.status = Status::Failed;
 			} else if (!runtime.managedPermit && !enabled) {
@@ -1206,10 +1221,13 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::StartupHeld;
 			} else if ((!runtime.managedPermit || running) && !base::NetworkReachability::Instance()->available()) {
 				result.transfer.status = Status::WaitingNetwork;
-			} else if (runtime.managedRetryAt > crl::now()
-				|| session->downloader().managedRetryUntil(job.document)
+			} else if (result.retryUntil > crl::now()
 				|| (running && session->downloader().managedRequestsWaiting(job.file.id))) {
 				result.transfer.status = Status::WaitingRetry;
+			} else if (runtime.managedDraining) {
+				result.transfer.status = Status::Draining;
+			} else if (runtime.managedPermit && session->downloader().managedRefreshing(job.file.id)) {
+				result.transfer.status = Status::RefreshingReference;
 			} else if (status == Status::Downloading && runtime.managedPermit
 				&& session->downloader().managedBandwidthBlock(job.file.id)) {
 				result.transfer.status = Status::BandwidthLimited;
@@ -1333,11 +1351,16 @@ void DownloadManager::flushPendingViews() {
 				: std::nullopt;
 			const auto rate = view && view->bytesPerSecond > 0;
 			auto dirty = base::take(runtime.rowDirty);
-			if (runtime.managedPermit && runtime.row) {
+			if (runtime.row) {
 				const auto job = findPending(session, id);
-				if (job && job->queue) {
-					observingManaged = true;
-					const auto status = makePendingView(session, *job, runtime).transfer.status;
+				if (job && job->queue && (runtime.managedPermit
+					|| session->downloader().managedRetryUntil(job->document)
+					|| runtime.lastManagedStatus == Storage::DownloadStatus::WaitingRetry)) {
+					const auto pending = makePendingView(session, *job, runtime);
+					const auto status = pending.transfer.status;
+					observingManaged = observingManaged || runtime.managedPermit
+						|| status == Storage::DownloadStatus::WaitingRetry;
+					dirty = dirty || status == Storage::DownloadStatus::WaitingRetry;
 					const auto previous = std::exchange(runtime.lastManagedStatus, status);
 					if (previous != status) {
 						using Status = Storage::DownloadStatus;
@@ -2024,11 +2047,12 @@ void DownloadManager::scheduleManagedDownloads() {
 					if (view && (view->status == Status::Preparing || view->status == Status::Verifying)) {
 						++preparing;
 					} else if (view && view->status == Status::Downloading) {
+						const auto deadline = transport.managedRetryUntil(job.document);
 						const auto blocked = !transport.managedCanSend(job.file.id);
 						if (std::exchange(runtime.managedDraining, blocked) != blocked) {
 							Test::DownloadJobEvent(session, job.file.id, "permit_drain", blocked);
 						}
-						if (blocked && !transport.managedHasRequests(job.file.id)) {
+						if (blocked && (!deadline || deadline - now >= Storage::kDownloadRetryDrain)) {
 							drain.push_back({ session->uniqueId(), job.file.id });
 						}
 					}
@@ -2067,14 +2091,16 @@ void DownloadManager::scheduleManagedDownloads() {
 	for (const auto &id : drain) {
 		if (const auto session = pendingSession(id.account)) {
 			auto &records = sessionData(session).pendingRuntime;
-			if (const auto i = records.find(id.job); i != end(records) && i->second.active) {
+			if (const auto i = records.find(id.job)
+				; i != end(records) && i->second.active && session->downloader().freezeManagedDrain(id.job)) {
 				i->second.active->suspendPendingForCapacity();
 			}
 		}
 	}
 	_managedRetryTimer.cancel();
 	if (retryAt) {
-		_managedRetryTimer.callOnce(retryAt - now);
+		_managedRetryTimer.callOnce(std::clamp(
+			retryAt - now, crl::time(1), crl::time(Storage::kDownloadRetryTimerMaximum)));
 	}
 	if (active > cap) {
 		Test::DownloadDiagnosticsEvent("admission_cap_drain", active - cap);
@@ -2110,7 +2136,8 @@ void DownloadManager::scheduleManagedDownloads() {
 		const auto i = data.pendingRuntime.find(id.job);
 		if (!pendingRegistryWritable(session) || i == end(data.pendingRuntime)
 			|| i->second.managedPermit || !i->second.inspected || i->second.inspectionFailed
-			|| i->second.queueStartupHeld || i->second.managedBlocked) {
+			|| i->second.queueStartupHeld || i->second.managedBlocked
+			|| i->second.managedRetryAt > now || session->downloader().managedRetryUntil(job.document)) {
 			continue;
 		}
 		auto &runtime = i->second;
@@ -2118,7 +2145,7 @@ void DownloadManager::scheduleManagedDownloads() {
 		const auto item = session->data().message(origin);
 		if (runtime.managedNeedsSource || !item) {
 			runtime.managedEligibleSince = 0;
-			if (!runtime.resolving && !runtime.resolve
+			if (!runtime.resolving
 				&& _managedSourceLookups < Storage::kManagedDownloadPreparationLimit) {
 				runtime.resolve = runtime.start = true;
 				resolvePending();
@@ -2228,6 +2255,8 @@ void DownloadManager::resolvePending() {
 					|| !Core::App().downloadSettings().advancedQueueMode()
 					|| _managedSourceLookups >= Storage::kManagedDownloadPreparationLimit))
 				|| (!managed && _pendingResolveBusy) || i->second.releasingSource
+				|| (managed && (i->second.managedRetryAt > crl::now()
+					|| session->downloader().managedRetryUntil(job.document)))
 				|| !i->second.resolve || job.state == State::Cancelling
 				|| job.state == State::Unavailable) {
 				continue;
@@ -2366,7 +2395,8 @@ void DownloadManager::resolvePending() {
 					Storage::TracePendingDownload(job.file.id, "source retryable");
 					sessionData(session).pendingRuntime[job.file.id].issue = Storage::DownloadIssue::SourceLookup;
 					if (current.queue) {
-						sessionData(session).pendingRuntime[job.file.id].managedRetryAt = crl::now() + 10000;
+						auto &until = sessionData(session).pendingRuntime[job.file.id].managedRetryAt;
+						until = std::max(until, crl::now() + crl::time(10000));
 					} else if (current.state == State::Interrupted || current.state == State::Downloading) {
 						const auto saved = updatePending(session, job.file.id, State::Retryable);
 						Storage::TracePendingDownload(job.file.id, "source retry recorded", int(saved));
@@ -2400,7 +2430,11 @@ void DownloadManager::resolvePending() {
 				if (!*complete) {
 					if (const auto session = weak.get()) {
 						if (job.queue && _sessions.contains(session)) {
-							return;
+							auto &records = sessionData(session).pendingRuntime;
+							if (const auto i = records.find(job.file.id); i != end(records)) {
+								const auto deadline = session->api().instance().fileDownloadRetryDeadline(request);
+								i->second.managedRetryAt = std::max(i->second.managedRetryAt, deadline);
+							}
 						}
 						Test::DownloadJobEvent(session, job.file.id, "source_timeout");
 						session->api().request(request).cancel();

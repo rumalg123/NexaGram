@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "storage/download_bandwidth.h"
+#include "storage/download_recovery.h"
 
 #include "base/timer.h"
 #include "base/flat_set.h"
@@ -67,6 +68,8 @@ public:
 	void setManagedPriority(const QUuid &id, DownloadQueuePriority priority);
 	void setManagedBandwidth(const QUuid &id, qint64 rate);
 	void bandwidthPolicyChanged();
+	void restoreDownloadRetryDeadlines();
+	void networkRestored();
 	void wakeBandwidthRequests(const QUuid &id = {});
 	[[nodiscard]] int managedBandwidthBlock(const QUuid &id) const;
 	void visitBandwidthCandidates(Fn<void(MTP::DcId, const QUuid &, quint64, int, crl::time)> visit);
@@ -74,6 +77,8 @@ public:
 	[[nodiscard]] bool managedCanSend(const QUuid &id) const;
 	[[nodiscard]] bool managedHasRequests(const QUuid &id) const;
 	[[nodiscard]] bool managedRequestsWaiting(const QUuid &id) const;
+	[[nodiscard]] bool freezeManagedDrain(const QUuid &id);
+	[[nodiscard]] bool managedRefreshing(const QUuid &id) const;
 	[[nodiscard]] MTP::DcId managedRoute(const QUuid &id) const;
 	[[nodiscard]] crl::time managedRetryUntil(DocumentId document) const;
 	[[nodiscard]] rpl::producer<> managedChanges() const { return _managedChanges.events(); }
@@ -141,10 +146,14 @@ private:
 		DownloadQueuePriority priority = DownloadQueuePriority::Normal;
 		quint64 sequence = 0;
 		std::shared_ptr<DownloadBandwidth::Job> bandwidth;
+		bool suspending = false;
 	};
-	[[nodiscard]] bool managedCapacity(const Managed &candidate, const QUuid &id) const;
+	[[nodiscard]] bool managedCapacity(
+		const Managed &candidate, const QUuid &id, bool replay = false) const;
 	void managedRouteChanged(const QUuid &id, MTP::DcId dc);
 	void managedWorkChanged();
+	void refreshManagedRoutes();
+	void rememberManagedRetry(DocumentId document, crl::time deadline, bool mandatory = false);
 	void preserveManagedRetry(DocumentId document, mtpRequestId request);
 	void expireManagedRetryDeadlines();
 	bool fileMigrated(mtpRequestId request, MTP::DcId dc);
@@ -173,6 +182,7 @@ private:
 	base::flat_map<MTP::DcId, Queue> _queues;
 	base::flat_map<QUuid, Managed> _managed;
 	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
+	DownloadRetryDeadlines _durableRetryDeadlines;
 	base::Timer _managedRetryTimer;
 	base::Timer _bandwidthTimer;
 	crl::time _bandwidthWakeAt = 0;
@@ -230,6 +240,9 @@ protected:
 	[[nodiscard]] virtual int64 takeNativeRequestOffset();
 	[[nodiscard]] virtual int64 takeManagedRequestOffset();
 	void promotePlaybackOffset(int64 offset);
+	void setSharedSave(int64 offset, bool save, bool playback);
+	[[nodiscard]] virtual bool canShareRequests() const;
+	[[nodiscard]] virtual bool sharedSaveOffset(int64 offset) const;
 	void updateFileReference(const QByteArray &reference);
 	[[nodiscard]] bool haveSentRequests() const;
 	[[nodiscard]] bool haveSentRequestForOffset(int64 offset) const;
@@ -249,11 +262,21 @@ private:
 		mutable int sessionIndex = 0;
 		int requestedInSession = 0;
 		crl::time sent = 0;
-		QUuid managed;
+		mutable QUuid managed;
 		MTP::DcId route = 0;
 		bool payload = true;
+		mutable bool playback = false;
+		bool refreshing = false;
+		int referenceRetries = 0;
+		int migrations = 0;
+		int cdnReuploads = 0;
+		bool playbackResponse = false;
 		std::shared_ptr<DownloadBandwidth::Request> bandwidth;
-		QUuid bandwidthJob;
+		mutable QUuid bandwidthJob;
+
+		[[nodiscard]] bool managedOnly() const {
+			return !managed.isNull() && !playback;
+		}
 
 		inline bool operator<(const RequestData &other) const {
 			return offset < other.offset;
@@ -278,9 +301,10 @@ private:
 
 	// Called only if readyToRequest() == true.
 	[[nodiscard]] virtual int64 takeNextRequestOffset() = 0;
-	virtual bool feedPart(int64 offset, const QByteArray &bytes) = 0;
+	virtual bool feedPart(int64 offset, const QByteArray &bytes, bool playbackResponse) = 0;
 	virtual bool setWebFileSizeHook(int64 size);
 	virtual void cancelOnFail() = 0;
+	virtual void cancelPartOnFail(int64 offset, bool saveOnly);
 
 	void cancelRequest(mtpRequestId requestId);
 	void failRequest(mtpRequestId requestId);
@@ -306,11 +330,12 @@ private:
 		const MTPVector<MTPFileHash> &result,
 		mtpRequestId requestId);
 	void requestMoreCdnFileHashes();
+	[[nodiscard]] Fn<void(crl::time, bool)> observeControlRetry(const RequestData &data);
 	void getCdnFileHashesDone(
 		const MTPVector<MTPFileHash> &result,
 		mtpRequestId requestId);
 
-	bool partLoaded(int64 offset, const QByteArray &bytes);
+	bool partLoaded(const RequestData &data, const QByteArray &bytes);
 
 	bool partFailed(const MTP::Error &error, mtpRequestId requestId);
 	bool normalPartFailed(
@@ -358,6 +383,7 @@ private:
 	MTP::DcId _migratedDc = 0;
 
 	MTP::DcId _cdnDcId = 0;
+	bool _cdnOriginOnly = false;
 	QByteArray _cdnToken;
 	QByteArray _cdnEncryptionKey;
 	QByteArray _cdnEncryptionIV;

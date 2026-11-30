@@ -18,6 +18,10 @@ namespace Media::Streaming {
 struct LoadedPart {
 	int64 offset = 0;
 	QByteArray bytes;
+	int64 failedOffset = -1;
+	bool saveOnlyFailure = false;
+	bool playbackResponse = false;
+	bool fromCache = false;
 
 	static constexpr auto kFailedOffset = int64(-1);
 
@@ -35,6 +39,7 @@ public:
 
 	virtual void load(int64 offset) = 0;
 	virtual void loadForDownload(int64 offset) { load(offset); }
+	virtual void setDownloadInterest(int64 offset, bool save, bool playback) {}
 	virtual void cancel(int64 offset) = 0;
 	virtual void resetPriorities() = 0;
 	virtual void setPriority(int priority) = 0;

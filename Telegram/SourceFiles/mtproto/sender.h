@@ -300,7 +300,9 @@ public:
 			return *this;
 		}
 
-		mtpRequestId send(Fn<crl::time()> sendGate = {}, Fn<void()> sendGateParked = {}) {
+		mtpRequestId send(
+				Fn<crl::time()> sendGate = {},
+				Fn<void(crl::time, bool)> sendGateParked = {}) {
 			const auto id = sender()->_instance->send(
 				_request,
 				takeOnDone(),

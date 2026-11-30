@@ -36,6 +36,7 @@ QString StatusText(Storage::DownloadStatus status) {
 	case Status::Draining: return tr::lng_downloads_drain_status(tr::now);
 	case Status::WaitingNetwork: return tr::lng_downloads_status_network(tr::now);
 	case Status::WaitingRetry: return tr::lng_downloads_retry_status(tr::now);
+	case Status::RefreshingReference: return tr::lng_downloads_refreshing_reference(tr::now);
 	case Status::WaitingSource: return tr::lng_downloads_source_status(tr::now);
 	case Status::WaitingCapacity: return tr::lng_downloads_capacity_status(tr::now);
 	case Status::AdvancedDisabled: return tr::lng_downloads_advanced_off_status(tr::now);

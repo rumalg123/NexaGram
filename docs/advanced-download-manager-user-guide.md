@@ -77,3 +77,10 @@ Already active managed files can finish. The queue stays visible, and
 ordinary new downloads use the native path. Re-enable Advanced mode to
 continue dormant managed jobs. Older builds can reject the V4 registry.
 Keep a compatible build available to manage it.
+
+When Telegram requires a retry wait, Downloads shows the time remaining
+when available. Download Now still waits for Telegram's deadline.
+During recovery, NexaGram can refresh a file reference or use a compatible
+authorized source. Pause preserves verified progress. For a video being
+played and saved at the same time, either activity can continue while
+the other is stopped.

@@ -26,6 +26,7 @@ inline constexpr auto kBandwidthGlobalCredit = 1;
 inline constexpr auto kBandwidthFileCredit = 2;
 inline constexpr auto kBandwidthGlobalWindow = 4;
 inline constexpr auto kBandwidthFileWindow = 8;
+inline constexpr auto kBandwidthRouteBlocked = 16;
 
 [[nodiscard]] inline std::optional<qint64> ParseDownloadBandwidth(
 		QStringView input,
@@ -176,6 +177,7 @@ public:
 		DownloadBandwidthBucket bucket;
 		qint64 outstanding = 0;
 		qint64 pending = 0;
+		bool live = true;
 
 	};
 
@@ -185,6 +187,8 @@ public:
 			int attempts = 0;
 			bool managedResponse = false;
 			std::optional<qint64> lastTransmit;
+			bool ambiguousResponse = false;
+			bool playbackResponse = false;
 		};
 		~Request() {
 			if (_active) {
@@ -193,8 +197,13 @@ public:
 		}
 		[[nodiscard]] qint64 transmit(qint64 now);
 		[[nodiscard]] int blockReason() const;
+		[[nodiscard]] bool canDrain() const;
+		[[nodiscard]] bool hasSaveOwner() const;
 		[[nodiscard]] std::span<const qint64> transmittedAt() const;
 		void park();
+		void deferUntil(qint64 deadline);
+		bool setRouteAllowed(bool fresh, bool replay);
+		void setSaveOwner(std::shared_ptr<Job> job, bool playback = false);
 		void promotePlayback();
 		Settlement settle();
 
@@ -207,17 +216,24 @@ public:
 		, _reservedAt(std::max(now, qint64(0))) {
 		}
 		void releasePending();
+		void releaseSlot();
 
 		const std::shared_ptr<State> _state;
-		const std::shared_ptr<Job> _job;
+		std::shared_ptr<Job> _job;
+		std::shared_ptr<Job> _slotJob;
 		const qint64 _reservedAt;
 		std::unique_ptr<std::array<qint64, 16>> _trace;
 		std::optional<qint64> _lastTransmit;
 		int _attempts = 0;
+		int _unresolvedAttempts = 0;
 		bool _playback = false;
-		bool _playbackSent = false;
-		bool _parked = false;
-		bool _pending = true;
+		bool _managedAttempt = false;
+		bool _playbackAttempt = false;
+		bool _unanswered = false;
+		bool _routeAllowed = true;
+		bool _replayRouteAllowed = true;
+		qint64 _retryUntil = 0;
+		bool _pending = false;
 		bool _waitingForSlot = false;
 		int _blockReason = 0;
 		bool _settled = false;
@@ -228,11 +244,13 @@ public:
 	[[nodiscard]] qint64 globalRate() const;
 	void setGlobalRate(qint64 rate, qint64 now);
 	void setRate(Job &job, qint64 rate, qint64 now);
+	void revoke(Job &job);
 	[[nodiscard]] std::shared_ptr<Job> createJob(qint64 rate, qint64 now);
 	[[nodiscard]] qint64 wait(Job &job, qint64 now) const;
 	[[nodiscard]] int observeBlock(const Job &job, qint64 now) const;
 	[[nodiscard]] std::shared_ptr<Request> reserve(
 		std::shared_ptr<Job> job, qint64 now, bool trace = false);
+	[[nodiscard]] std::shared_ptr<Request> playback(qint64 now, bool trace = false);
 	[[nodiscard]] qint64 outstanding() const;
 	[[nodiscard]] bool hasWaitingForSlot() const;
 
@@ -269,6 +287,11 @@ inline void DownloadBandwidth::setRate(Job &job, qint64 rate, qint64 now) {
 	job.bucket.setRate(rate, now);
 }
 
+inline void DownloadBandwidth::revoke(Job &job) {
+	const auto lock = std::lock_guard(_state->mutex);
+	job.live = false;
+}
+
 inline std::shared_ptr<DownloadBandwidth::Job> DownloadBandwidth::createJob(
 		qint64 rate,
 		qint64 now) {
@@ -296,6 +319,9 @@ inline int DownloadBandwidth::observeBlock(const Job &job, qint64 now) const {
 }
 
 inline qint64 DownloadBandwidth::waitLocked(Job &job, qint64 now) const {
+	if (!job.live) {
+		return -1;
+	}
 	_state->expire(now);
 	const auto &state = *_state;
 	const auto globalWindow = state.bucket.rate()
@@ -329,10 +355,24 @@ inline std::shared_ptr<DownloadBandwidth::Request> DownloadBandwidth::reserve(
 	}
 	_state->leases.push_back(result.get());
 	result->_active = true;
+	result->_pending = true;
+	result->_slotJob = job;
 	_state->outstanding += kBandwidthChunk;
 	_state->pending += kBandwidthChunk;
 	job->outstanding += kBandwidthChunk;
 	job->pending += kBandwidthChunk;
+	return result;
+}
+
+inline std::shared_ptr<DownloadBandwidth::Request> DownloadBandwidth::playback(
+		qint64 now,
+		bool trace) {
+	auto result = std::shared_ptr<Request>(new Request(_state, nullptr, now));
+	if (trace) {
+		result->_trace = std::make_unique<std::array<qint64, 16>>();
+	}
+	result->_active = true;
+	result->_playback = true;
 	return result;
 }
 
@@ -350,16 +390,30 @@ inline qint64 DownloadBandwidth::Request::transmit(qint64 now) {
 	const auto lock = std::lock_guard(_state->mutex);
 	if (_settled) {
 		return -1;
+	} else if (now < _retryUntil) {
+		return _retryUntil - now;
 	} else if (_playback) {
+		if (std::exchange(_waitingForSlot, false)) {
+			--_state->waitingForSlot;
+		}
 		_blockReason = 0;
-		_playbackSent = true;
+		_playbackAttempt = _unanswered = true;
+		_unresolvedAttempts = std::min(_unresolvedAttempts + 1, 2);
 		_lastTransmit = now;
 		return 0;
+	} else if (!_job || !_job->live) {
+		return -1;
+	} else if (!((_unanswered && _managedAttempt) ? _replayRouteAllowed : _routeAllowed)) {
+		if (std::exchange(_waitingForSlot, false)) {
+			--_state->waitingForSlot;
+		}
+		_blockReason = kBandwidthRouteBlocked;
+		return -2;
 	}
 	_state->expire(now);
-	const auto globalWindow = _parked && _state->bucket.rate()
+	const auto globalWindow = !_slotJob && _state->bucket.rate()
 		&& _state->outstanding >= _state->bucket.outstandingLimit();
-	const auto jobWindow = _parked && _job->bucket.rate()
+	const auto jobWindow = _slotJob != _job && _job->bucket.rate()
 		&& _job->outstanding >= _job->bucket.outstandingLimit();
 	const auto slotBlocked = globalWindow || jobWindow;
 	if (std::exchange(_waitingForSlot, slotBlocked) != slotBlocked) {
@@ -377,15 +431,22 @@ inline qint64 DownloadBandwidth::Request::transmit(qint64 now) {
 	if (_blockReason) {
 		return std::max(global, individual);
 	}
-	if (std::exchange(_parked, false)) {
-		_state->outstanding += kBandwidthChunk;
-		_job->outstanding += kBandwidthChunk;
-	}
 	releasePending();
+	if (!_slotJob) {
+		_state->outstanding += kBandwidthChunk;
+	} else if (_slotJob != _job) {
+		_slotJob->outstanding -= kBandwidthChunk;
+	}
+	if (_slotJob != _job) {
+		_job->outstanding += kBandwidthChunk;
+		_slotJob = _job;
+	}
 	if (_trace && size_t(_attempts) < _trace->size()) {
 		(*_trace)[_attempts] = now;
 	}
 	++_attempts;
+	_managedAttempt = _unanswered = true;
+	_unresolvedAttempts = std::min(_unresolvedAttempts + 1, 2);
 	_lastTransmit = now;
 	_state->bucket.spend(kBandwidthChunk);
 	_job->bucket.spend(kBandwidthChunk);
@@ -399,11 +460,11 @@ inline void DownloadBandwidth::State::expire(qint64 now) {
 	for (auto i = leases.begin(); i != first; ++i) {
 		const auto request = *i;
 		request->_pending = false;
-		request->_parked = true;
 		pending -= kBandwidthChunk;
-		request->_job->pending -= kBandwidthChunk;
+		request->_slotJob->pending -= kBandwidthChunk;
 		outstanding -= kBandwidthChunk;
-		request->_job->outstanding -= kBandwidthChunk;
+		request->_slotJob->outstanding -= kBandwidthChunk;
+		request->_slotJob.reset();
 	}
 	leases.erase(leases.begin(), first);
 }
@@ -411,9 +472,28 @@ inline void DownloadBandwidth::State::expire(qint64 now) {
 inline void DownloadBandwidth::Request::releasePending() {
 	if (std::exchange(_pending, false)) {
 		_state->pending -= kBandwidthChunk;
-		_job->pending -= kBandwidthChunk;
+		_slotJob->pending -= kBandwidthChunk;
 		std::erase(_state->leases, this);
 	}
+}
+
+inline void DownloadBandwidth::Request::releaseSlot() {
+	releasePending();
+	if (_slotJob) {
+		_state->outstanding -= kBandwidthChunk;
+		_slotJob->outstanding -= kBandwidthChunk;
+		_slotJob.reset();
+	}
+}
+
+inline bool DownloadBandwidth::Request::canDrain() const {
+	const auto lock = std::lock_guard(_state->mutex);
+	return !_unanswered;
+}
+
+inline bool DownloadBandwidth::Request::hasSaveOwner() const {
+	const auto lock = std::lock_guard(_state->mutex);
+	return bool(_job);
 }
 
 inline int DownloadBandwidth::Request::blockReason() const {
@@ -430,26 +510,54 @@ inline std::span<const qint64> DownloadBandwidth::Request::transmittedAt() const
 
 inline void DownloadBandwidth::Request::park() {
 	const auto lock = std::lock_guard(_state->mutex);
-	if (!_settled && !_playback && _attempts && !std::exchange(_parked, true)) {
-		_state->outstanding -= kBandwidthChunk;
-		_job->outstanding -= kBandwidthChunk;
+	if (_settled) {
+		return;
+	}
+	if (_unresolvedAttempts <= 1) {
+		_managedAttempt = _playbackAttempt = false;
+		_unresolvedAttempts = 0;
+	}
+	_unanswered = false;
+	releaseSlot();
+}
+
+inline void DownloadBandwidth::Request::deferUntil(qint64 deadline) {
+	const auto lock = std::lock_guard(_state->mutex);
+	_retryUntil = std::max(_retryUntil, deadline);
+}
+
+inline bool DownloadBandwidth::Request::setRouteAllowed(bool fresh, bool replay) {
+	const auto lock = std::lock_guard(_state->mutex);
+	const auto changed = (_routeAllowed != fresh || _replayRouteAllowed != replay);
+	_routeAllowed = fresh;
+	_replayRouteAllowed = replay;
+	return changed;
+}
+
+inline void DownloadBandwidth::Request::setSaveOwner(std::shared_ptr<Job> job, bool playback) {
+	const auto lock = std::lock_guard(_state->mutex);
+	_job = std::move(job);
+	_playback = playback;
+	if (playback && std::exchange(_waitingForSlot, false)) {
+		--_state->waitingForSlot;
+	}
+	if (playback && !_unanswered) {
+		releaseSlot();
 	}
 }
 
 inline void DownloadBandwidth::Request::promotePlayback() {
 	const auto lock = std::lock_guard(_state->mutex);
-	if (_settled || std::exchange(_playback, true)) {
+	if (_settled) {
 		return;
 	}
+	_playback = true;
 	if (std::exchange(_waitingForSlot, false)) {
 		--_state->waitingForSlot;
 	}
-	if (_attempts || _parked) {
-		return;
+	if (!_unanswered) {
+		releaseSlot();
 	}
-	releasePending();
-	_state->outstanding -= kBandwidthChunk;
-	_job->outstanding -= kBandwidthChunk;
 }
 
 inline DownloadBandwidth::Request::Settlement DownloadBandwidth::Request::settle() {
@@ -460,15 +568,9 @@ inline DownloadBandwidth::Request::Settlement DownloadBandwidth::Request::settle
 	if (std::exchange(_waitingForSlot, false)) {
 		--_state->waitingForSlot;
 	}
-	if (_playback && !_attempts) {
-		return { .lastTransmit = _lastTransmit };
-	}
-	releasePending();
-	if (!_parked) {
-		_state->outstanding -= kBandwidthChunk;
-		_job->outstanding -= kBandwidthChunk;
-	}
-	return { _attempts, !_playbackSent && _attempts != 0, _lastTransmit };
+	releaseSlot();
+	return { _attempts, _managedAttempt && !_playbackAttempt, _lastTransmit,
+		_managedAttempt && _playbackAttempt, _playbackAttempt };
 }
 
 } // namespace Storage

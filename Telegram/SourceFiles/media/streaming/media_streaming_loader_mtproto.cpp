@@ -59,7 +59,7 @@ void LoaderMtproto::load(int64 offset) {
 		auto bytes = _downloader->readLoadedPart(offset);
 		if (!bytes.isEmpty()) {
 			cancelForOffset(offset);
-			_parts.fire({ offset, std::move(bytes) });
+			_parts.fire({ .offset = offset, .bytes = std::move(bytes), .fromCache = true });
 			return;
 		}
 	}
@@ -76,6 +76,26 @@ void LoaderMtproto::loadForDownload(int64 offset) {
 	}
 }
 
+void LoaderMtproto::setDownloadInterest(int64 offset, bool save, bool playback) {
+	if (save && playback && !managedJob().isNull()) {
+		_sharedSaveOffsets.insert(offset);
+	} else {
+		_sharedSaveOffsets.remove(offset);
+	}
+	setSharedSave(offset, save, playback);
+	if (save && !playback && _requested.remove(offset)) {
+		loadForDownload(offset);
+	}
+}
+
+bool LoaderMtproto::canShareRequests() const {
+	return true;
+}
+
+bool LoaderMtproto::sharedSaveOffset(int64 offset) const {
+	return _sharedSaveOffsets.contains(offset);
+}
+
 void LoaderMtproto::addToQueueWithPriority() {
 	addToQueue(_priority);
 }
@@ -89,6 +109,10 @@ void LoaderMtproto::stop() {
 		cancelAllRequests();
 		_requested.clear();
 		_downloadRequested.clear();
+		_sharedSaveOffsets.clear();
+		_stats.clear();
+		_statsTimer.cancel();
+		_firstRequestStart = 0;
 		_requestOrder = {};
 		removeFromQueue();
 	});
@@ -107,6 +131,8 @@ void LoaderMtproto::cancel(int64 offset) {
 }
 
 void LoaderMtproto::cancelForOffset(int64 offset) {
+	_sharedSaveOffsets.remove(offset);
+	std::erase_if(_stats, [&](const auto &sample) { return sample.offset == offset && !sample.end; });
 	if (haveSentRequestForOffset(offset)) {
 		cancelRequestForOffset(offset);
 		if (readyToRequest()) {
@@ -125,6 +151,7 @@ void LoaderMtproto::attachDownloader(
 
 void LoaderMtproto::clearAttachedDownloader() {
 	_downloader = nullptr;
+	_sharedSaveOffsets.clear();
 }
 
 void LoaderMtproto::resetPriorities() {
@@ -194,7 +221,8 @@ int64 LoaderMtproto::takeOffset(bool download) {
 	return *offset;
 }
 
-bool LoaderMtproto::feedPart(int64 offset, const QByteArray &bytes) {
+bool LoaderMtproto::feedPart(int64 offset, const QByteArray &bytes, bool playbackResponse) {
+	_sharedSaveOffsets.remove(offset);
 	const auto time = crl::now();
 	for (auto &entry : _stats) {
 		if (entry.offset == offset && entry.start < time) {
@@ -208,12 +236,19 @@ bool LoaderMtproto::feedPart(int64 offset, const QByteArray &bytes) {
 			break;
 		}
 	}
-	_parts.fire({ offset, bytes });
+	_parts.fire({ .offset = offset, .bytes = bytes, .playbackResponse = playbackResponse });
 	return true;
 }
 
 void LoaderMtproto::cancelOnFail() {
 	_parts.fire({ LoadedPart::kFailedOffset });
+}
+
+void LoaderMtproto::cancelPartOnFail(int64 offset, bool saveOnly) {
+	_sharedSaveOffsets.remove(offset);
+	std::erase_if(_stats, [&](const auto &sample) { return sample.offset == offset && !sample.end; });
+	_parts.fire({ .offset = LoadedPart::kFailedOffset,
+		.failedOffset = offset, .saveOnlyFailure = saveOnly });
 }
 
 rpl::producer<LoadedPart> LoaderMtproto::parts() const {

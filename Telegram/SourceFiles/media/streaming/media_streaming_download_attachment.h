@@ -93,10 +93,18 @@ public:
 		return remove(consumer, offset) && !contains(other(consumer), offset);
 	}
 
-	[[nodiscard]] std::set<Offset> detach(Consumer consumer) {
+	[[nodiscard]] std::set<Offset> detach(
+			Consumer consumer,
+			std::set<Offset> *remaining = nullptr) {
 		auto released = std::exchange(offsets(consumer), {});
 		const auto &keep = offsets(other(consumer));
-		std::erase_if(released, [&](Offset offset) { return keep.contains(offset); });
+		std::erase_if(released, [&](Offset offset) {
+			const auto shared = keep.contains(offset);
+			if (shared && remaining) {
+				remaining->insert(offset);
+			}
+			return shared;
+		});
 		return released;
 	}
 

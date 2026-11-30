@@ -8,8 +8,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_manager_mtproto.h"
 
 #include <QtCore/QSet>
+#include <QtCore/QDateTime>
 
 #include "apiwrap.h"
+#include "base/call_delayed.h"
 #include "base/openssl_help.h"
 #include "core/application.h"
 #include "data/data_download_manager.h"
@@ -20,6 +22,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mtproto/facade.h"
 #include "mtproto/mtproto_auth_key.h"
 #include "mtproto/mtproto_response.h"
+#include "storage/storage_account.h"
 #include "test/test_download_diagnostics.h"
 
 namespace Storage {
@@ -104,8 +107,7 @@ auto DownloadManagerMtproto::Queue::nextTask(bool onlyHighestPriority) const
 		? ranges::find_if(_tasks, notHighestPriority)
 		: end(_tasks);
 	const auto readyToRequest = [&](const Enqueued &enqueued) {
-		return enqueued.task->readyToRequest()
-			|| enqueued.task->hasNativeRetry();
+		return enqueued.task->readyForNativeDispatch();
 	};
 	const auto first = ranges::find_if(
 		ranges::make_subrange(begin(_tasks), till),
@@ -200,6 +202,7 @@ void DownloadManagerMtproto::checkSendNext(MTP::DcId dcId) {
 	}
 	_sending = true;
 	while (!_sendAgain.empty()) {
+		refreshManagedRoutes();
 		const auto dc = *_sendAgain.begin();
 		_sendAgain.remove(dc);
 		while (trySendNextPart(dc, _queues[dc])) {
@@ -303,7 +306,7 @@ bool DownloadManagerMtproto::trySendNextPart(
 		return true;
 	}
 	if (const auto task = queue.nextTask(onlyHighestPriority)) {
-		return task->managedJob().isNull() && task->loadPart(int(bestIndex));
+		return task->loadPart(bestIndex, false, true);
 	}
 	return false;
 }
@@ -358,7 +361,10 @@ void DownloadManagerMtproto::reconsiderManagedDownloads(bool enabled) {
 	}
 }
 
-bool DownloadManagerMtproto::managedCapacity(const Managed &candidate, const QUuid &id) const {
+bool DownloadManagerMtproto::managedCapacity(
+		const Managed &candidate,
+		const QUuid &id,
+		bool replay) const {
 	const auto small = SmallDownload(candidate.size);
 	const auto limit = small ? _smallDownloadLimit : _largeDownloadLimit;
 	const auto available = [&](MTP::DcId dc) {
@@ -366,7 +372,7 @@ bool DownloadManagerMtproto::managedCapacity(const Managed &candidate, const QUu
 		for (const auto &[key, job] : _managed) {
 			if (key != id && job.document != candidate.document
 				&& DownloadUsesDc(job.logical, job.routed, dc) && SmallDownload(job.size) == small
-				&& (job.sequence < candidate.sequence || managedHasRequests(key))) {
+				&& (job.sequence < candidate.sequence || (!replay && managedHasRequests(key)))) {
 				documents.insert(job.document);
 			}
 		}
@@ -381,7 +387,17 @@ bool DownloadManagerMtproto::managedCapacity(const Managed &candidate, const QUu
 					continue;
 				}
 				const auto active = std::any_of(begin(task->_sentRequests), end(task->_sentRequests),
-					[&](const auto &entry) { return DownloadUsesDc(logical, entry.second.route, dc); });
+					[&](const auto &entry) {
+						if (!DownloadUsesDc(logical, entry.second.route, dc)) {
+							return false;
+						}
+						if (!entry.second.managedOnly()) {
+							return true;
+						}
+						const auto managed = _managed.find(entry.second.managed);
+						return (managed != end(_managed) && managed->second.sequence < candidate.sequence)
+							|| (!replay && (!entry.second.bandwidth || !entry.second.bandwidth->canDrain()));
+					});
 				if (active) {
 					documents.insert(document);
 				}
@@ -389,7 +405,8 @@ bool DownloadManagerMtproto::managedCapacity(const Managed &candidate, const QUu
 		}
 		return documents.size() < limit;
 	};
-	return candidate.logical && !managedRetryUntil(candidate.document) && available(candidate.logical)
+	return !candidate.suspending && candidate.logical
+		&& !managedRetryUntil(candidate.document) && available(candidate.logical)
 		&& (!candidate.routed || candidate.routed == candidate.logical || available(candidate.routed));
 }
 
@@ -416,11 +433,14 @@ bool DownloadManagerMtproto::reserveManaged(
 	});
 	Test::DownloadJobEvent(&api().session(), job.file.id, "permit_acquire", logical, routed);
 	Test::DownloadJobEvent(&api().session(), job.file.id, "bandwidth_job_rate", job.queue->bytesPerSecond);
+	refreshManagedRoutes();
 	return true;
 }
 
 void DownloadManagerMtproto::releaseManaged(const QUuid &id) {
-	if (_managed.remove(id)) {
+	if (const auto i = _managed.find(id); i != end(_managed)) {
+		Core::App().downloadManager().bandwidth().revoke(*i->second.bandwidth);
+		_managed.erase(i);
 		Test::DownloadJobEvent(&api().session(), id, "permit_release");
 		managedWorkChanged();
 	}
@@ -451,6 +471,24 @@ void DownloadManagerMtproto::wakeBandwidthRequests(const QUuid &id) {
 }
 
 void DownloadManagerMtproto::bandwidthPolicyChanged() {
+	wakeBandwidthRequests();
+	managedWorkChanged();
+}
+
+void DownloadManagerMtproto::restoreDownloadRetryDeadlines() {
+	const auto wall = QDateTime::currentMSecsSinceEpoch();
+	auto &session = api().session();
+	_durableRetryDeadlines = DecodeDownloadRetryDeadlines(
+		session.local().readPref<QByteArray>(kDownloadRetryPref), session.uniqueId(), wall);
+	const auto now = crl::now();
+	for (const auto &[document, until] : _durableRetryDeadlines) {
+		_managedRetryDeadlines.emplace(document, now + (until - wall));
+	}
+	expireManagedRetryDeadlines();
+}
+
+void DownloadManagerMtproto::networkRestored() {
+	Test::DownloadDcEvent(&api().session(), 0, "managed_network_restored", int(_managed.size()));
 	wakeBandwidthRequests();
 	managedWorkChanged();
 }
@@ -533,6 +571,41 @@ bool DownloadManagerMtproto::managedRequestsWaiting(const QUuid &id) const {
 	return waiting;
 }
 
+bool DownloadManagerMtproto::freezeManagedDrain(const QUuid &id) {
+	const auto permit = _managed.find(id);
+	if (permit == end(_managed)) {
+		return true;
+	}
+	const auto queue = _queues.find(permit->second.logical);
+	if (queue == end(_queues)) {
+		return true;
+	}
+	permit->second.suspending = true;
+	refreshManagedRoutes();
+	for (const auto &entry : queue->second.tasks()) {
+		for (const auto &[request, data] : entry.task->_sentRequests) {
+			if (data.managed == id && !data.playback
+				&& !(data.bandwidth ? data.bandwidth->canDrain()
+					: api().instance().fileDownloadRetryDeadline(request) > crl::now())) {
+				permit->second.suspending = false;
+				refreshManagedRoutes();
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool DownloadManagerMtproto::managedRefreshing(const QUuid &id) const {
+	const auto permit = _managed.find(id);
+	const auto queue = (permit == end(_managed)) ? end(_queues) : _queues.find(permit->second.logical);
+	return queue != end(_queues) && ranges::any_of(queue->second.tasks(), [&](const auto &entry) {
+		return ranges::any_of(entry.task->_sentRequests, [&](const auto &request) {
+			return request.second.managed == id && request.second.refreshing;
+		});
+	});
+}
+
 crl::time DownloadManagerMtproto::managedRetryUntil(DocumentId document) const {
 	const auto i = _managedRetryDeadlines.find(document);
 	return (i != end(_managedRetryDeadlines) && i->second > crl::now()) ? i->second : 0;
@@ -541,18 +614,44 @@ crl::time DownloadManagerMtproto::managedRetryUntil(DocumentId document) const {
 void DownloadManagerMtproto::preserveManagedRetry(DocumentId document, mtpRequestId request) {
 	const auto deadline = api().instance().fileDownloadRetryDeadline(request);
 	if (deadline > crl::now()) {
+		Test::DownloadRpcEvent(request, "permit_retry_deadline");
+		rememberManagedRetry(document, deadline);
+	}
+}
+
+void DownloadManagerMtproto::rememberManagedRetry(
+		DocumentId document,
+		crl::time deadline,
+		bool mandatory) {
+	const auto now = crl::now();
+	if (document && deadline > now) {
 		auto &until = _managedRetryDeadlines[document];
 		until = std::max(until, deadline);
-		Test::DownloadRpcEvent(request, "permit_retry_deadline");
+		if (mandatory) {
+			const auto wall = QDateTime::currentMSecsSinceEpoch();
+			std::erase_if(_durableRetryDeadlines, [&](const auto &entry) { return entry.second <= wall; });
+			if (_durableRetryDeadlines.contains(document) || _durableRetryDeadlines.size() < kDownloadRetryCount) {
+				auto &durable = _durableRetryDeadlines[document];
+				durable = std::max(durable, wall + (deadline - now));
+				auto &session = api().session();
+				session.local().writePref<QByteArray>(kDownloadRetryPref,
+					EncodeDownloadRetryDeadlines(session.uniqueId(), _durableRetryDeadlines));
+			}
+		}
+		Test::DownloadFileEvent(&api().session(), document, "managed_retry_deadline", deadline - now, mandatory);
 		expireManagedRetryDeadlines();
+		refreshManagedRoutes();
 	}
 }
 
 void DownloadManagerMtproto::expireManagedRetryDeadlines() {
 	const auto now = crl::now();
 	auto next = crl::time(0);
+	auto expired = false;
 	for (auto i = begin(_managedRetryDeadlines); i != end(_managedRetryDeadlines);) {
 		if (i->second <= now) {
+			expired = true;
+			Test::DownloadFileEvent(&api().session(), i->first, "managed_retry_expired");
 			i = _managedRetryDeadlines.erase(i);
 		} else {
 			next = next ? std::min(next, i->second) : i->second;
@@ -561,15 +660,60 @@ void DownloadManagerMtproto::expireManagedRetryDeadlines() {
 	}
 	_managedRetryTimer.cancel();
 	if (next) {
-		_managedRetryTimer.callOnce(next - now);
+		_managedRetryTimer.callOnce(std::min(next - now, crl::time(kDownloadRetryTimerMaximum)));
+	}
+	if (expired && !_manageDownloads && _managed.empty()) {
+		checkSendNext();
 	}
 	managedWorkChanged();
+}
+
+void DownloadManagerMtproto::refreshManagedRoutes() {
+	if (_managed.empty()) {
+		return;
+	}
+	auto wake = base::flat_set<MTP::ShiftedDcId>();
+	auto routes = base::flat_map<std::pair<QUuid, MTP::DcId>, std::pair<bool, bool>>();
+	for (const auto &[logical, queue] : _queues) {
+		for (const auto &entry : queue.tasks()) {
+			for (const auto &[id, data] : entry.task->_sentRequests) {
+				if (!data.bandwidth || !data.managedOnly()) {
+					if (data.bandwidth && !data.managed.isNull()) {
+						data.bandwidth->deferUntil(managedRetryUntil(entry.task->objectId()));
+					}
+					continue;
+				}
+				const auto [route, added] = routes.emplace(
+					std::pair(data.managed, data.route), std::pair(false, false));
+				if (added) {
+					if (const auto permit = _managed.find(data.managed)
+						; permit != end(_managed) && !permit->second.suspending) {
+						auto candidate = permit->second;
+						candidate.routed = data.route;
+						route->second = { managedCapacity(candidate, data.managed),
+							managedCapacity(candidate, data.managed, true) };
+					}
+				}
+				const auto [fresh, replay] = route->second;
+				if (data.bandwidth->setRouteAllowed(fresh, replay)) {
+					Test::DownloadRpcEvent(id, "managed_replay_route", int(fresh) | (int(replay) << 1), data.route);
+					if (fresh || replay) {
+						wake.insert(MTP::downloadDcId(data.route, data.sessionIndex));
+					}
+				}
+			}
+		}
+	}
+	for (const auto shifted : wake) {
+		api().instance().wakeExistingSession(shifted);
+	}
 }
 
 void DownloadManagerMtproto::managedRouteChanged(const QUuid &id, MTP::DcId dc) {
 	if (const auto i = _managed.find(id); i != end(_managed) && i->second.routed != dc) {
 		i->second.routed = dc;
 		Test::DownloadJobEvent(&api().session(), id, "permit_route", i->second.logical, dc);
+		refreshManagedRoutes();
 		managedWorkChanged();
 	}
 }
@@ -884,7 +1028,24 @@ void DownloadMtprotoTask::refreshFileReferenceFrom(
 		int requestId,
 		const QByteArray &current) {
 	if (!_sentRequests.contains(requestId)) {
+		Test::DownloadTaskEvent(this, "reference_stale");
 		return;
+	}
+	const auto &pending = _sentRequests[requestId];
+	if (!pending.managed.isNull() && !Core::App().downloadManager().managedSourceCurrent(
+			&api().session(), pending.managed, objectId(), downloadSize())) {
+		Test::DownloadRpcEvent(requestId, "reference_source_rejected");
+		if (pending.managedOnly()) {
+			failRequest(requestId);
+			return;
+		}
+		const auto offset = pending.offset;
+		const auto weak = base::make_weak(this);
+		cancelPartOnFail(offset, true);
+		if (!weak || !_sentRequests.contains(requestId)) {
+			return;
+		}
+		setSharedSave(offset, false, true);
 	}
 	if (const auto v = std::get_if<StorageFileLocation>(&_location.data)) {
 		v->refreshFileReference(updates);
@@ -898,7 +1059,9 @@ void DownloadMtprotoTask::refreshFileReferenceFrom(
 		return;
 	}
 	Test::DownloadRpcEvent(requestId, "reference_refreshed");
-	makeRequest(finishSentRequest(requestId, FinishRequestReason::Redirect));
+	auto retry = finishSentRequest(requestId, FinishRequestReason::Redirect);
+	++retry.referenceRetries;
+	makeRequest(retry);
 }
 
 QUuid DownloadMtprotoTask::managedJob() const {
@@ -926,19 +1089,19 @@ int64 DownloadMtprotoTask::takeManagedRequestOffset() {
 }
 
 bool DownloadMtprotoTask::readyForNativeDispatch() const {
-	return readyForNative() || hasNativeRetry();
+	return !_owner->managedRetryUntil(objectId()) && (readyForNative() || hasNativeRetry());
 }
 
 bool DownloadMtprotoTask::hasNativeRetry() const {
 	return !_managedRetries.empty() && !_owner->managedRetryUntil(objectId())
 		&& std::any_of(begin(_managedRetries), end(_managedRetries), [](const auto &data) {
-			return data.managed.isNull();
+			return !data.managedOnly();
 		});
 }
 
 bool DownloadMtprotoTask::readyForManagedDispatch() const {
 	return readyForManaged() || std::any_of(begin(_managedRetries), end(_managedRetries), [&](const auto &data) {
-		return data.managed == managedJob();
+		return data.managedOnly() && data.managed == managedJob();
 	});
 }
 
@@ -951,23 +1114,80 @@ bool DownloadMtprotoTask::ownsManagedRequest(const QUuid &id) const {
 void DownloadMtprotoTask::promotePlaybackOffset(int64 offset) {
 	if (const auto i = _requestByOffset.find(offset); i != end(_requestByOffset)) {
 		auto &data = _sentRequests[i->second];
-		if (!data.managed.isNull()) {
+		if (data.managedOnly()) {
 			Test::DownloadJobEvent(&api().session(), data.managed, "permit_shared_playback");
+			data.playback = true;
 			if (data.bandwidth) {
 				data.bandwidth->promotePlayback();
 				_owner->wakeBandwidthRequests(data.managed);
 				Core::App().downloadManager().wakeBandwidthSlots();
 			}
-			data.managed = {};
 			_owner->managedWorkChanged();
 		}
 	}
 	for (auto &data : _managedRetries) {
-		if (data.offset == offset && !data.managed.isNull()) {
-			data.managed = {};
+		if (data.offset == offset && data.managedOnly()) {
+			data.playback = true;
 			_owner->managedWorkChanged();
 		}
 	}
+}
+
+void DownloadMtprotoTask::setSharedSave(int64 offset, bool save, bool playback) {
+	const auto id = save ? managedJob() : QUuid();
+	const auto permit = _owner->_managed.find(id);
+	const auto update = [&](const RequestData &data) {
+		data.managed = id;
+		data.playback = playback;
+		if (!id.isNull() && data.bandwidthJob.isNull()) {
+			data.bandwidthJob = id;
+		}
+		if (data.bandwidth && permit != end(_owner->_managed) && !playback) {
+			data.bandwidth->setRouteAllowed(false, false);
+			data.bandwidth->setSaveOwner(permit->second.bandwidth);
+		} else if (data.bandwidth && playback) {
+			if (permit != end(_owner->_managed)) {
+				data.bandwidth->setSaveOwner(permit->second.bandwidth, true);
+			} else {
+				data.bandwidth->setSaveOwner(nullptr, true);
+			}
+		}
+	};
+	if (const auto i = _requestByOffset.find(offset); i != end(_requestByOffset)) {
+		const auto &data = _sentRequests[i->second];
+		const auto firstManagedOwner = !id.isNull() && data.bandwidth && data.bandwidthJob.isNull();
+		update(data);
+		if (firstManagedOwner) {
+			Test::DownloadJobEvent(&api().session(), id, "bandwidth_reserve", 0);
+			Test::DownloadRpcEvent(i->second, "managed_ownership_begin");
+		}
+		if (!id.isNull()) {
+			_owner->preserveManagedRetry(objectId(), i->second);
+		}
+		Test::DownloadRpcEvent(i->second, playback ? "managed_playback_join" : "managed_playback_leave",
+			!id.isNull());
+		if (playback) {
+			_owner->wakeBandwidthRequests();
+			Core::App().downloadManager().wakeBandwidthSlots();
+		}
+	}
+	for (auto &data : _managedRetries) {
+		if (data.offset == offset) {
+			update(data);
+		}
+	}
+	if (const auto i = _cdnUncheckedParts.find({ offset, 0 }); i != end(_cdnUncheckedParts)) {
+		update(i->first);
+	}
+	_owner->managedWorkChanged();
+}
+
+bool DownloadMtprotoTask::canShareRequests() const {
+	return false;
+}
+
+bool DownloadMtprotoTask::sharedSaveOffset(int64 offset) const {
+	return false;
 }
 
 MTP::DcId DownloadMtprotoTask::effectiveDc() const {
@@ -976,14 +1196,17 @@ MTP::DcId DownloadMtprotoTask::effectiveDc() const {
 
 bool DownloadMtprotoTask::fileMigrated(mtpRequestId request, MTP::DcId dc) {
 	const auto i = _sentRequests.find(request);
-	if (i->second.managed.isNull() || !i->second.payload) {
+	if (!i->second.managedOnly() || !i->second.payload) {
 		i->second.route = dc;
 		_owner->managedWorkChanged();
 		return false;
 	}
-	if (dc == i->second.route) {
-		api().request(request).cancel();
+	if (dc == i->second.route || i->second.migrations >= 4) {
+		const auto owner = base::make_weak(_owner.get());
 		failRequest(request);
+		if (owner) {
+			owner->api().request(request).cancel();
+		}
 		return true;
 	}
 	if (_cdnDcId) {
@@ -992,8 +1215,9 @@ bool DownloadMtprotoTask::fileMigrated(mtpRequestId request, MTP::DcId dc) {
 		_migratedDc = dc;
 	}
 	Test::DownloadRpcEvent(request, "file_migrate", 0, dc);
+	auto data = finishSentRequest(request, FinishRequestReason::Redirect);
 	api().request(request).cancel();
-	const auto data = finishSentRequest(request, FinishRequestReason::Redirect);
+	++data.migrations;
 	_owner->managedRouteChanged(data.managed, dc);
 	_managedRetries.push_back(data);
 	_owner->managedWorkChanged();
@@ -1002,8 +1226,8 @@ bool DownloadMtprotoTask::fileMigrated(mtpRequestId request, MTP::DcId dc) {
 
 bool DownloadMtprotoTask::loadPart(int sessionIndex, bool managed, bool nativeOnly) {
 	const auto retry = std::find_if(begin(_managedRetries), end(_managedRetries), [&](const auto &data) {
-		return managed ? (!data.managed.isNull() && managedJob() == data.managed)
-			: (data.managed.isNull() && !_owner->managedRetryUntil(objectId()));
+		return managed ? (data.managedOnly() && managedJob() == data.managed)
+			: (!data.managedOnly() && !_owner->managedRetryUntil(objectId()));
 	});
 	if (retry != end(_managedRetries)) {
 		auto data = *retry;
@@ -1014,7 +1238,8 @@ bool DownloadMtprotoTask::loadPart(int sessionIndex, bool managed, bool nativeOn
 	const auto offset = managed ? takeManagedRequestOffset()
 		: nativeOnly ? takeNativeRequestOffset() : takeNextRequestOffset();
 	return makeRequest({ .offset = offset, .sessionIndex = sessionIndex,
-		.managed = managed ? managedJob() : QUuid() }, false);
+		.managed = (managed || sharedSaveOffset(offset)) ? managedJob() : QUuid(),
+		.playback = !managed && canShareRequests() }, false);
 }
 
 void DownloadMtprotoTask::removeSession(int sessionIndex) {
@@ -1058,16 +1283,26 @@ mtpRequestId DownloadMtprotoTask::sendRequest(
 		})
 		: Fn<crl::time()>();
 	const auto parked = requestData.bandwidth
-		? Fn<void()>([bandwidth = requestData.bandwidth,
-			owner = base::make_weak(_owner.get()), job = requestData.bandwidthJob] {
-			bandwidth->park();
-			Core::App().downloadManager().wakeBandwidthSlots();
-			if (owner) {
-				Test::DownloadJobEvent(&owner->api().session(), job, "bandwidth_park");
-				owner->managedWorkChanged();
+		? Fn<void(crl::time, bool)>([bandwidth = requestData.bandwidth,
+			owner = base::make_weak(_owner.get()), job = requestData.bandwidthJob,
+			document = objectId()](crl::time deadline, bool mandatory) {
+			if (deadline) {
+				bandwidth->deferUntil(deadline);
+				if (owner && bandwidth->hasSaveOwner()) {
+					owner->rememberManagedRetry(document, deadline, mandatory);
+				}
+			} else {
+				bandwidth->park();
+				if (bandwidth->hasSaveOwner()) {
+					Core::App().downloadManager().wakeBandwidthSlots();
+					if (owner) {
+						Test::DownloadJobEvent(&owner->api().session(), job, "bandwidth_park");
+						owner->managedWorkChanged();
+					}
+				}
 			}
 		})
-		: Fn<void()>();
+		: Fn<void(crl::time, bool)>();
 	const auto shiftedDcId = MTP::downloadDcId(
 		effectiveDc(),
 		requestData.sessionIndex);
@@ -1133,7 +1368,8 @@ mtpRequestId DownloadMtprotoTask::sendRequest(
 	}, [&](const StorageFileLocation &location) {
 		const auto reference = location.fileReference();
 		return api().request(MTPupload_GetFile(
-			MTP_flags(MTPupload_GetFile::Flag::f_cdn_supported),
+			MTP_flags(_cdnOriginOnly ? MTPupload_GetFile::Flag(0)
+				: MTPupload_GetFile::Flag::f_cdn_supported),
 			location.tl(api().session().userId()),
 			MTP_long(offset),
 			MTP_int(limit)
@@ -1152,9 +1388,16 @@ bool DownloadMtprotoTask::setWebFileSizeHook(int64 size) {
 bool DownloadMtprotoTask::makeRequest(RequestData requestData, bool retry) {
 	requestData.route = effectiveDc();
 	requestData.payload = true;
+	requestData.refreshing = false;
+	requestData.playbackResponse = false;
 	requestData.bandwidth.reset();
 	requestData.bandwidthJob = {};
-	if (!requestData.managed.isNull()) {
+	if (_owner->managedRetryUntil(objectId())) {
+		_managedRetries.push_back(requestData);
+		_owner->managedWorkChanged();
+		return false;
+	}
+	if (requestData.managedOnly()) {
 		_owner->managedRouteChanged(requestData.managed, requestData.route);
 		if (retry || !_owner->managedCanSend(requestData.managed)) {
 			_managedRetries.push_back(requestData);
@@ -1171,17 +1414,26 @@ bool DownloadMtprotoTask::makeRequest(RequestData requestData, bool retry) {
 			return false;
 		}
 		requestData.bandwidthJob = requestData.managed;
+	} else if (canShareRequests()) {
+		auto &bandwidth = Core::App().downloadManager().bandwidth();
+		requestData.playback = true;
+		requestData.bandwidth = bandwidth.playback(crl::now(), Test::DownloadDiagnosticsActive());
+		if (const auto permit = _owner->_managed.find(requestData.managed); permit != end(_owner->_managed)) {
+			requestData.bandwidthJob = requestData.managed;
+			requestData.bandwidth->setSaveOwner(permit->second.bandwidth, true);
+		}
 	}
 	const auto request = sendRequest(requestData);
 	placeSentRequest(request, requestData);
-	if (requestData.bandwidth && Test::DownloadDiagnosticsActive()) {
-		Test::DownloadJobEvent(&api().session(), requestData.bandwidthJob,
-			"bandwidth_reserve", kDownloadPartSize,
-			Core::App().downloadManager().bandwidth().outstanding());
-	}
 	Test::DownloadRequestSent(this, request, requestData.offset,
 		requestData.route, requestData.sessionIndex,
 		_cdnDcId ? Test::DownloadRpcKind::CdnPart : Test::DownloadRpcKind::Part);
+	if (!requestData.bandwidthJob.isNull() && Test::DownloadDiagnosticsActive()) {
+		Test::DownloadJobEvent(&api().session(), requestData.bandwidthJob,
+			"bandwidth_reserve", requestData.managedOnly() ? kDownloadPartSize : 0,
+			Core::App().downloadManager().bandwidth().outstanding());
+		Test::DownloadRpcEvent(request, "managed_ownership_begin");
+	}
 	return true;
 }
 
@@ -1203,10 +1455,20 @@ void DownloadMtprotoTask::requestMoreCdnFileHashes() {
 		getCdnFileHashesDone(result, id);
 	}).fail([=](const MTP::Error &error, mtpRequestId id) {
 		cdnPartFailed(error, id);
-	}).toDC(shiftedDcId).send();
+	}).toDC(shiftedDcId).send({}, observeControlRetry(requestData));
 	placeSentRequest(_cdnHashesRequestId, requestData);
 	Test::DownloadRequestSent(this, _cdnHashesRequestId, requestData.offset,
 		requestData.route, requestData.sessionIndex, Test::DownloadRpcKind::CdnHashes);
+}
+
+Fn<void(crl::time, bool)> DownloadMtprotoTask::observeControlRetry(const RequestData &data) {
+	return data.managed.isNull() ? Fn<void(crl::time, bool)>()
+		: Fn<void(crl::time, bool)>([owner = base::make_weak(_owner.get()),
+			document = objectId()](crl::time deadline, bool mandatory) {
+			if (owner && deadline) {
+				owner->rememberManagedRetry(document, deadline, mandatory);
+			}
+		});
 }
 
 void DownloadMtprotoTask::normalPartLoaded(
@@ -1226,7 +1488,7 @@ void DownloadMtprotoTask::normalPartLoaded(
 	result.match([&](const MTPDupload_fileCdnRedirect &data) {
 		switchToCDN(requestData, data);
 	}, [&](const MTPDupload_file &data) {
-		partLoaded(requestData.offset, data.vbytes().v);
+		partLoaded(requestData, data.vbytes().v);
 	});
 
 	// 'this' may be deleted at this point.
@@ -1247,7 +1509,7 @@ void DownloadMtprotoTask::webPartLoaded(
 	const auto dcId = this->dcId();
 	result.match([&](const MTPDupload_webFile &data) {
 		if (setWebFileSizeHook(data.vsize().v)) {
-			partLoaded(requestData.offset, data.vbytes().v);
+			partLoaded(requestData, data.vbytes().v);
 		}
 	});
 
@@ -1264,6 +1526,12 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 		auto requestData = finishSentRequest(
 			requestId,
 			FinishRequestReason::Redirect);
+		if (!requestData.managed.isNull() && ++requestData.cdnReuploads > 3) {
+			_cdnOriginOnly = true;
+			Test::DownloadTaskEvent(this, "cdn_reupload_exhausted", requestData.offset);
+			changeCDNParams(requestData, 0, {}, {}, {}, {});
+			return;
+		}
 		requestData.route = _migratedDc ? _migratedDc : dcId();
 		requestData.payload = false;
 		const auto shiftedDcId = MTP::downloadDcId(
@@ -1276,7 +1544,7 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 			reuploadDone(result, id);
 		}).fail([=](const MTP::Error &error, mtpRequestId id) {
 			cdnPartFailed(error, id);
-		}).toDC(shiftedDcId).send();
+		}).toDC(shiftedDcId).send({}, observeControlRetry(requestData));
 		placeSentRequest(requestId, requestData);
 		Test::DownloadRequestSent(this, requestId, requestData.offset,
 			requestData.route, requestData.sessionIndex, Test::DownloadRpcKind::CdnReupload);
@@ -1325,11 +1593,11 @@ void DownloadMtprotoTask::cdnPartLoaded(const MTPupload_CdnFile &result, mtpRequ
 			Test::DownloadTaskEvent(this, "cdn_hash_invalid", requestData.offset);
 			LOG(("API Error: Wrong cdnFileHash for offset %1."
 				).arg(requestData.offset));
-			cancelOnFail();
+			cancelPartOnFail(requestData.offset, requestData.managedOnly());
 		} return;
 
 		case CheckCdnHashResult::Good: {
-			partLoaded(requestData.offset, decryptInPlace);
+			partLoaded(requestData, decryptInPlace);
 		} return;
 		}
 		Unexpected("Result of checkCdnFileHash()");
@@ -1345,7 +1613,8 @@ DownloadMtprotoTask::CheckCdnHashResult DownloadMtprotoTask::checkCdnFileHash(
 	}
 	const auto realHash = openssl::Sha256(buffer);
 	const auto receivedHash = bytes::make_span(cdnFileHashIt->second.hash);
-	if (bytes::compare(realHash, receivedHash)) {
+	if (!DownloadCdnHashMatches(cdnFileHashIt->second.limit,
+			buffer.size(), !bytes::compare(realHash, receivedHash))) {
 		return CheckCdnHashResult::Invalid;
 	}
 	return CheckCdnHashResult::Good;
@@ -1389,23 +1658,29 @@ void DownloadMtprotoTask::getCdnFileHashesDone(
 			Test::DownloadTaskEvent(this, "cdn_hash_invalid", uncheckedData.offset);
 			LOG(("API Error: Wrong cdnFileHash for offset %1."
 				).arg(uncheckedData.offset));
-			failFinishedRequest(requestData, true);
-			return;
+			someMoreChecked = true;
+			const auto weak = base::make_weak(this);
+			_cdnUncheckedParts.erase(i);
+			cancelPartOnFail(uncheckedData.offset, uncheckedData.managedOnly());
+			if (!weak) {
+				return;
+			}
+			i = _cdnUncheckedParts.upper_bound(uncheckedData);
 		} break;
 
 		case CheckCdnHashResult::Good: {
 			someMoreChecked = true;
-			const auto goodOffset = uncheckedData.offset;
 			const auto goodBytes = std::move(i->second);
 			const auto weak = base::make_weak(this);
-			i = _cdnUncheckedParts.erase(i);
+			_cdnUncheckedParts.erase(i);
 			if (!uncheckedData.bandwidthJob.isNull()) {
 				Test::DownloadJobEvent(&api().session(), uncheckedData.bandwidthJob,
 					"bandwidth_cdn_checked", goodBytes.size(), _cdnUncheckedParts.size());
 			}
-			if (!partLoaded(goodOffset, goodBytes) || !weak) {
+			if (!partLoaded(uncheckedData, goodBytes) || !weak) {
 				return;
 			}
+			i = _cdnUncheckedParts.upper_bound(uncheckedData);
 		} break;
 
 		default: Unexpected("Result of checkCdnFileHash()");
@@ -1481,19 +1756,25 @@ auto DownloadMtprotoTask::finishSentRequest(
 		auto &manager = Core::App().downloadManager();
 		const auto settlement = reservation->settle();
 		result.sent = settlement.lastTransmit.value_or(result.sent);
-		if (Test::DownloadDiagnosticsActive()) {
-			Test::DownloadBandwidthAttempts(&api().session(), result.bandwidthJob,
+		result.playbackResponse = settlement.playbackResponse;
+		if (!result.bandwidthJob.isNull() && Test::DownloadDiagnosticsActive()) {
+			Test::DownloadBandwidthAttempts(&api().session(), result.bandwidthJob, requestId,
 				reservation->transmittedAt(), kDownloadPartSize);
 			Test::DownloadJobEvent(&api().session(), result.bandwidthJob,
 				"bandwidth_settle", settlement.attempts, manager.bandwidth().outstanding());
+			if (settlement.ambiguousResponse && received > 0) {
+				Test::DownloadRpcEvent(requestId, "managed_response_ambiguous", int(received));
+			}
 		}
 		if (settlement.managedResponse && received > 0) {
 			manager.recordManagedPayload(&api().session(), received);
 			Test::DownloadJobEvent(&api().session(), result.bandwidthJob,
 				"bandwidth_received", received);
 		}
-		manager.wakeBandwidthSlots();
-		_owner->managedWorkChanged();
+		if (!result.bandwidthJob.isNull()) {
+			manager.wakeBandwidthSlots();
+			_owner->managedWorkChanged();
+		}
 	}
 	_owner->changeRequestedAmount(
 		dcId(),
@@ -1559,10 +1840,10 @@ void DownloadMtprotoTask::cancelRequest(mtpRequestId requestId) {
 	if (!_sentRequests[requestId].managed.isNull()) {
 		_owner->preserveManagedRetry(objectId(), requestId);
 	}
-	api().request(requestId).cancel();
 	[[maybe_unused]] const auto data = finishSentRequest(
 		requestId,
 		FinishRequestReason::Cancel);
+	api().request(requestId).cancel();
 	if (hashes && !_cdnUncheckedParts.empty()) {
 		crl::on_main(this, [=] {
 			requestMoreCdnFileHashes();
@@ -1590,11 +1871,22 @@ void DownloadMtprotoTask::failRequest(mtpRequestId requestId) {
 void DownloadMtprotoTask::failFinishedRequest(
 		const RequestData &requestData,
 		bool hashes) {
-	if (hashes) {
-		_cdnUncheckedParts.clear();
-	} else {
+	if (!hashes) {
 		_cdnUncheckedParts.remove(requestData);
+		cancelPartOnFail(requestData.offset, requestData.managedOnly());
+		return;
 	}
+	const auto unchecked = std::exchange(_cdnUncheckedParts, {});
+	const auto weak = base::make_weak(this);
+	for (const auto &entry : unchecked) {
+		cancelPartOnFail(entry.first.offset, entry.first.managedOnly());
+		if (!weak) {
+			return;
+		}
+	}
+}
+
+void DownloadMtprotoTask::cancelPartOnFail(int64 offset, bool saveOnly) {
 	cancelOnFail();
 }
 
@@ -1607,14 +1899,14 @@ void DownloadMtprotoTask::removeFromQueue() {
 }
 
 bool DownloadMtprotoTask::partLoaded(
-		int64 offset,
+		const RequestData &data,
 		const QByteArray &bytes) {
 	if (bytes.size() > Storage::kDownloadPartSize) {
-		cancelOnFail();
+		cancelPartOnFail(data.offset, data.managedOnly());
 		return false;
 	}
 	Test::DownloadPartDelivered(this, bytes.size());
-	return feedPart(offset, bytes);
+	return feedPart(data.offset, bytes, data.playbackResponse);
 }
 
 bool DownloadMtprotoTask::normalPartFailed(
@@ -1629,7 +1921,25 @@ bool DownloadMtprotoTask::normalPartFailed(
 	}
 	if (error.code() == 400
 		&& error.type().startsWith(u"FILE_REFERENCE_"_q)) {
+		auto &request = _sentRequests[requestId];
+		if (!request.managed.isNull() && request.referenceRetries >= 3) {
+			Test::DownloadRpcEvent(requestId, "reference_retry_exhausted");
+			failRequest(requestId);
+			return true;
+		}
+		request.refreshing = true;
+		_owner->managedWorkChanged();
 		Test::DownloadRpcEvent(requestId, "reference_refresh");
+		if (!request.managed.isNull()) {
+			base::call_delayed(15 * crl::time(1000), this, [=] {
+				const auto current = _sentRequests.find(requestId);
+				if (current != end(_sentRequests)
+					&& current->second.refreshing && current->second.managedOnly()) {
+					Test::DownloadRpcEvent(requestId, "reference_timeout");
+					failRequest(requestId);
+				}
+			});
+		}
 		api().refreshFileReference(
 			_origin,
 			this,
@@ -1663,6 +1973,8 @@ bool DownloadMtprotoTask::cdnPartFailed(
 	if (error.type() == u"FILE_TOKEN_INVALID"_q
 		|| error.type() == u"REQUEST_TOKEN_INVALID"_q) {
 		Test::DownloadRpcEvent(requestId, "cdn_token_retry");
+		const auto managed = !_sentRequests[requestId].managed.isNull();
+		_cdnOriginOnly = _cdnOriginOnly || managed;
 		const auto requestData = finishSentRequest(
 			requestId,
 			FinishRequestReason::Redirect);
@@ -1681,6 +1993,10 @@ bool DownloadMtprotoTask::cdnPartFailed(
 void DownloadMtprotoTask::switchToCDN(
 		const RequestData &requestData,
 		const MTPDupload_fileCdnRedirect &redirect) {
+	if (_cdnOriginOnly && !requestData.managed.isNull()) {
+		cancelPartOnFail(requestData.offset, requestData.managedOnly());
+		return;
+	}
 	Test::DownloadTaskEvent(this, "cdn_redirect", redirect.vdc_id().v, requestData.offset);
 	changeCDNParams(
 		requestData,
@@ -1719,7 +2035,7 @@ void DownloadMtprotoTask::changeCDNParams(
 		return;
 	}
 
-	auto resendAllRequests = (_cdnDcId != dcId
+	const auto resendAllRequests = (_cdnDcId != dcId
 		|| _cdnToken != token
 		|| _cdnEncryptionKey != encryptionKey
 		|| _cdnEncryptionIV != encryptionIV);
@@ -1727,24 +2043,36 @@ void DownloadMtprotoTask::changeCDNParams(
 	_cdnToken = token;
 	_cdnEncryptionKey = encryptionKey;
 	_cdnEncryptionIV = encryptionIV;
-	addCdnHashes(hashes);
-
-	if (resendAllRequests && !_sentRequests.empty()) {
+	if (resendAllRequests) {
 		auto resendRequests = std::vector<RequestData>();
-		resendRequests.reserve(_sentRequests.size());
+		resendRequests.reserve(_sentRequests.size() + _cdnUncheckedParts.size());
+		for (const auto &entry : _cdnUncheckedParts) {
+			resendRequests.push_back(entry.first);
+		}
+		_cdnUncheckedParts.clear();
+		_cdnFileHashes.clear();
 		while (!_sentRequests.empty()) {
 			const auto requestId = _sentRequests.begin()->first;
+			const auto hashes = requestId == _cdnHashesRequestId;
 			if (!_sentRequests.begin()->second.managed.isNull()) {
 				_owner->preserveManagedRetry(objectId(), requestId);
 			}
-			api().request(requestId).cancel();
-			resendRequests.push_back(finishSentRequest(
+			const auto data = finishSentRequest(
 				requestId,
-				FinishRequestReason::Redirect));
+				FinishRequestReason::Redirect);
+			api().request(requestId).cancel();
+			if (!hashes) {
+				resendRequests.push_back(data);
+			}
 		}
-		for (const auto &requestData : resendRequests) {
-			makeRequest(requestData);
+		addCdnHashes(hashes);
+		for (const auto &other : resendRequests) {
+			if (other.offset != requestData.offset) {
+				makeRequest(other);
+			}
 		}
+	} else {
+		addCdnHashes(hashes);
 	}
 	makeRequest(requestData);
 }

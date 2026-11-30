@@ -782,7 +782,7 @@ void SessionPrivate::tryToSend() {
 			}
 			_sendGateTimer.cancel();
 			if (wake) {
-				_sendGateTimer.callOnce(wake);
+				_sendGateTimer.callOnce(std::min(wake, crl::time(std::numeric_limits<int>::max())));
 			}
 		}
 		auto &toSend = sendAll

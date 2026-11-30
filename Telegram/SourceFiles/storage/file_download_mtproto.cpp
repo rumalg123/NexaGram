@@ -188,7 +188,7 @@ int64 mtpFileLoader::takeNextRequestOffset() {
 	return result;
 }
 
-bool mtpFileLoader::feedPart(int64 offset, const QByteArray &bytes) {
+bool mtpFileLoader::feedPart(int64 offset, const QByteArray &bytes, bool) {
 	if (isPersistent()) {
 		return feedPersistentPart(offset, bytes);
 	}

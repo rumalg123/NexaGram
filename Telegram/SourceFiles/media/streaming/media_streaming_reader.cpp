@@ -870,21 +870,28 @@ Reader::Reader(
 		const auto failed = (part.offset == LoadedPart::kFailedOffset);
 		const auto offset = failed ? 0 : uint32(part.offset);
 		const auto forPlayback = failed
-			? !_remoteRequests.empty(Consumer::Playback)
+			? !part.saveOnlyFailure && (part.failedOffset >= 0
+				? _remoteRequests.contains(Consumer::Playback, uint32(part.failedOffset))
+				: !_remoteRequests.empty(Consumer::Playback))
 			: _remoteRequests.remove(Consumer::Playback, offset);
-		const auto playback = _streamingActive && (forPlayback || !isRemoteLoader());
+		const auto playback = _streamingActive && !part.saveOnlyFailure
+			&& (forPlayback || !isRemoteLoader());
 		const auto download = _downloadAttachment.active();
-		const auto downloadNetwork = !failed
+		const auto downloadRequested = !failed
 			&& _remoteRequests.remove(Consumer::Download, offset);
+		const auto downloadNetwork = downloadRequested && !part.fromCache;
 		if (playback) {
 			_loadedParts.emplace(part);
 			if (const auto waiting = _waiting.exchange(nullptr)) {
 				waiting->release();
 			}
 		}
-		if (download && (!failed || !_remoteRequests.empty(Consumer::Download))) {
-			deliverDownloadPart(download, std::move(part), "network delivery",
-				downloadNetwork, !failed && forPlayback && isRemoteLoader());
+		if (download && (!failed || (part.failedOffset >= 0
+			? _remoteRequests.contains(Consumer::Download, uint32(part.failedOffset))
+			: !_remoteRequests.empty(Consumer::Download)))) {
+			const auto shared = !failed && !part.fromCache && isRemoteLoader()
+				&& (forPlayback || part.playbackResponse);
+			deliverDownloadPart(download, std::move(part), "network delivery", downloadNetwork, shared);
 		}
 	}, _lifetime);
 
@@ -944,8 +951,12 @@ void Reader::stopStreaming(bool stillActive) {
 			Storage::TracePendingDownload(_downloadTraceId, "stream playback stopped");
 		}
 		++_playbackGeneration;
-		for (const auto offset : _remoteRequests.detach(Consumer::Playback)) {
+		auto shared = std::set<uint32>();
+		for (const auto offset : _remoteRequests.detach(Consumer::Playback, &shared)) {
 			cancelRemoteOffset(offset);
+		}
+		for (const auto offset : shared) {
+			_loader->setDownloadInterest(offset, true, false);
 		}
 		_loader->tryRemoveFromQueue();
 		refreshLoaderPriority();
@@ -1000,8 +1011,12 @@ void Reader::cancelForDownloader(Attachment attachment) {
 	_activeAttachment = 0;
 	_loader->clearAttachedDownloader();
 	_downloaderUpdates.take();
-	for (const auto offset : _remoteRequests.detach(Consumer::Download)) {
+	auto shared = std::set<uint32>();
+	for (const auto offset : _remoteRequests.detach(Consumer::Download, &shared)) {
 		cancelRemoteOffset(offset);
+	}
+	for (const auto offset : shared) {
+		_loader->setDownloadInterest(offset, false, true);
 	}
 	_loader->tryRemoveFromQueue();
 	if (!_downloadTraceId.isNull() && Storage::PendingDownloadsTrace()) {
@@ -1064,6 +1079,8 @@ void Reader::loadDownloadOffset(Attachment attachment, uint32 offset) {
 			} else {
 				_loader->loadForDownload(offset);
 			}
+		} else {
+			_loader->setDownloadInterest(offset, true, true);
 		}
 	}
 }
@@ -1413,8 +1430,12 @@ void Reader::cancelLoadInRange(uint32 from, uint32 till) {
 		}
 		crl::on_main(this, [=] {
 			if (_playbackGeneration == generation
-				&& _remoteRequests.release(Consumer::Playback, offset)) {
-				_loader->cancel(offset);
+				&& _remoteRequests.remove(Consumer::Playback, offset)) {
+				if (_remoteRequests.contains(Consumer::Download, offset)) {
+					_loader->setDownloadInterest(offset, true, false);
+				} else {
+					_loader->cancel(offset);
+				}
 			}
 		});
 	}
@@ -1506,6 +1527,9 @@ void Reader::loadAtOffset(uint32 offset) {
 	crl::on_main(this, [=] {
 		if (_streamingActive && _playbackGeneration == generation) {
 			_remoteRequests.add(Consumer::Playback, offset);
+			if (_remoteRequests.contains(Consumer::Download, offset)) {
+				_loader->setDownloadInterest(offset, true, true);
+			}
 			Test::DownloadStreamPart(_loader.get(),
 				_remoteRequests.contains(Consumer::Download, offset)
 					? Test::DownloadStreamOwner::Shared

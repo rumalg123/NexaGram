@@ -540,6 +540,13 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				const auto &progress = view->transfer;
 				const auto middle = u" · "_q;
 				auto status = StatusText(progress.status);
+				if (progress.status == Storage::DownloadStatus::WaitingRetry) {
+					const auto remaining = view->retryUntil - crl::now();
+					if (remaining > 0) {
+						status = tr::lng_downloads_retry_countdown(tr::now,
+							lt_duration, Ui::FormatDurationText((remaining + 999) / 1000));
+					}
+				}
 				if (view->queue) {
 					using Priority = Storage::DownloadQueuePriority;
 					const auto priority = view->queue->priority;

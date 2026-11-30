@@ -46,7 +46,7 @@ void TrackDownloadDiagnostics(
 void FinishDownloadDiagnostics();
 void DownloadDiagnosticsEvent(const char *event, int64 value = 0);
 [[nodiscard]] bool DownloadDiagnosticsActive();
-void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id,
+void DownloadBandwidthAttempts(Main::Session *session, const QUuid &id, int request,
 	std::span<const qint64> attempts, qint64 bytes);
 
 void RegisterDownloadTask(const DownloadTask *task, Main::Session *session);

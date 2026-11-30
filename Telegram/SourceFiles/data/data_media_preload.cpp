@@ -172,7 +172,8 @@ int64 VideoPreload::takeNextRequestOffset() {
 
 bool VideoPreload::feedPart(
 		int64 offset,
-		const QByteArray &bytes) {
+		const QByteArray &bytes,
+		bool) {
 	Expects(offset < _parts.size() * Storage::kDownloadPartSize);
 	Expects(_requestedOffsets.contains(int(offset)));
 	Expects(bytes.size() <= Storage::kDownloadPartSize);

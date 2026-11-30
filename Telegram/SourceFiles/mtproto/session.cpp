@@ -372,6 +372,18 @@ void Session::cancel(mtpRequestId requestId, mtpMsgId msgId) {
 	}
 }
 
+void Session::cancelGated(mtpRequestId requestId) {
+	{
+		QWriteLocker locker(_data->toSendMutex());
+		_data->toSendMap().remove(requestId);
+	}
+	QWriteLocker locker(_data->haveSentMutex());
+	auto &sent = _data->haveSentMap();
+	for (auto i = sent.begin(); i != sent.end();) {
+		i = (i->second->requestId == requestId) ? sent.erase(i) : std::next(i);
+	}
+}
+
 void Session::ping() {
 	_ping = true;
 	sendAnything();

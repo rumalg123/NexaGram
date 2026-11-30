@@ -32,6 +32,7 @@ public:
 
 	void load(int64 offset) override;
 	void loadForDownload(int64 offset) override;
+	void setDownloadInterest(int64 offset, bool save, bool playback) override;
 	void cancel(int64 offset) override;
 	void resetPriorities() override;
 	void setPriority(int priority) override;
@@ -63,7 +64,10 @@ private:
 	int64 takeManagedRequestOffset() override;
 	int64 takeNextRequestOffset() override;
 	int64 takeOffset(bool download);
-	bool feedPart(int64 offset, const QByteArray &bytes) override;
+	bool feedPart(int64 offset, const QByteArray &bytes, bool playbackResponse) override;
+	bool canShareRequests() const override;
+	bool sharedSaveOffset(int64 offset) const override;
+	void cancelPartOnFail(int64 offset, bool saveOnly) override;
 	void cancelOnFail() override;
 
 	void cancelForOffset(int64 offset);
@@ -81,6 +85,7 @@ private:
 	PriorityQueue _downloadRequested;
 	SharedRequestOrder _requestOrder;
 	rpl::event_stream<LoadedPart> _parts;
+	base::flat_set<int64> _sharedSaveOffsets;
 	rpl::event_stream<SpeedEstimate> _speedEstimate;
 
 	std::vector<StatsEntry> _stats;

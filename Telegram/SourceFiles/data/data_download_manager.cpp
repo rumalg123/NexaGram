@@ -184,6 +184,7 @@ bool DownloadManager::empty() const {
 void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	auto &data = _sessions.emplace(session, SessionData()).first->second;
 	Test::TrackDownloadDiagnostics(session.get(), data.lifetime);
+	session->downloader().restoreDownloadRetryDeadlines();
 	if (_sessions.size() == 1 && !Core::App().downloadSettings().managedBandwidthLimit()) {
 		Test::DownloadDiagnosticsEvent("bandwidth_global_rate", 0);
 	}
@@ -206,7 +207,10 @@ void DownloadManager::trackSession(not_null<Main::Session*> session) {
 		wakeManagedDownloads();
 	}, data.lifetime);
 	base::NetworkReachability::Instance()->availableChanges(
-	) | rpl::on_next([=](bool) {
+	) | rpl::on_next([=](bool available) {
+		if (available) {
+			session->downloader().networkRestored();
+		}
 		pendingLoaderUpdated(true);
 	}, data.lifetime);
 	policyChanged();
@@ -1501,6 +1505,7 @@ std::vector<DownloadedId> DownloadManager::deserialize(
 void DownloadManager::untrack(not_null<Main::Session*> session) {
 	const auto i = _sessions.find(session);
 	Assert(i != end(_sessions));
+	Test::DownloadDcEvent(session, 0, "managed_account_teardown", managedPermitCount(session->uniqueId()));
 	for (auto &[id, runtime] : i->second.pendingRuntime) {
 		if (runtime.managedPermit) {
 			if (runtime.active) {

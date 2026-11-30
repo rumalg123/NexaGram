@@ -14,6 +14,7 @@ PRIVATE
     storage/persistent_file_sink.cpp
     storage/persistent_file_sink.h
     storage/download_bandwidth.h
+    storage/download_recovery.h
     storage/download_policy.h
     storage/download_presentation.h
     storage/download_scheduling.h
