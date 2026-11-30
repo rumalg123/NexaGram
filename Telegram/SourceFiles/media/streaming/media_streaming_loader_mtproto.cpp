@@ -54,6 +54,7 @@ void LoaderMtproto::updateReference(const QByteArray &reference) {
 
 void LoaderMtproto::load(int64 offset) {
 	_downloadRequested.remove(offset);
+	promotePlaybackOffset(offset);
 	if (_downloader) {
 		auto bytes = _downloader->readLoadedPart(offset);
 		if (!bytes.isEmpty()) {
@@ -148,10 +149,38 @@ bool LoaderMtproto::readyToRequest() const {
 	return !_requested.empty() || !_downloadRequested.empty();
 }
 
+QUuid LoaderMtproto::managedJob() const {
+	return _downloader ? _downloader->managedDownloadId() : QUuid();
+}
+
+int64 LoaderMtproto::downloadSize() const {
+	return _size;
+}
+
+bool LoaderMtproto::readyForNative() const {
+	return managedJob().isNull() ? readyToRequest() : !_requested.empty();
+}
+
+bool LoaderMtproto::readyForManaged() const {
+	return !_downloadRequested.empty();
+}
+
+int64 LoaderMtproto::takeNativeRequestOffset() {
+	return managedJob().isNull() ? takeNextRequestOffset() : takeOffset(false);
+}
+
+int64 LoaderMtproto::takeManagedRequestOffset() {
+	return takeOffset(true);
+}
+
 int64 LoaderMtproto::takeNextRequestOffset() {
 	const auto download = _requestOrder.takeDownload(
 		!_requested.empty(),
 		!_downloadRequested.empty());
+	return takeOffset(download);
+}
+
+int64 LoaderMtproto::takeOffset(bool download) {
 	const auto offset = download ? _downloadRequested.take() : _requested.take();
 	Assert(offset.has_value());
 

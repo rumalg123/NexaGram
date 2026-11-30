@@ -1,4 +1,4 @@
-"""Summarize one NexaGram M1 diagnostic capture."""
+"""Summarize one NexaGram download diagnostic capture."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -73,6 +73,15 @@ class Analysis:
     WAIT_EVENTS = {"server_wait", "premium_wait", "rpc_backoff", "authorization_wait"}
     WAIT_LIFECYCLE = WAIT_EVENTS | {"rpc_replay", "rpc_end"}
     TOTALS = ("sent", "replies", "received", "delivered", "cancelled", "failed")
+    MANAGED_EVENTS = (
+        "admission_wake", "admission_cap", "admission_cap_drain",
+        "admission_eligible", "admission_now", "admission_attempt", "admission_rotate",
+        "admission_success", "admission_destination", "admission_dc_block",
+        "admission_write_failure", "admission_loader_failure",
+        "admission_small_limit", "admission_large_limit", "permit_acquire",
+        "permit_release", "permit_route", "permit_drain", "permit_shared_playback",
+        "permit_retry_deadline", "managed_dispatch", "admission_shutdown",
+    )
 
     def __init__(self, account, file_id):
         self.account = account
@@ -269,6 +278,11 @@ class Analysis:
                   "across evidence gaps")
         print("Priority and queue events:",
               {kind: self.events[kind] for kind in ("enqueue", "reenqueue", "priority_demoted")})
+        managed = {kind: self.events[kind] for kind in self.MANAGED_EVENTS if self.events[kind]}
+        if managed:
+            print("Observed managed scheduling events:", managed)
+            print("Use the timeline to pair permits and distinguish capacity blocks from local readiness. "
+                  "Missing or filtered events do not prove an imbalance.")
 
 
 def main():

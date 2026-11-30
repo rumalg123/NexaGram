@@ -55,6 +55,8 @@ public:
 	Data::FileOrigin fileOrigin() const override;
 	uint64 objId() const override;
 private:
+	QUuid managedJob() const override;
+	int64 downloadSize() const override;
 	const char *persistentBackend() const override;
 	void requestPersistentParts() override;
 	void detachPersistentTransport() override;

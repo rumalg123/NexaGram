@@ -21,6 +21,7 @@ public:
 
 	void enablePersistent(PendingDownload job);
 	[[nodiscard]] QUuid persistentId() const;
+	[[nodiscard]] QUuid managedDownloadId() const;
 	[[nodiscard]] bool persistentCanSuspend() const;
 	[[nodiscard]] bool persistentCanResume() const;
 	[[nodiscard]] bool isPersistent() const;

@@ -120,6 +120,8 @@ struct EnqueueDownloadResult {
 	std::vector<Storage::PendingDownloadId> ids;
 };
 
+enum class DownloadAdmissionState { Queued, Preparing, Active, Blocked, Draining };
+
 struct QueuedDownload {
 	Storage::PendingDownloadId id;
 	Storage::PendingDownloadState state;
@@ -130,6 +132,7 @@ struct QueuedDownload {
 	int64 size = 0;
 	bool eligible = false;
 	bool startupHeld = false;
+	DownloadAdmissionState admission = DownloadAdmissionState::Queued;
 };
 
 struct DownloadQueueUpdate {
@@ -168,6 +171,7 @@ public:
 		const Storage::PendingDownloadId &id, DownloadQueueMove move);
 	[[nodiscard]] Storage::DownloadQueueResult cancelQueuedDownload(
 		const Storage::PendingDownloadId &id);
+	[[nodiscard]] Storage::DownloadQueueResult downloadQueuedNow(const Storage::PendingDownloadId &id);
 	[[nodiscard]] bool identifyPending(
 		not_null<Main::Session*> session, const QUuid &id, QByteArray identity);
 	[[nodiscard]] bool updatePending(
@@ -284,6 +288,14 @@ private:
 		bool displayingRate = false;
 		int64 inspectedBytes = 0;
 		Storage::DownloadIssue issue = Storage::DownloadIssue::None;
+		bool managedPermit = false;
+		bool managedDraining = false;
+		bool managedBlocked = false;
+		bool managedNeedsSource = false;
+		int managedRoute = 0;
+		crl::time managedEligibleSince = 0;
+		crl::time managedRetryAt = 0;
+		quint64 managedNow = 0;
 	};
 	struct SessionData {
 		Storage::PendingDownloadRegistry pending;
@@ -315,6 +327,12 @@ private:
 	void flushPendingViews();
 	void scanPending();
 	void resolvePending();
+	void wakeManagedDownloads();
+	void scheduleManagedDownloads();
+	void releaseManagedPermit(not_null<Main::Session*> session, const QUuid &id);
+	[[nodiscard]] DownloadAdmissionState managedAdmission(
+		not_null<Main::Session*> session, const Storage::PendingDownload &job,
+		const PendingRuntime &runtime) const;
 	void publishRecoveredPending(
 		not_null<Main::Session*> session,
 		const Storage::PendingDownload &job);
@@ -334,7 +352,8 @@ private:
 	[[nodiscard]] bool savePending(
 		not_null<Main::Session*> session, Storage::PendingDownloadList changed,
 		bool queueFormat = false);
-	[[nodiscard]] bool pendingDestinationActive(const QString &clean) const;
+	[[nodiscard]] bool pendingDestinationActive(
+		const QString &clean, const Storage::PendingDownloadId &except = {}) const;
 	[[nodiscard]] bool pendingRegistryWritable(Main::Session *session) const;
 	[[nodiscard]] const Storage::PendingDownload *findPending(
 		not_null<Main::Session*> session, const QUuid &id) const;
@@ -415,6 +434,7 @@ private:
 	base::Timer _clearLoadingTimer;
 	base::Timer _pendingQuitTimer;
 	base::Timer _pendingViewTimer;
+	base::Timer _managedRetryTimer;
 	base::flat_map<uint64, std::shared_ptr<PendingBatch>> _pendingBatches;
 	rpl::event_stream<> _pendingViewsChanged;
 	rpl::event_stream<> _pendingProgressChanged;
@@ -424,6 +444,13 @@ private:
 	bool _pendingResolveBusy = false;
 	bool _pendingQuitting = false;
 	int _pendingQuitWorkers = 0;
+	bool _managedWakePending = false;
+	bool _managedScheduling = false;
+	bool _managedScheduleAgain = false;
+	int _managedSourceLookups = 0;
+	int _managedLimitObserved = 0;
+	uint64 _lastManagedAccount = 0;
+	quint64 _managedNowSequence = 0;
 
 };
 

@@ -132,6 +132,14 @@ const char *mtpFileLoader::persistentBackend() const {
 	return "backend direct";
 }
 
+QUuid mtpFileLoader::managedJob() const {
+	return managedDownloadId();
+}
+
+int64 mtpFileLoader::downloadSize() const {
+	return _fullSize;
+}
+
 void mtpFileLoader::requestPersistentParts() {
 	Test::DownloadSinkLimit(&session(), persistentId(), kMaximumPendingParts);
 	addToQueue();

@@ -7,6 +7,8 @@ resumable paths still use their existing loaders. In M3, an admitted job
 will pass from the queue to those loaders after source and destination
 checks. M2 exposes no queue menu actions or settings UI.
 
+For the follow-on admission implementation, see [M3 scheduling](advanced-download-manager-m3-scheduling.md).
+
 ## Registry V4
 
 The payload remains the account-local encrypted registry under

@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_download_settings.h"
 
 #include "core/core_settings.h"
+#include "storage/download_scheduling.h"
 #include "storage/localstorage.h"
 #include "storage/pending_downloads.h"
 
@@ -15,6 +16,7 @@ namespace Core {
 namespace {
 
 using Preference = Storage::DownloadPreference;
+constexpr auto kManagedDownloadLimitKey = "downloads.advanced.active_limit";
 
 } // namespace
 
@@ -89,6 +91,23 @@ std::optional<Storage::DownloadQueueMode> DownloadSettings::advancedQueueMode() 
 bool DownloadSettings::restartRequired() const {
 	return _activation.enabled != Storage::ResolveDownloadActivation(
 		preferences(), Storage::PersistentDownloadOverrides()).enabled;
+}
+
+int DownloadSettings::managedDownloadLimit() const {
+	const auto value = _settings->readPref<QByteArray>(kManagedDownloadLimitKey);
+	return (value.size() == 1 && value[0] >= '1' && value[0] <= '8')
+		? value[0] - '0'
+		: Storage::kDefaultManagedDownloads;
+}
+
+bool DownloadSettings::setManagedDownloadLimit(int value) {
+	if (value < 1 || value > Storage::kMaxManagedDownloads
+		|| !_settings->writePrefChecked(kManagedDownloadLimitKey,
+			QByteArray::number(value), Local::writeSettingsChecked)) {
+		return false;
+	}
+	_changes.fire({});
+	return true;
 }
 
 rpl::producer<> DownloadSettings::changes() const {

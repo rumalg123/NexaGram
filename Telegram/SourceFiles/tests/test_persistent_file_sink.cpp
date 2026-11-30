@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/pending_downloads.h"
 #include "storage/download_presentation.h"
 #include "storage/download_policy.h"
+#include "storage/download_scheduling.h"
 #include "media/streaming/media_streaming_download_attachment.h"
 
 #include <QtCore/QCoreApplication>
@@ -860,6 +861,86 @@ void TestQueueOperations(const QTemporaryDir &dir) {
 		"bulk operation cannot exceed per-account inventory");
 }
 
+void TestManagedAdmissionPolicy() {
+	using Priority = Storage::DownloadQueuePriority;
+	using Entry = Storage::DownloadAdmissionOrder;
+	Check(Storage::ManagedFileSlotAvailable(0, 1, 0)
+		&& !Storage::ManagedFileSlotAvailable(1, 1, 0)
+		&& Storage::ManagedFileSlotAvailable(1, 2, 1)
+		&& !Storage::ManagedFileSlotAvailable(2, 2, 0)
+		&& Storage::ManagedFileSlotAvailable(4, 8, 1)
+		&& !Storage::ManagedFileSlotAvailable(4, 2, 0)
+		&& !Storage::ManagedFileSlotAvailable(1, 8, 2),
+		"global admission cap and independent preparation limit");
+	Check(Storage::SmallDownload(1) && Storage::SmallDownload(20'971'519)
+		&& !Storage::SmallDownload(20'971'520) && !Storage::SmallDownload(0)
+		&& !Storage::SmallDownload(-1), "conservative size classes");
+	Check(Storage::DownloadDcLimit(0, 5) == 5 && Storage::DownloadDcLimit(9, 5) == 9
+		&& Storage::DownloadDcLimit(1, 2) == 1 && Storage::DownloadDcLimit(1.5, 2) == 2
+		&& Storage::DownloadDcLimit(65, 2) == 2
+		&& Storage::DownloadDcLimit(std::numeric_limits<double>::quiet_NaN(), 3) == 3,
+		"validated DC refresh retains last good value");
+	Check(Storage::DownloadUsesDc(2, 4, 2) && Storage::DownloadUsesDc(2, 4, 4)
+		&& !Storage::DownloadUsesDc(2, 4, 5) && !Storage::DownloadUsesDc(2, 0, 4),
+		"migration and CDN charge origin and serving DC");
+	const auto low = Entry{ 1, 100, 0, Priority::Low, 1 };
+	const auto high = Entry{ 1, 200, 0, Priority::High, 2 };
+	const auto nextAccount = Entry{ 2, 200, 0, Priority::Normal, 1 };
+	const auto immediate = Entry{ 2, 10000, 1, Priority::High, 2 };
+	Check(Storage::EarlierDownloadAdmission(high, low, 30099, 0)
+		&& Storage::EarlierDownloadAdmission(low, high, 30100, 0)
+		&& Storage::EarlierDownloadAdmission(low, immediate, 30100, 0),
+		"eligible wait ages before continuing arrivals or Download Now");
+	Check(Storage::EarlierDownloadAdmission(immediate, high, 10000, 0)
+		&& Storage::EarlierDownloadAdmission(nextAccount, high, 1000, 1)
+		&& Storage::EarlierDownloadAdmission(high, nextAccount, 1000, 2),
+		"next compatible opening and account rotation");
+}
+
+void TestManagedDispatchPolicy() {
+	using Ticket = Storage::DownloadDispatchTicket;
+	using Priority = Storage::DownloadQueuePriority;
+	auto cursor = Ticket();
+	auto weight = std::array{ 2, 2, 2 };
+	auto ready = std::array{ true, true, true };
+	const auto dispatch = [&](bool accepted = true) {
+		auto ticket = Ticket();
+		for (auto i = 0; i != int(ready.size()); ++i) {
+			if (!ready[i]) {
+				continue;
+			}
+			const auto next = Storage::NextDownloadDispatchTicket(cursor, i + 1, weight[i]);
+			if (!ticket.second || Storage::EarlierDownloadDispatch(cursor, next, ticket)) {
+				ticket = next;
+			}
+		}
+		if (accepted && ticket.second) {
+			cursor = ticket;
+		}
+		return int(ticket.second);
+	};
+	Check(dispatch() == 1 && dispatch() == 2 && dispatch() == 3 && dispatch() == 1,
+		"three ready files rotate on equal priority");
+	ready[1] = false;
+	Check(dispatch(false) == 3 && dispatch() == 3 && dispatch() == 1,
+		"unready and removed tasks yield and rejected dispatch spends no turn");
+	ready[1] = true;
+	Check(dispatch() == 2, "enqueue preserves rotation cursor");
+	cursor = {};
+	weight = { Storage::ManagedDownloadWeight(Priority::High),
+		Storage::ManagedDownloadWeight(Priority::Normal), Storage::ManagedDownloadWeight(Priority::Low) };
+	for (const auto id : { 1, 2, 3, 1, 2, 1, 1, 1, 2, 3 }) {
+		Check(dispatch() == id, "weighted rounds grant four, two and one opportunities");
+	}
+	weight[2] = Storage::ManagedDownloadWeight(Priority::High);
+	Check(dispatch() == 1 && dispatch() == 2 && dispatch() == 3,
+		"runtime priority changes without restarting cursor");
+	ready[2] = false;
+	weight = { 2, 2, 2 };
+	Check(dispatch() == 1 && dispatch() == 2 && dispatch() == 1,
+		"two ready tasks continue sharing dispatch opportunities");
+}
+
 void ExitAtQueuePublication(
 		const QString &registry, const QString &fixture, bool published) {
 	const auto payload = Read(fixture);
@@ -948,6 +1029,17 @@ void TestQueueTransactions(const QTemporaryDir &dir) {
 	Check(reopened.open(true, partial.stagingIdentity) == Result::Ok
 		&& reopened.committed().testBit(0) && !reopened.committed().testBit(1)
 		&& reopened.suspend() == Result::Ok, "protected checkpoint still verifies after migration");
+	auto admitted = *current;
+	admitted.jobs.back().queue->deferred = false;
+	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(admitted), write),
+		"publish admission before creating the new stage");
+	const auto interrupted = Storage::ParsePendingDownloads(owner, Read(registryPath));
+	const auto deferred = Sink(newJob.file);
+	Check(interrupted && interrupted->jobs.back().state == State::Initializing
+		&& !interrupted->jobs.back().queue->deferred
+		&& Storage::PendingDownloadNeedsInspection(interrupted->jobs.back())
+		&& !QFileInfo::exists(deferred.stagingPath()) && !QFileInfo::exists(deferred.checkpointPath()),
+		"restart between durable admission and stage identification");
 	auto removed = Storage::PendingDownloadRegistry{ { partial } };
 	Check(Storage::CommitPendingDownloadRegistry(*current, std::move(removed), write),
 		"later registry update after managed rows retire");
@@ -1418,6 +1510,8 @@ int main(int argc, char **argv) {
 	TestQueueRegistry(dir);
 	TestQueueOperations(dir);
 	TestQueueTransactions(dir);
+	TestManagedAdmissionPolicy();
+	TestManagedDispatchPolicy();
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);
 	TestPublicationExit(dir);

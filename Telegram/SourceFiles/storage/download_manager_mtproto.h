@@ -8,8 +8,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "base/timer.h"
+#include "base/flat_set.h"
 #include "base/weak_ptr.h"
 #include "data/data_file_origin.h"
+#include "storage/download_scheduling.h"
 
 class ApiWrap;
 
@@ -55,6 +57,17 @@ public:
 		int amountAtRequestStart,
 		crl::time timeAtRequestStart);
 	void checkSendNextAfterSuccess(MTP::DcId dcId);
+	void reconsiderManagedDownloads(bool enabled);
+	[[nodiscard]] bool canReserveManaged(
+		DocumentId document, MTP::DcId logical, MTP::DcId routed, int64 size) const;
+	[[nodiscard]] bool reserveManaged(const PendingDownload &job, MTP::DcId logical, MTP::DcId routed);
+	void releaseManaged(const QUuid &id);
+	void setManagedPriority(const QUuid &id, DownloadQueuePriority priority);
+	[[nodiscard]] bool managedCanSend(const QUuid &id) const;
+	[[nodiscard]] bool managedHasRequests(const QUuid &id) const;
+	[[nodiscard]] MTP::DcId managedRoute(const QUuid &id) const;
+	[[nodiscard]] crl::time managedRetryUntil(DocumentId document) const;
+	[[nodiscard]] rpl::producer<> managedChanges() const { return _managedChanges.events(); }
 	[[nodiscard]] int chooseSessionIndex(MTP::DcId dcId) const;
 
 	void notifyNonPremiumDelay(DocumentId id) {
@@ -73,6 +86,9 @@ private:
 		[[nodiscard]] bool empty() const;
 		[[nodiscard]] Task *nextTask(bool onlyHighestPriority) const;
 		void removeSession(int index);
+		[[nodiscard]] auto &tasks() const { return _tasks; }
+		DownloadDispatchTicket cursor = { 0, 0 };
+		bool nativeTurn = true;
 
 	private:
 		struct Enqueued {
@@ -105,8 +121,23 @@ private:
 	};
 
 	void checkSendNext();
-	void checkSendNext(MTP::DcId dcId, Queue &queue);
+	void checkSendNext(MTP::DcId dcId);
 	bool trySendNextPart(MTP::DcId dcId, Queue &queue);
+	struct Managed {
+		DocumentId document = 0;
+		MTP::DcId logical = 0;
+		MTP::DcId routed = 0;
+		int64 size = 0;
+		DownloadQueuePriority priority = DownloadQueuePriority::Normal;
+		quint64 sequence = 0;
+	};
+	[[nodiscard]] bool managedCapacity(const Managed &candidate, const QUuid &id) const;
+	void managedRouteChanged(const QUuid &id, MTP::DcId dc);
+	void managedWorkChanged();
+	void preserveManagedRetry(DocumentId document, mtpRequestId request);
+	void expireManagedRetryDeadlines();
+	bool fileMigrated(mtpRequestId request, MTP::DcId dc);
+	friend class DownloadMtprotoTask;
 
 	void killSessionsSchedule(MTP::DcId dcId, bool retry = false);
 	void killSessionsCancel(MTP::DcId dcId);
@@ -129,6 +160,17 @@ private:
 	base::Timer _killSessionsTimer;
 
 	base::flat_map<MTP::DcId, Queue> _queues;
+	base::flat_map<QUuid, Managed> _managed;
+	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
+	base::Timer _managedRetryTimer;
+	quint64 _managedSequence = 0;
+	bool _sending = false;
+	bool _managedWake = false;
+	bool _manageDownloads = false;
+	int _smallDownloadLimit = 5;
+	int _largeDownloadLimit = 2;
+	base::flat_set<MTP::DcId> _sendAgain;
+	rpl::event_stream<> _managedChanges;
 	rpl::lifetime _lifetime;
 
 };
@@ -159,7 +201,7 @@ public:
 	[[nodiscard]] const Location &location() const;
 
 	[[nodiscard]] virtual bool readyToRequest() const = 0;
-	void loadPart(int sessionIndex);
+	[[nodiscard]] bool loadPart(int sessionIndex, bool managed = false, bool nativeOnly = false);
 	void removeSession(int sessionIndex);
 
 	void refreshFileReferenceFrom(
@@ -168,6 +210,13 @@ public:
 		const QByteArray &current);
 
 protected:
+	[[nodiscard]] virtual QUuid managedJob() const;
+	[[nodiscard]] virtual int64 downloadSize() const;
+	[[nodiscard]] virtual bool readyForNative() const;
+	[[nodiscard]] virtual bool readyForManaged() const;
+	[[nodiscard]] virtual int64 takeNativeRequestOffset();
+	[[nodiscard]] virtual int64 takeManagedRequestOffset();
+	void promotePlaybackOffset(int64 offset);
 	void updateFileReference(const QByteArray &reference);
 	[[nodiscard]] bool haveSentRequests() const;
 	[[nodiscard]] bool haveSentRequestForOffset(int64 offset) const;
@@ -187,6 +236,9 @@ private:
 		mutable int sessionIndex = 0;
 		int requestedInSession = 0;
 		crl::time sent = 0;
+		QUuid managed;
+		MTP::DcId route = 0;
+		bool payload = true;
 
 		inline bool operator<(const RequestData &other) const {
 			return offset < other.offset;
@@ -218,7 +270,14 @@ private:
 	void cancelRequest(mtpRequestId requestId);
 	void failRequest(mtpRequestId requestId);
 	void failFinishedRequest(const RequestData &requestData, bool hashes);
-	void makeRequest(const RequestData &requestData);
+	bool makeRequest(RequestData requestData, bool retry = true);
+	[[nodiscard]] MTP::DcId effectiveDc() const;
+	[[nodiscard]] bool readyForNativeDispatch() const;
+	[[nodiscard]] bool hasNativeRetry() const;
+	[[nodiscard]] bool readyForManagedDispatch() const;
+	[[nodiscard]] bool ownsManagedRequest(const QUuid &id) const;
+	bool fileMigrated(mtpRequestId request, MTP::DcId dc);
+	friend class DownloadManagerMtproto;
 	void normalPartLoaded(
 		const MTPupload_File &result,
 		mtpRequestId requestId);
@@ -279,6 +338,8 @@ private:
 
 	base::flat_map<mtpRequestId, RequestData> _sentRequests;
 	base::flat_map<int64, mtpRequestId> _requestByOffset;
+	std::vector<RequestData> _managedRetries;
+	MTP::DcId _migratedDc = 0;
 
 	MTP::DcId _cdnDcId = 0;
 	QByteArray _cdnToken;

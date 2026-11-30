@@ -164,6 +164,7 @@ public:
 		const Storage::PendingDownload &job,
 		bool sourceChanged);
 	void suspendPendingForQuit(Fn<void()> done);
+	void suspendPendingForCapacity();
 	[[nodiscard]] bool persistentSourceAllowed(Data::FileOrigin origin) const;
 	[[nodiscard]] bool persistentDownloadPaused() const;
 	[[nodiscard]] bool canPauseDownload() const;

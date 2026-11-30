@@ -145,6 +145,8 @@ public:
 	[[nodiscard]] auto nonPremiumDelayedRequests() const
 		-> rpl::producer<mtpRequestId>;
 	[[nodiscard]] rpl::producer<> frozenErrorReceived() const;
+	void setFileDownloadMigrationHandler(Fn<bool(mtpRequestId, DcId)> handler);
+	[[nodiscard]] crl::time fileDownloadRetryDeadline(mtpRequestId request) const;
 
 	void syncHttpUnixtime();
 

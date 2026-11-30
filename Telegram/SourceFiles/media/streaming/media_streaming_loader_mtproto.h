@@ -55,7 +55,14 @@ private:
 	};
 
 	bool readyToRequest() const override;
+	QUuid managedJob() const override;
+	int64 downloadSize() const override;
+	bool readyForNative() const override;
+	bool readyForManaged() const override;
+	int64 takeNativeRequestOffset() override;
+	int64 takeManagedRequestOffset() override;
 	int64 takeNextRequestOffset() override;
+	int64 takeOffset(bool download);
 	bool feedPart(int64 offset, const QByteArray &bytes) override;
 	void cancelOnFail() override;
 

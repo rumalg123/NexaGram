@@ -24,6 +24,8 @@ public:
 	[[nodiscard]] Storage::DownloadPreferences preferences() const;
 	[[nodiscard]] Storage::DownloadActivation activation() const;
 	[[nodiscard]] std::optional<Storage::DownloadQueueMode> advancedQueueMode() const;
+	[[nodiscard]] int managedDownloadLimit() const;
+	[[nodiscard]] bool setManagedDownloadLimit(int value);
 	[[nodiscard]] bool restartRequired() const;
 	[[nodiscard]] rpl::producer<> changes() const;
 

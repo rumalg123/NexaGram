@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_download_settings.h"
 #include "apiwrap.h"
 #include "base/random.h"
+#include "base/network_reachability.h"
 #include "base/unixtime.h"
 #include "core/application.h"
 #include "core/mime_type.h"
@@ -29,8 +30,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
+#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "storage/serialize_common.h"
+#include "storage/download_manager_mtproto.h"
 #include "storage/storage_account.h"
 #include "test/test_download_diagnostics.h"
 #include "ui/controls/download_bar.h"
@@ -162,7 +165,8 @@ struct DownloadManager::DeleteFilesDescriptor {
 
 DownloadManager::DownloadManager()
 : _clearLoadingTimer([=] { clearLoading(); })
-, _pendingViewTimer([=] { flushPendingViews(); }) {
+, _pendingViewTimer([=] { flushPendingViews(); })
+, _managedRetryTimer([=] { wakeManagedDownloads(); }) {
 }
 
 DownloadManager::~DownloadManager() = default;
@@ -179,6 +183,23 @@ bool DownloadManager::empty() const {
 void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	auto &data = _sessions.emplace(session, SessionData()).first->second;
 	Test::TrackDownloadDiagnostics(session.get(), data.lifetime);
+	const auto policyChanged = [=] {
+		session->downloader().reconsiderManagedDownloads(
+			Core::App().downloadSettings().advancedQueueMode().has_value());
+		wakeManagedDownloads();
+	};
+	Core::App().downloadSettings().changes() | rpl::on_next(policyChanged, data.lifetime);
+	session->appConfig().refreshed() | rpl::on_next(policyChanged, data.lifetime);
+	session->downloader().managedChanges() | rpl::on_next([=] {
+		wakeManagedDownloads();
+	}, data.lifetime);
+	base::NetworkReachability::Instance()->availableChanges(
+	) | rpl::on_next([=](bool available) {
+		if (available) {
+			wakeManagedDownloads();
+		}
+	}, data.lifetime);
+	policyChanged();
 	data.downloaded = deserialize(session);
 	data.resolveNeeded = data.downloaded.size();
 
@@ -209,6 +230,9 @@ void DownloadManager::trackSession(not_null<Main::Session*> session) {
 	session->data().newItemAdded(
 	) | rpl::on_next([=](not_null<HistoryItem*> item) {
 		rememberPendingSource(item);
+		if (Core::App().downloadSettings().advancedQueueMode()) {
+			wakeManagedDownloads();
+		}
 	}, data.lifetime);
 	session->data().itemIdChanged(
 	) | rpl::on_next([=](const Session::IdChange &change) {
@@ -1360,6 +1384,14 @@ std::vector<DownloadedId> DownloadManager::deserialize(
 void DownloadManager::untrack(not_null<Main::Session*> session) {
 	const auto i = _sessions.find(session);
 	Assert(i != end(_sessions));
+	for (auto &[id, runtime] : i->second.pendingRuntime) {
+		if (runtime.managedPermit) {
+			if (runtime.active) {
+				runtime.active->interruptPendingForLogout();
+			}
+			releaseManagedPermit(session, id);
+		}
+	}
 
 	for (const auto &entry : i->second.downloaded) {
 		if (const auto resolved = entry.object.get()) {

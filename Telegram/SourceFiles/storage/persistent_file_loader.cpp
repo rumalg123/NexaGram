@@ -155,6 +155,10 @@ QUuid PersistentFileLoader::persistentId() const {
 	return _persistent ? _persistent->id : QUuid();
 }
 
+QUuid PersistentFileLoader::managedDownloadId() const {
+	return (_persistent && _persistent->job.queue) ? _persistent->id : QUuid();
+}
+
 bool PersistentFileLoader::checkForOpen() {
 	return _persistent || FileLoader::checkForOpen();
 }

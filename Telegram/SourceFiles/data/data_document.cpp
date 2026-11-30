@@ -1547,6 +1547,12 @@ void DocumentData::suspendPendingForQuit(Fn<void()> done) {
 	}
 }
 
+void DocumentData::suspendPendingForCapacity() {
+	if (const auto loader = persistentFileLoader(); loader && loader->persistentCanSuspend()) {
+		loader->suspendPersistent(false);
+	}
+}
+
 bool DocumentData::hasPersistentDownload() const {
 	const auto loader = persistentFileLoader();
 	return loader && loader->isPersistent();

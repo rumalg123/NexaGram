@@ -103,6 +103,8 @@ public:
 	[[nodiscard]] auto nonPremiumDelayedRequests() const
 	-> rpl::producer<mtpRequestId>;
 	[[nodiscard]] rpl::producer<> frozenErrorReceived() const;
+	Fn<bool(mtpRequestId, DcId)> fileDownloadMigrationHandler;
+	[[nodiscard]] crl::time fileDownloadRetryDeadline(mtpRequestId request) const;
 
 	void restart();
 	void restart(ShiftedDcId shiftedDcId);
@@ -1061,6 +1063,13 @@ void Instance::Private::checkDelayedRequests() {
 	}
 }
 
+crl::time Instance::Private::fileDownloadRetryDeadline(mtpRequestId request) const {
+	const auto i = std::find_if(begin(_delayedRequests), end(_delayedRequests), [&](const auto &entry) {
+		return entry.first == request;
+	});
+	return (i != end(_delayedRequests)) ? i->second : 0;
+}
+
 void Instance::Private::sendRequest(
 		mtpRequestId requestId,
 		SerializedRequest &&request,
@@ -1281,6 +1290,16 @@ bool Instance::Private::rpcErrorOccured(
 		const Response &response,
 		const FailHandler &onFail,
 		const Error &error) { // return true if need to clean request data
+	if (fileDownloadMigrationHandler && error.code() == 303
+		&& error.type().startsWith(u"FILE_MIGRATE_"_q)) {
+		const auto suffix = QStringView(error.type()).mid(13);
+		const auto dc = std::all_of(suffix.begin(), suffix.end(), [](QChar digit) {
+			return digit >= u'0' && digit <= u'9';
+		}) ? suffix.toInt() : 0;
+		if (dc > 0 && dc < kDcShift && fileDownloadMigrationHandler(response.requestId, dc)) {
+			return true;
+		}
+	}
 	if (IsDefaultHandledError(error)) {
 		const auto guard = QPointer<Instance>(_instance);
 		if (onFail && onFail(error, response)) {
@@ -2121,6 +2140,14 @@ rpl::producer<mtpRequestId> Instance::nonPremiumDelayedRequests() const {
 
 rpl::producer<> Instance::frozenErrorReceived() const {
 	return _private->frozenErrorReceived();
+}
+
+void Instance::setFileDownloadMigrationHandler(Fn<bool(mtpRequestId, DcId)> handler) {
+	_private->fileDownloadMigrationHandler = std::move(handler);
+}
+
+crl::time Instance::fileDownloadRetryDeadline(mtpRequestId request) const {
+	return _private->fileDownloadRetryDeadline(request);
 }
 
 void Instance::requestConfigIfOld() {

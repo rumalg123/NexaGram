@@ -15,6 +15,7 @@ PRIVATE
     storage/persistent_file_sink.h
     storage/download_policy.h
     storage/download_presentation.h
+    storage/download_scheduling.h
     storage/pending_downloads.cpp
     storage/pending_downloads.h
     tests/test_persistent_file_sink.cpp
