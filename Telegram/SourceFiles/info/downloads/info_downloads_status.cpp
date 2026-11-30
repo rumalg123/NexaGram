@@ -79,6 +79,20 @@ QString StorageIssueText(Storage::DownloadStorageIssue issue) {
 	return {};
 }
 
+QString PendingIssueText(
+		const Storage::DownloadTransferView &transfer,
+		Storage::DownloadStorageIssue storageIssue,
+		bool compact) {
+	const auto waitingStorage = (transfer.status == Storage::DownloadStatus::WaitingStorage);
+	const auto checkpoint = waitingStorage
+		? (storageIssue == Storage::DownloadStorageIssue::Checkpoint)
+		: (transfer.issue == Storage::DownloadIssue::Checkpoint);
+	if (compact && checkpoint) {
+		return tr::lng_downloads_issue_checkpoint_short(tr::now);
+	}
+	return waitingStorage ? StorageIssueText(storageIssue) : IssueText(transfer.issue);
+}
+
 QString TransferRateText(qint64 bytesPerSecond) {
 	auto size = Ui::FormatSizeText(bytesPerSecond);
 	size.replace(QChar(' '), QChar::Nbsp);

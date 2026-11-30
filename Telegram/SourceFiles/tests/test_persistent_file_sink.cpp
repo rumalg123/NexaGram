@@ -1156,6 +1156,12 @@ void TestCreationRecovery(const QTemporaryDir &dir) {
 	}
 	{
 		auto known = Sink(job);
+		Check(known.inspectForResume({}) == Result::Replaced
+			&& known.inspectForResume(identity) == Result::InvalidCheckpoint,
+			"missing checkpoint requires registered initializing state");
+		Check(known.inspectForResume(identity, true) == Result::Ok
+			&& !QFileInfo::exists(known.checkpointPath()),
+			"startup recognizes a registered empty stage without publishing a checkpoint");
 		Check(known.open(true, identity, false, true) == Result::Ok
 			&& known.committed().count(true) == 0, "registered empty stage can initialize checkpoint");
 		Check(known.suspend() == Result::Ok, "preserve initialized stage");

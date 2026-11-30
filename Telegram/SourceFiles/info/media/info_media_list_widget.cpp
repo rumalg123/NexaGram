@@ -1730,6 +1730,15 @@ void ListWidget::showContextMenu(
 	if (const auto pending = Core::App().downloadManager().pendingView(pendingId)) {
 		using Action = Storage::DownloadAction;
 		auto &manager = Core::App().downloadManager();
+		const auto issue = Downloads::PendingIssueText(pending->transfer, pending->storageIssue);
+		if (!issue.isEmpty()) {
+			_contextMenu->addAction(
+				tr::lng_downloads_show_issue(tr::now),
+				crl::guard(this, [=] {
+					_controller->parentController()->show(Ui::MakeInformBox(issue));
+				}),
+				&st::menuIconInfo);
+		}
 		if (pendingId.account == session().uniqueId() && manager.pendingSourceItem(pendingId)) {
 			_contextMenu->addAction(
 				tr::lng_context_to_msg(tr::now),

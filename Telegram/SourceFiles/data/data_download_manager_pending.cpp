@@ -274,8 +274,10 @@ ScanResult InspectJob(
 				&& Storage::PersistentDownloadPathMissing(sink.checkpointPath()))
 			? Sink::Result::Missing : Sink::Result::Replaced };
 	}
-	if (automatic && (job.state == State::Downloading || job.state == State::Interrupted)) {
-		return { .result = sink.inspectForResume(job.stagingIdentity) };
+	const auto initializing = (job.state == State::Initializing);
+	if (initializing
+		|| (automatic && (job.state == State::Downloading || job.state == State::Interrupted))) {
+		return { .result = sink.inspectForResume(job.stagingIdentity, initializing) };
 	}
 	const auto result = sink.open(true, job.stagingIdentity, false, false, &stop);
 	const auto ready = sink.writtenSize();

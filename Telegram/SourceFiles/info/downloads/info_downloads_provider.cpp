@@ -543,18 +543,17 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				if (view->confirmStorage && progress.status == Storage::DownloadStatus::StartupHeld) {
 					status = tr::lng_downloads_storage_confirm(tr::now);
 				}
-				if (progress.status == Storage::DownloadStatus::WaitingStorage) {
-					const auto storage = StorageIssueText(view->storageIssue);
-					if (!storage.isEmpty()) {
-						status = storage;
-					}
-				}
 				if (progress.status == Storage::DownloadStatus::WaitingRetry) {
 					const auto remaining = view->retryUntil - crl::now();
 					if (remaining > 0) {
 						status = tr::lng_downloads_retry_countdown(tr::now,
 							lt_duration, Ui::FormatDurationText((remaining + 999) / 1000));
 					}
+				}
+				const auto issue = PendingIssueText(progress, view->storageIssue, true);
+				if (!issue.isEmpty()) {
+					status = (progress.status == Storage::DownloadStatus::WaitingStorage)
+						? issue : issue + middle + status;
 				}
 				if (view->queue) {
 					using Priority = Storage::DownloadQueuePriority;
@@ -577,11 +576,7 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				}
 				auto rate = QString();
 				auto eta = QString();
-				const auto issue = (progress.status == Storage::DownloadStatus::WaitingStorage)
-					? QString() : IssueText(progress.issue);
-				if (!issue.isEmpty()) {
-					status += middle + issue;
-				} else if (progress.bytesPerSecond > 0) {
+				if (issue.isEmpty() && progress.bytesPerSecond > 0) {
 					rate = view->queue ? BandwidthLimitText(progress.bytesPerSecond)
 						: TransferRateText(progress.bytesPerSecond);
 					if (const auto seconds = Storage::DownloadEta(
@@ -622,7 +617,9 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				}
 				const auto action = view->canPause ? Storage::DownloadAction::Pause
 					: Storage::DownloadAction::Resume;
-				return ActionText(action, view->transfer.status)
+				const auto issue = PendingIssueText(view->transfer, view->storageIssue);
+				return (issue.isEmpty() ? QString() : issue + u"\n"_q)
+					+ ActionText(action, view->transfer.status)
 					+ u"\n"_q + view->destination
 					+ u"\n"_q + tr::lng_downloads_committed_progress(
 						tr::now, lt_size, Ui::FormatSizeText(view->transfer.committed));

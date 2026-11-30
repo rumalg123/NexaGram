@@ -27,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <cstring>
 #include <fcntl.h>
 #include <optional>
+#include <string>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -258,7 +259,7 @@ bool PublishFile(
 #ifdef Q_OS_WIN
 	const auto directory = QFileInfo(to).absolutePath();
 	const auto parentName = QDir::toNativeSeparators(directory).toStdWString();
-	const auto parent = CreateFileW(parentName.c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
+	const auto parent = CreateFileW(parentName.c_str(), FILE_READ_ATTRIBUTES,
 		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
 		FILE_FLAG_BACKUP_SEMANTICS
 			| (IsDownloadVolumeMount(directory) ? 0 : FILE_FLAG_OPEN_REPARSE_POINT),
@@ -267,25 +268,42 @@ bool PublishFile(
 		return false;
 	}
 	const auto close = qScopeGuard([&] { CloseHandle(parent); });
+	const auto handle = reinterpret_cast<HANDLE>(_get_osfhandle(file.handle()));
 	const auto identity = Identity(file);
 	auto parentInfo = BY_HANDLE_FILE_INFORMATION();
 	auto fileInfo = BY_HANDLE_FILE_INFORMATION();
 	if (identity.isEmpty() || !SafePersistentDownloadPath(to) || PathIdentity(from) != identity
 		|| !GetFileInformationByHandle(parent, &parentInfo)
-		|| !GetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())), &fileInfo)
+		|| !GetFileInformationByHandle(handle, &fileInfo)
 		|| parentInfo.dwVolumeSerialNumber != fileInfo.dwVolumeSerialNumber) {
 		return false;
 	}
-	const auto target = QFileInfo(to).fileName().toStdWString();
+	auto resolved = std::wstring(32768, L'\0');
+	auto size = GetFinalPathNameByHandleW(parent, resolved.data(), DWORD(resolved.size()),
+		FILE_NAME_NORMALIZED | VOLUME_NAME_GUID);
+	if (!size) {
+		size = GetFinalPathNameByHandleW(parent, resolved.data(), DWORD(resolved.size()),
+			FILE_NAME_OPENED | VOLUME_NAME_DOS);
+	}
+	if (!size || size >= resolved.size()) {
+		return false;
+	}
+	resolved.resize(size);
+	if (resolved.back() != L'\\') {
+		resolved += L'\\';
+	}
+	const auto source = resolved + QFileInfo(from).fileName().toStdWString();
+	if (PathIdentity(QString::fromStdWString(source)) != identity) {
+		return false;
+	}
+	const auto target = resolved + QFileInfo(to).fileName().toStdWString();
 	const auto length = DWORD(target.size() * sizeof(wchar_t));
 	auto storage = QByteArray(sizeof(FILE_RENAME_INFO) + length, '\0');
 	const auto info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
-	info->RootDirectory = parent;
 	info->FileNameLength = length;
 	std::memcpy(info->FileName, target.data(), length);
 	return (!stop || !stop->load())
-		&& SetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())),
-			FileRenameInfo, info, DWORD(storage.size())) != 0
+		&& SetFileInformationByHandle(handle, FileRenameInfo, info, DWORD(storage.size())) != 0
 		&& PathIdentity(to) == identity;
 #else
 	const auto parent = OpenOwnedDirectory(to);
@@ -963,7 +981,9 @@ auto PersistentFileSink::publish(bool keepCheckpoint, const std::atomic<bool> *s
 	return Result::Ok;
 }
 
-auto PersistentFileSink::inspectForResume(QByteArrayView expectedIdentity) -> Result {
+auto PersistentFileSink::inspectForResume(
+		QByteArrayView expectedIdentity,
+		bool allowEmptyInitialization) -> Result {
 	if (expectedIdentity.isEmpty() || !SafePersistentDownloadPath(_stagingPath)) {
 		return Result::Replaced;
 	}
@@ -971,7 +991,17 @@ auto PersistentFileSink::inspectForResume(QByteArrayView expectedIdentity) -> Re
 	if (_identity.isEmpty() || _identity != expectedIdentity) {
 		return PersistentDownloadPathMissing(_stagingPath) ? Result::Missing : Result::Replaced;
 	}
-	return readCheckpoint(false);
+	const auto result = readCheckpoint(false);
+	if (result == Result::InvalidCheckpoint && allowEmptyInitialization
+		&& SafePersistentDownloadPath(checkpointPath())
+		&& PersistentDownloadPathMissing(checkpointPath())) {
+		auto stage = QFile(_stagingPath);
+		if (OpenFile(stage, _stagingPath, FileAccess::Inspect)
+			&& Identity(stage) == expectedIdentity && stage.size() == 0) {
+			return Result::Ok;
+		}
+	}
+	return result;
 }
 
 auto PersistentFileSink::inspectPublished(

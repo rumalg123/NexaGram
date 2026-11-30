@@ -15,6 +15,10 @@ namespace Info::Downloads {
 [[nodiscard]] QString StatusText(Storage::DownloadStatus status);
 [[nodiscard]] QString IssueText(Storage::DownloadIssue issue);
 [[nodiscard]] QString StorageIssueText(Storage::DownloadStorageIssue issue);
+[[nodiscard]] QString PendingIssueText(
+	const Storage::DownloadTransferView &transfer,
+	Storage::DownloadStorageIssue storageIssue,
+	bool compact = false);
 [[nodiscard]] QString TransferRateText(qint64 bytesPerSecond);
 [[nodiscard]] QString FilterText(Storage::DownloadFilter filter);
 [[nodiscard]] QString ActionText(

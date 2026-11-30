@@ -5907,6 +5907,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_issue_missing" = "The partial file is missing.";
 "lng_downloads_issue_changed" = "The partial file was replaced or moved.";
 "lng_downloads_issue_checkpoint" = "Could not read or save download progress.";
+"lng_downloads_issue_checkpoint_short" = "Download progress error";
+"lng_downloads_show_issue" = "Show Download Issue";
 "lng_downloads_issue_storage" = "Could not access the partial file. Check free space and permissions.";
 "lng_downloads_issue_destination" = "Could not save the completed file at the selected destination.";
 "lng_downloads_issue_transfer" = "The transfer was interrupted. Try again.";

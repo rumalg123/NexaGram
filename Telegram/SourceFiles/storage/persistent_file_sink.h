@@ -96,7 +96,9 @@ public:
 		bool deferCheckpoint = false,
 		bool allowEmptyRecovery = false,
 		const std::atomic<bool> *stop = nullptr);
-	[[nodiscard]] Result inspectForResume(QByteArrayView expectedIdentity);
+	[[nodiscard]] Result inspectForResume(
+		QByteArrayView expectedIdentity,
+		bool allowEmptyInitialization = false);
 	[[nodiscard]] Result inspectPublished(QByteArrayView expectedIdentity,
 		const std::atomic<bool> *stop = nullptr);
 	[[nodiscard]] bool matchesPublished(QByteArrayView expectedIdentity) const;
