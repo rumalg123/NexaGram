@@ -1,3 +1,16 @@
+1.0.3.beta
+
+- Add the opt-in Advanced Download Manager with simultaneous downloads and a persistent queue. Configure up to eight active downloads across accounts, subject to Telegram and storage limits.
+- Use Automatic or Manual queue mode, add files in bulk with Smart Select, and choose Download Now for the next eligible slot.
+- Change priorities, reorder files by drag and drop or keyboard, and use bulk actions to manage eligible downloads.
+- Set global and per-file download speed limits and see transfer speed, estimated time remaining, and the reasons downloads are waiting.
+- Recover verified download progress after interruptions or restart, keep manually held or paused files dormant, and improve recovery while streaming media.
+- Protect destination volumes with a configurable free-space reserve and retry eligible downloads when the original drive and sufficient space are available.
+- Fix a Windows checkpoint write path that could leave a download at 0%. Open Show Download Issue from a download's menu to read the full error.
+- Add searchable bulk removal for eligible members and subscribers in groups and channels, with a mandatory review, a result summary, and Stop Remaining.
+- Fix a crash when opening the context menu of a member in a filtered list.
+- Include Telegram Desktop fixes for pending media when locking the app, missing video draft files, and stale self-destruct timer updates.
+
 1.0.2 (28.11.26)
 
 - Continue resumable downloads from a verified forwarded copy in another chat if the original message is deleted, preserving saved progress and manual pauses.
