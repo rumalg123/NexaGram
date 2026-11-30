@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/core_settings.h"
 #include "storage/download_bandwidth.h"
 #include "storage/download_scheduling.h"
+#include "storage/download_storage.h"
 #include "storage/localstorage.h"
 #include "storage/pending_downloads.h"
 
@@ -19,6 +20,8 @@ namespace {
 using Preference = Storage::DownloadPreference;
 constexpr auto kManagedDownloadLimitKey = "downloads.advanced.active_limit";
 constexpr auto kManagedBandwidthLimitKey = "downloads.advanced.bandwidth_limit";
+constexpr auto kDiskProtectionKey = "downloads.advanced.disk_protection";
+constexpr auto kDiskReserveKey = "downloads.advanced.disk_reserve";
 
 } // namespace
 
@@ -122,6 +125,37 @@ qint64 DownloadSettings::managedBandwidthLimit() const {
 bool DownloadSettings::setManagedBandwidthLimit(qint64 value) {
 	if (!Storage::ValidDownloadQueueRate(value)
 		|| !_settings->writePrefChecked(kManagedBandwidthLimitKey,
+			QByteArray::number(value), Local::writeSettingsChecked)) {
+		return false;
+	}
+	_changes.fire({});
+	return true;
+}
+
+bool DownloadSettings::diskProtectionEnabled() const {
+	return Storage::DownloadBoolean(
+		_settings->readPref<QByteArray>(kDiskProtectionKey)).value_or(true);
+}
+
+bool DownloadSettings::setDiskProtectionEnabled(bool value) {
+	if (!_settings->writePrefChecked(kDiskProtectionKey,
+			Storage::DownloadBooleanValue(value), Local::writeSettingsChecked)) {
+		return false;
+	}
+	_changes.fire({});
+	return true;
+}
+
+qint64 DownloadSettings::minimumDownloadReserve() const {
+	auto ok = false;
+	const auto value = _settings->readPref<QByteArray>(kDiskReserveKey).toLongLong(&ok);
+	return ok && Storage::ValidDownloadReserve(value)
+		? value : Storage::kDefaultDownloadReserve;
+}
+
+bool DownloadSettings::setMinimumDownloadReserve(qint64 value) {
+	if (!Storage::ValidDownloadReserve(value)
+		|| !_settings->writePrefChecked(kDiskReserveKey,
 			QByteArray::number(value), Local::writeSettingsChecked)) {
 		return false;
 	}

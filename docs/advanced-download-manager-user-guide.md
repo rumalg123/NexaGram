@@ -66,9 +66,12 @@ Downloads shows the current account. Its header also shows the application
 slot count. Closing Downloads leaves transfers running. Switching accounts
 changes the rows shown and keeps each account's queue separate.
 
-Startup resume is off by default. If it is on, eligible Ready jobs can
-resume on launch. Initially deferred jobs can appear before they have a
-local partial or their source chat is loaded. Use **Show in Chat** when
+Startup resume is off by default. If it is on, eligible Ready jobs with an
+authenticated partial can resume on launch. If a restored job has no
+identified partial, Downloads asks you to confirm the destination first.
+Check that the intended volume is mounted, then choose **Download Now** or
+**Start Restored Ready Downloads** for the current account. Deferred jobs
+can appear before their source chat is loaded. Use **Show in Chat** when
 source navigation becomes available. Completed files can be opened or shown
 in their folder through their usual Downloads menu.
 
@@ -84,3 +87,21 @@ During recovery, NexaGram can refresh a file reference or use a compatible
 authorized source. Pause preserves verified progress. For a video being
 played and saved at the same time, either activity can continue while
 the other is stopped.
+
+## Destination storage
+
+**Protect destination volumes** is on by default. **Minimum free disk
+space** starts at 512 MiB and can be set between 128 MiB and 10 GiB. Managed
+downloads from every account share the reserve on the same destination
+volume. Independent volumes have independent reserves. Setting changes
+take effect during the current session. Ordinary downloads use the native
+save path.
+
+The **Waiting or Blocked** filter includes storage waits. Free space on the
+destination volume, reconnect the original drive, or restore access to
+the folder as indicated by the row. Eligible Ready jobs are rechecked
+automatically. Held and Paused jobs stay dormant. If a different file is
+already at the destination, move it yourself before continuing. Existing
+files and partial downloads are kept when storage protection stops work.
+Turning the reserve off still leaves filesystem errors and ownership
+checks in effect.

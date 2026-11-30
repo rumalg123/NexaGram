@@ -18,6 +18,7 @@ QString StatusText(Storage::DownloadStatus status) {
 	case Status::Preparing: return tr::lng_downloads_status_preparing(tr::now);
 	case Status::Downloading: return tr::lng_downloads_status_downloading(tr::now);
 	case Status::BandwidthLimited: return tr::lng_downloads_bandwidth_waiting(tr::now);
+	case Status::WaitingStorage: return tr::lng_downloads_storage_waiting(tr::now);
 	case Status::Pausing: return tr::lng_downloads_status_pausing(tr::now);
 	case Status::Paused: return tr::lng_downloads_status_paused(tr::now);
 	case Status::Interrupted: return tr::lng_downloads_status_interrupted(tr::now);
@@ -55,6 +56,24 @@ QString IssueText(Storage::DownloadIssue issue) {
 	case Issue::Storage: return tr::lng_downloads_issue_storage(tr::now);
 	case Issue::Destination: return tr::lng_downloads_issue_destination(tr::now);
 	case Issue::Transfer: return tr::lng_downloads_issue_transfer(tr::now);
+	}
+	return {};
+}
+
+QString StorageIssueText(Storage::DownloadStorageIssue issue) {
+	using Issue = Storage::DownloadStorageIssue;
+	switch (issue) {
+	case Issue::None: return {};
+	case Issue::Checking: return tr::lng_downloads_storage_checking(tr::now);
+	case Issue::Space: return tr::lng_downloads_storage_space(tr::now);
+	case Issue::Unavailable: return tr::lng_downloads_storage_unavailable(tr::now);
+	case Issue::ReadOnly: return tr::lng_downloads_storage_readonly(tr::now);
+	case Issue::Permission: return tr::lng_downloads_storage_permission(tr::now);
+	case Issue::Replaced: return tr::lng_downloads_storage_changed(tr::now);
+	case Issue::Write: return tr::lng_downloads_storage_write(tr::now);
+	case Issue::Checkpoint: return tr::lng_downloads_issue_checkpoint(tr::now);
+	case Issue::Collision: return tr::lng_downloads_storage_collision(tr::now);
+	case Issue::Profile: return tr::lng_downloads_storage_profile(tr::now);
 	}
 	return {};
 }

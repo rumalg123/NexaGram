@@ -540,6 +540,15 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				const auto &progress = view->transfer;
 				const auto middle = u" · "_q;
 				auto status = StatusText(progress.status);
+				if (view->confirmStorage && progress.status == Storage::DownloadStatus::StartupHeld) {
+					status = tr::lng_downloads_storage_confirm(tr::now);
+				}
+				if (progress.status == Storage::DownloadStatus::WaitingStorage) {
+					const auto storage = StorageIssueText(view->storageIssue);
+					if (!storage.isEmpty()) {
+						status = storage;
+					}
+				}
 				if (progress.status == Storage::DownloadStatus::WaitingRetry) {
 					const auto remaining = view->retryUntil - crl::now();
 					if (remaining > 0) {
@@ -568,7 +577,8 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				}
 				auto rate = QString();
 				auto eta = QString();
-				const auto issue = IssueText(progress.issue);
+				const auto issue = (progress.status == Storage::DownloadStatus::WaitingStorage)
+					? QString() : IssueText(progress.issue);
 				if (!issue.isEmpty()) {
 					status += middle + issue;
 				} else if (progress.bytesPerSecond > 0) {

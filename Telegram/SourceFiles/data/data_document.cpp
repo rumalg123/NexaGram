@@ -1553,8 +1553,8 @@ bool DocumentData::restorePendingDownload(
 
 void DocumentData::suspendPendingForQuit(Fn<void()> done) {
 	const auto loader = persistentFileLoader();
-	if (loader && loader->persistentCanSuspend()) {
-		loader->suspendPersistent(false, std::move(done));
+	if (loader && loader->isPersistent()) {
+		loader->preparePersistentQuit(std::move(done));
 	} else {
 		done();
 	}

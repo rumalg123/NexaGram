@@ -50,7 +50,7 @@ Use the native Downloads area for queue actions, speed and ETA. Treat the
 | M4 · Integrate actions and UI | The maintainer tested and accepted native Downloads, Advanced settings, document saves, and selected-file actions. See the [engineering notes](advanced-download-manager-m4-ui.md), [user guide](advanced-download-manager-user-guide.md) and [Windows checks](advanced-download-manager-m4-validation-windows.md). |
 | M5 · Limit payload and report speed | The maintainer reported successful manual testing and accepted M5. See the [engineering notes](advanced-download-manager-m5-bandwidth.md) and [Windows checks](advanced-download-manager-m5-validation-windows.md). |
 | M6 · Preserve protocol and streaming | The maintainer reported successful manual testing and accepted M6, including the video preload compatibility fix. See the [recovery design](advanced-download-manager-m6-protocol-recovery.md) and [Windows checks](advanced-download-manager-m6-validation-windows.md). |
-| M7 · Protect disk and shutdown | Verify low space, drive loss, checkpoint and rename failures, cancel, logout, restart and unexpected termination. Check owned cleanup, verified coverage and output hashes. |
+| M7 · Protect disk and shutdown | The maintainer reported successful manual testing and accepted per-volume reservations, storage recovery and bounded shutdown. Verify low space, drive loss, checkpoint and rename failures, cancellation, logout and restart. See the [storage design](advanced-download-manager-m7-storage-safety.md) and [Windows acceptance guide](advanced-download-manager-m7-validation-windows.md). |
 | M8 · Regression and rollout | Run existing resumable and ordinary download regression suites, profile upgrades, supported desktop platforms and comparable performance measurements. Gate rollout on fair transfers, responsive playback and sound recovery. |
 
 M1 was tested and accepted by the maintainer. Individual build and test
@@ -73,3 +73,7 @@ observations were not supplied.
 The maintainer reported successful M6 manual testing, accepted M6 and
 approved M7. Individual captures, protocol outcomes and server-dependent
 observations were not supplied.
+
+The maintainer reported successful M7 manual testing, accepted M7 and
+approved M8. Individual case results, crash boundaries, platform results
+and measurements were not supplied.

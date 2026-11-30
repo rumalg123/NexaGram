@@ -252,6 +252,11 @@ ScanResult InspectJob(
 		bool automatic,
 		const std::atomic<bool> &stop) {
 	auto sink = Sink(job.file);
+	if (job.queue && !job.stagingIdentity.isEmpty()
+		&& Storage::DownloadStorageLocation(job.file.destination).device
+			!= job.stagingIdentity.left(8)) {
+		return { .result = Sink::Result::Replaced };
+	}
 	if (job.state == State::Cancelling) {
 		return { .result = sink.purge(job.stagingIdentity) };
 	} else if (job.state == State::Finalizing) {
@@ -408,7 +413,8 @@ void DownloadManager::loadPending(
 			}
 			ids.push_back(job.file.id);
 			data.pendingRuntime.emplace(job.file.id, PendingRuntime{
-				.queueStartupHeld = job.queue && queueStartupHeld,
+				.queueStartupHeld = job.queue
+					&& (queueStartupHeld || job.stagingIdentity.isEmpty()),
 				.inspected = !Storage::PendingDownloadNeedsInspection(job),
 				.startupResume = !job.queue && autoResume,
 				.managedNeedsSource = job.queue.has_value(),
@@ -501,8 +507,11 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 	}
 	auto added = Storage::PendingDownloadList();
 	auto ids = std::vector<Storage::PendingDownloadId>();
+	auto locations = std::vector<Storage::DownloadVolumeLocation>();
+	auto directories = base::flat_map<QString, Storage::DownloadVolumeLocation>();
 	added.reserve(requests.size());
 	ids.reserve(requests.size());
+	locations.reserve(requests.size());
 	for (const auto &request : requests) {
 		const auto item = session->data().message(request.source);
 		const auto document = PendingSourceDocument(item, Job{ .document = request.document });
@@ -526,6 +535,13 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 			|| !Storage::PersistentDownloadPathMissing(destination)) {
 			return { QueueResult::Conflict };
 		}
+		const auto [location, inserted] = directories.try_emplace(parent);
+		if (inserted) {
+			location->second = Storage::DownloadStorageLocation(destination);
+		}
+		if (!location->second.valid()) {
+			return { QueueResult::Unavailable };
+		}
 		auto job = MakePendingJob(
 			document, item, destination, false, computeNextStartDate());
 		job.queue = Storage::PendingDownloadQueue{
@@ -534,6 +550,7 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 			.deferred = true,
 		};
 		ids.push_back({ account, job.file.id });
+		locations.push_back(location->second);
 		added.push_back(std::move(job));
 	}
 	auto changed = current;
@@ -550,6 +567,7 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 		sessionData(session).pendingRuntime.emplace(id.job, PendingRuntime{
 			.inspected = true,
 			.managedNow = requests[index].now ? ++_managedNowSequence : 0,
+			.storageAnchor = std::move(locations[index]),
 		});
 		Test::RegisterDownloadJob(session, id.job, job->document, int(job->state), "queue_registered");
 		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(job->queue->disposition), job->queue->order);
@@ -1201,9 +1219,11 @@ PendingDownloadView DownloadManager::makePendingView(
 		const auto running = runtime.active && runtime.active->persistentDownloadId() == job.file.id
 			&& runtime.active->canPauseDownload();
 		result.queue = job.queue;
+		result.storageIssue = runtime.storageIssue;
 		result.queueEditable = !terminal;
 		result.managedPermit = runtime.managedPermit;
 		result.startupHeld = runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job);
+		result.confirmStorage = result.startupHeld && job.stagingIdentity.isEmpty();
 		result.retryUntil = std::max(runtime.managedRetryAt,
 			session->downloader().managedRetryUntil(job.document));
 		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
@@ -1213,12 +1233,16 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::Paused;
 			} else if (job.queue->disposition == QueueDisposition::Held) {
 				result.transfer.status = Status::Held;
-			} else if (runtime.inspectionFailed || runtime.managedBlocked || job.state == State::Retryable) {
+			} else if ((runtime.inspectionFailed || runtime.managedBlocked || job.state == State::Retryable)
+				&& runtime.storageIssue == Storage::DownloadStorageIssue::None) {
 				result.transfer.status = Status::Failed;
 			} else if (!runtime.managedPermit && !enabled) {
 				result.transfer.status = Status::AdvancedDisabled;
 			} else if (result.startupHeld) {
 				result.transfer.status = Status::StartupHeld;
+			} else if (runtime.storageIssue != Storage::DownloadStorageIssue::None
+				&& result.retryUntil <= crl::now()) {
+				result.transfer.status = Status::WaitingStorage;
 			} else if ((!runtime.managedPermit || running) && !base::NetworkReachability::Instance()->available()) {
 				result.transfer.status = Status::WaitingNetwork;
 			} else if (result.retryUntil > crl::now()
@@ -1240,6 +1264,11 @@ PendingDownloadView DownloadManager::makePendingView(
 			} else {
 				result.transfer.status = Status::Queued;
 			}
+		}
+		if (job.state == State::Finalizing && !runtime.stopPublication
+			&& status != Status::Finalizing
+			&& runtime.storageIssue != Storage::DownloadStorageIssue::None) {
+			result.transfer.status = Status::WaitingStorage;
 		}
 		result.canPause = !terminal && running;
 		result.canResume = enabled && !terminal && !runtime.managedPermit && job.state != State::Unavailable
@@ -1791,7 +1820,14 @@ void DownloadManager::scanPending() {
 	for (auto &[session, data] : _sessions) {
 		for (const auto &job : data.pending.jobs) {
 			const auto i = data.pendingRuntime.find(job.file.id);
-			if (i == end(data.pendingRuntime) || i->second.inspected) {
+			if (i == end(data.pendingRuntime) || i->second.inspected
+				|| i->second.storageReinspect) {
+				continue;
+			}
+			if (job.queue && !job.stagingIdentity.isEmpty() && !i->second.storageAnchor.valid()) {
+				i->second.storageReinspect = true;
+				updateStorageIssue(session, job.file.id, i->second, Storage::DownloadStorageIssue::Checking);
+				scheduleStorageChecks();
 				continue;
 			}
 			_pendingScanBusy = true;
@@ -1817,6 +1853,13 @@ void DownloadManager::scanPending() {
 					const auto current = *found;
 					auto &runtime = sessionData(session).pendingRuntime[id];
 					runtime.inspected = true;
+					if (current.queue && (scan.result == Sink::Result::Replaced
+						|| scan.result == Sink::Result::WriteFailed
+						|| scan.result == Sink::Result::RemoveFailed
+						|| scan.result == Sink::Result::CheckpointFailed)) {
+						runtime.storageReinspect = true;
+						pendingStorageFault(session, id, Storage::DownloadStorageIssueFromSink(scan.result));
+					}
 					Storage::TracePendingDownload(id, "staging recovery", int(scan.result));
 					if (current.state == State::Cancelling) {
 						if (state == State::Cancelling) {
@@ -1863,9 +1906,14 @@ void DownloadManager::scanPending() {
 void DownloadManager::publishRecoveredPending(
 		not_null<Main::Session*> session,
 		const Job &job) {
+	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
+	if (job.queue && !reserveManagedStorage(session, job, runtime, true)) {
+		runtime.storageReinspect = true;
+		scanPending();
+		return;
+	}
 	_pendingScanBusy = true;
 	const auto weak = base::make_weak(session.get());
-	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
 	const auto stop = std::make_shared<std::atomic<bool>>(false);
 	runtime.stopPublication = stop;
 	runtime.resolve = runtime.start = false;
@@ -1878,12 +1926,16 @@ void DownloadManager::publishRecoveredPending(
 		if (current && current->state == State::Finalizing) {
 			auto &runtime = sessionData(session).pendingRuntime[job.file.id];
 			runtime.stopPublication.reset();
+			releaseManagedStorage(session, job.file.id, runtime);
 			runtime.inspectionFailed = (result != Sink::Result::Ok);
 			runtime.issue = Storage::DownloadIssueFromSink(result);
 			if (result == Sink::Result::Ok) {
 				completePending(session, job.file.id);
 			} else {
 				runtime.inspectedBytes = job.file.size;
+				if (job.queue) {
+					pendingStorageFault(session, job.file.id, Storage::DownloadStorageIssueFromSink(result));
+				}
 			}
 		}
 		Storage::TracePendingDownload(job.file.id, "recovered publication", int(result));
@@ -1891,8 +1943,9 @@ void DownloadManager::publishRecoveredPending(
 		scanPending();
 		resolvePending();
 	});
-	crl::async([stop, job, done = std::move(done)]() mutable {
+	crl::async([stop, job, lease = runtime.storageLease, done = std::move(done)]() mutable {
 		auto sink = Sink(job.file);
+		sink.setStorageLease(std::move(lease));
 		auto result = sink.open(true, job.stagingIdentity, false, false, stop.get());
 		if (result == Sink::Result::Ok) {
 			result = sink.publish(true, stop.get());
@@ -1990,7 +2043,364 @@ void DownloadManager::releaseManagedPermit(not_null<Main::Session*> session, con
 		runtime.managedRoute = session->downloader().managedRoute(id);
 		runtime.managedDraining = false;
 		session->downloader().releaseManaged(id);
+		releaseManagedStorage(session, id, runtime);
 		wakeManagedDownloads();
+	}
+}
+
+void DownloadManager::releaseManagedStorage(
+		not_null<Main::Session*> session,
+		const QUuid &id,
+		PendingRuntime &runtime) {
+	if (runtime.storageLease) {
+		const auto &volume = runtime.storageLease->location.volume;
+		if (Test::DownloadDiagnosticsActive()) {
+			Test::DownloadJobEvent(session, id, "storage_release", _storageAliases[volume],
+				runtime.storageLease.use_count() > 1);
+		}
+		const auto copy = Test::DownloadDiagnosticsActive() ? volume : QByteArray();
+		runtime.storageLease.reset();
+		_storageReservations.prune();
+		if (!copy.isEmpty()) {
+			Test::DownloadJobEvent(session, id, "storage_outstanding", _storageAliases[copy],
+				_storageReservations.outstanding(copy));
+		}
+	}
+}
+
+std::shared_ptr<const Storage::DownloadStorageLease> DownloadManager::managedStorageLease(
+		const Storage::PendingDownloadId &id) const {
+	const auto session = pendingSession(id.account);
+	if (!session || _pendingQuitting) {
+		return {};
+	}
+	const auto &records = sessionData(session).pendingRuntime;
+	const auto i = records.find(id.job);
+	return (i != end(records)) ? i->second.storageLease : nullptr;
+}
+
+bool DownloadManager::managedStorageBlocked(const Storage::PendingDownloadId &id) const {
+	const auto owner = pendingSession(id.account);
+	if (!owner) {
+		return true;
+	}
+	const auto &records = sessionData(owner).pendingRuntime;
+	const auto i = records.find(id.job);
+	return i == end(records) || !i->second.storageLease
+		|| i->second.storageIssue != Storage::DownloadStorageIssue::None;
+}
+
+void DownloadManager::updateStorageIssue(
+		not_null<Main::Session*> session,
+		const QUuid &id,
+		PendingRuntime &runtime,
+		Storage::DownloadStorageIssue issue) {
+	if (std::exchange(runtime.storageIssue, issue) != issue) {
+		Test::DownloadJobEvent(session, id, "storage_state", int(issue));
+		pendingLoaderUpdated(true, { session->uniqueId(), id });
+	}
+}
+
+void DownloadManager::pendingStorageFault(
+		not_null<Main::Session*> session,
+		const QUuid &id,
+		Storage::DownloadStorageIssue issue) {
+	if (_pendingQuitting || issue == Storage::DownloadStorageIssue::None) {
+		return;
+	}
+	const auto job = findPending(session, id);
+	if (!job) {
+		return;
+	}
+	auto &runtime = sessionData(session).pendingRuntime[id];
+	if (job->state == State::Finalizing || job->state == State::Cancelling) {
+		runtime.storageReinspect = true;
+	}
+	runtime.storageWanted = true;
+	runtime.storageNeedsFresh = true;
+	runtime.storageProbe = 0;
+	runtime.storageRetryAt = crl::now() + 15000;
+	updateStorageIssue(session, id, runtime, issue);
+	scheduleStorageChecks();
+}
+
+void DownloadManager::scheduleStorageChecks() {
+	const auto &settings = Core::App().downloadSettings();
+	const auto policy = std::pair(settings.diskProtectionEnabled(), settings.minimumDownloadReserve());
+	if (!_pendingQuitting && (!_storageTimer.isActive() || _observedStoragePolicy != policy)) {
+		_storageTimer.callOnce(crl::time(250));
+	}
+}
+
+bool DownloadManager::reserveManagedStorage(
+		not_null<Main::Session*> session,
+		const Job &job,
+		PendingRuntime &runtime,
+		bool publication) {
+	using Issue = Storage::DownloadStorageIssue;
+	const auto now = crl::now();
+	const auto id = Storage::PendingDownloadId{ session->uniqueId(), job.file.id };
+	runtime.storageWanted = true;
+	scheduleStorageChecks();
+	if (runtime.storageNeedsFresh || !Storage::DownloadStorageFresh(now, runtime.storageObserved)) {
+		if (runtime.storageIssue == Issue::None) {
+			updateStorageIssue(session, id.job, runtime, Issue::Checking);
+		}
+		return false;
+	}
+	if (runtime.storage.issue != Issue::None || now < runtime.storageRetryAt
+		|| _storageReservations.busy(id)) {
+		return false;
+	}
+	auto observation = runtime.storage;
+	const auto cap = _storageCapacity.find(observation.location.volume);
+	if (cap != end(_storageCapacity) && Storage::DownloadStorageFresh(now, cap->second.second)) {
+		observation.available = std::min(observation.available, cap->second.first);
+	}
+	const auto &settings = Core::App().downloadSettings();
+	const auto bytes = Storage::DownloadStorageClaim(
+		publication ? 0 : job.file.size, observation.physicallyCovered, observation.unit);
+	runtime.storageLease = _storageReservations.acquire(id, observation, bytes,
+		settings.minimumDownloadReserve(), settings.diskProtectionEnabled());
+	updateStorageIssue(session, id.job, runtime,
+		runtime.storageLease ? Issue::None : Issue::Space);
+	if (runtime.storageLease && Test::DownloadDiagnosticsActive()) {
+		Test::DownloadJobEvent(session, id.job, "storage_reserve",
+			_storageAliases[observation.location.volume], bytes);
+		Test::DownloadJobEvent(session, id.job, "storage_outstanding",
+			_storageAliases[observation.location.volume],
+			_storageReservations.outstanding(observation.location.volume));
+	}
+	return bool(runtime.storageLease);
+}
+
+void DownloadManager::checkManagedStorage() {
+	using Issue = Storage::DownloadStorageIssue;
+	if (_pendingQuitting) {
+		return;
+	}
+	struct Probe {
+		Storage::PendingDownloadId id;
+		Storage::PersistentFileSink::Job file;
+		QByteArray identity;
+		qint64 acknowledged = 0;
+		crl::time observed = 0;
+		quint64 serial = 0;
+		bool active = false;
+		bool finalizing = false;
+		bool cancelling = false;
+		Storage::DownloadStorageObservation result;
+	};
+	struct Group {
+		bool remote = false;
+		crl::time oldest = std::numeric_limits<crl::time>::max();
+		std::vector<Probe> probes;
+	};
+	auto groups = base::flat_map<QByteArray, Group>();
+	const auto now = crl::now();
+	const auto &settings = Core::App().downloadSettings();
+	const auto enabled = settings.advancedQueueMode().has_value();
+	const auto policy = std::pair(settings.diskProtectionEnabled(), settings.minimumDownloadReserve());
+	const auto policyChanged = std::exchange(_observedStoragePolicy, policy) != policy;
+	for (auto i = begin(_storageCapacity); i != end(_storageCapacity);) {
+		i = Storage::DownloadStorageFresh(now, i->second.second)
+			? std::next(i) : _storageCapacity.erase(i);
+	}
+	auto again = false;
+	for (auto &[session, data] : _sessions) {
+		for (const auto &job : data.pending.jobs) {
+			const auto i = data.pendingRuntime.find(job.file.id);
+			if (!job.queue || i == end(data.pendingRuntime)) {
+				continue;
+			}
+			auto &runtime = i->second;
+			if (!runtime.storageLease && !runtime.storageReinspect
+				&& !(enabled && runtime.storageWanted && !runtime.queueStartupHeld
+					&& Storage::PendingDownloadQueueEligible(job))) {
+				continue;
+			}
+			again = true;
+			if (runtime.storageProbe || now < runtime.storageRetryAt
+				|| (!policyChanged && runtime.storageObserved && !runtime.storageNeedsFresh
+					&& now - runtime.storageObserved < 5000)) {
+				continue;
+			}
+			const auto directory = QFileInfo(job.file.destination).absolutePath();
+			const auto key = runtime.storageAnchor.valid()
+				? QByteArray("v") + runtime.storageAnchor.volume : QByteArray("p") + directory.toUtf8();
+			if (_storageProbes.contains(key)) {
+				continue;
+			}
+			auto &group = groups[key];
+			group.remote |= runtime.storage.remote || directory.startsWith(QStringView(u"//"));
+			group.oldest = std::min(group.oldest, runtime.storageObserved);
+			const auto view = runtime.active && runtime.active->persistentDownloadId() == job.file.id
+				? runtime.active->persistentTransferView() : std::nullopt;
+			group.probes.push_back({
+				.id = { session->uniqueId(), job.file.id },
+				.file = job.file,
+				.identity = job.stagingIdentity,
+				.acknowledged = view ? view->committed : runtime.inspectedBytes,
+				.observed = runtime.storageObserved,
+				.active = bool(runtime.storageLease),
+				.finalizing = (job.state == State::Finalizing),
+				.cancelling = (job.state == State::Cancelling),
+			});
+		}
+	}
+	auto remote = int(std::count_if(begin(_storageProbes), end(_storageProbes),
+		[](const auto &entry) { return entry.second; }));
+	auto local = int(_storageProbes.size()) - remote;
+	auto keys = std::vector<QByteArray>();
+	keys.reserve(groups.size());
+	for (const auto &entry : groups) {
+		keys.push_back(entry.first);
+	}
+	std::stable_sort(begin(keys), end(keys), [&](const auto &a, const auto &b) {
+		return groups[a].oldest < groups[b].oldest;
+	});
+	for (const auto &key : keys) {
+		auto &group = groups[key];
+		auto &count = group.remote ? remote : local;
+		if (count >= (group.remote ? 2 : 4)) {
+			continue;
+		}
+		++count;
+		_storageProbes.emplace(key, group.remote);
+		std::stable_sort(begin(group.probes), end(group.probes), [](const auto &a, const auto &b) {
+			return (a.active != b.active) ? a.active : a.observed < b.observed;
+		});
+		if (group.probes.size() > 16) {
+			group.probes.resize(16);
+		}
+		for (auto &probe : group.probes) {
+			if (const auto owner = pendingSession(probe.id.account)) {
+				probe.serial = ++_storageProbeSequence;
+				sessionData(owner).pendingRuntime[probe.id.job].storageProbe = probe.serial;
+			}
+		}
+		auto done = crl::guard(this, [=](std::vector<Probe> probes) {
+			_storageProbes.remove(key);
+			if (_pendingQuitting) {
+				return;
+			}
+			const auto &settings = Core::App().downloadSettings();
+			auto capacities = base::flat_map<QByteArray, qint64>();
+			auto affected = std::vector<Storage::PendingDownloadId>();
+			const auto finished = crl::now();
+			for (const auto &probe : probes) {
+				const auto owner = pendingSession(probe.id.account);
+				const auto job = owner ? findPending(owner, probe.id.job) : nullptr;
+				if (!job) {
+					continue;
+				}
+				auto &runtime = sessionData(owner).pendingRuntime[probe.id.job];
+				if (runtime.storageProbe != probe.serial) {
+					continue;
+				}
+				runtime.storageProbe = 0;
+				if (job->file.destination != probe.file.destination || job->stagingIdentity != probe.identity
+					|| ((job->state == State::Finalizing) != probe.finalizing)
+					|| ((job->state == State::Cancelling) != probe.cancelling)) {
+					continue;
+				}
+				auto observation = probe.result;
+				if (!Storage::DownloadStorageFresh(finished, now) && observation.issue == Issue::None) {
+					observation.issue = Issue::Checking;
+				}
+				if (observation.location.valid()) {
+					if (!runtime.storageAnchor.valid()) {
+						if (observation.issue == Issue::None) {
+							runtime.storageAnchor = observation.location;
+						}
+					} else if (runtime.storageAnchor != observation.location) {
+						observation.issue = Issue::Replaced;
+					}
+				}
+				runtime.storage = observation;
+				runtime.storageObserved = now;
+				runtime.storageNeedsFresh = false;
+				runtime.storageRetryAt = 0;
+				if (observation.issue == Issue::None) {
+					const auto &volume = observation.location.volume;
+					const auto [at, added] = capacities.emplace(volume, observation.available);
+					if (!added) {
+						at->second = std::min(at->second, observation.available);
+					}
+					if (Test::DownloadDiagnosticsActive() && !_storageAliases.contains(volume)) {
+						_storageAliases.emplace(volume, _storageAliases.size() + 1);
+					}
+					if (runtime.managedPermit) {
+						_storageReservations.adjust(probe.id, volume, Storage::DownloadStorageClaim(
+							job->file.size, observation.physicallyCovered, observation.unit));
+					}
+					if (Test::DownloadDiagnosticsActive()) {
+						Test::DownloadJobEvent(owner, probe.id.job, "storage_observed",
+							_storageAliases[volume], observation.available);
+						Test::DownloadJobEvent(owner, probe.id.job, "storage_outstanding",
+							_storageAliases[volume], _storageReservations.outstanding(volume));
+					}
+					if (runtime.storageReinspect) {
+						runtime.inspected = runtime.inspectionFailed = runtime.storageReinspect = false;
+					}
+				}
+				affected.push_back(probe.id);
+			}
+			for (const auto &[volume, bytes] : capacities) {
+				auto &last = _storageCapacity[volume];
+				if (now >= last.second) {
+					last = { bytes, now };
+				}
+			}
+			for (const auto &id : affected) {
+				const auto owner = pendingSession(id.account);
+				const auto job = owner ? findPending(owner, id.job) : nullptr;
+				if (!job) {
+					continue;
+				}
+				auto &runtime = sessionData(owner).pendingRuntime[id.job];
+				const auto &observation = runtime.storage;
+				auto issue = observation.issue;
+				const auto ready = Storage::PendingDownloadQueueEligible(*job);
+				const auto additional = (!runtime.storageLease && ready)
+					? Storage::DownloadStorageClaim(job->file.size,
+						observation.physicallyCovered, observation.unit)
+					: 0;
+				if (issue == Issue::None && (runtime.storageLease || ready)
+					&& settings.diskProtectionEnabled()
+					&& !Storage::DownloadStorageFits(
+						std::min(observation.available, _storageCapacity[observation.location.volume].first),
+						settings.minimumDownloadReserve(),
+						_storageReservations.outstanding(observation.location.volume), additional)) {
+					issue = Issue::Space;
+				}
+				updateStorageIssue(owner, id.job, runtime, issue);
+				if (issue != Issue::None && issue != Issue::Checking
+					&& runtime.storageLease && runtime.active
+					&& runtime.active->persistentDownloadId() == id.job) {
+					runtime.storageRetryAt = finished + 15000;
+					runtime.active->suspendPendingForCapacity();
+				}
+			}
+			wakeManagedDownloads();
+			scanPending();
+		});
+		crl::async([probes = std::move(group.probes), done = std::move(done)]() mutable {
+			for (auto &probe : probes) {
+				const auto sink = Sink(probe.file);
+				const auto ownedDestination = probe.finalizing && !probe.identity.isEmpty()
+					&& Storage::PersistentDownloadAliasIdentity(probe.file.destination) == probe.identity;
+				probe.result = Storage::ObserveDownloadStorage(probe.file.destination,
+					sink.stagingPath(), probe.identity, probe.acknowledged,
+					probe.cancelling || ownedDestination, probe.cancelling || ownedDestination);
+			}
+			crl::on_main([probes = std::move(probes), done = std::move(done)]() mutable {
+				done(std::move(probes));
+			});
+		});
+	}
+	if (again) {
+		_storageTimer.callOnce(crl::time(5000));
 	}
 }
 
@@ -2037,10 +2447,14 @@ void DownloadManager::scheduleManagedDownloads() {
 			if (runtime.managedPermit) {
 				const auto view = runtime.active && runtime.active->persistentDownloadId() == job.file.id
 					? runtime.active->persistentTransferView() : std::nullopt;
+				const auto storageDrain = view && view->status == Status::Pausing
+					&& runtime.storageIssue != Storage::DownloadStorageIssue::None;
 				if ((!view || view->status == Status::Paused || view->status == Status::Interrupted
 					|| view->status == Status::Failed || view->status == Status::Unavailable
-					|| view->status == Status::Finalizing) && !transport.managedHasRequests(job.file.id)) {
-					runtime.managedBlocked = view && view->status == Status::Failed;
+					|| view->status == Status::Finalizing || storageDrain)
+					&& !transport.managedHasRequests(job.file.id)) {
+					runtime.managedBlocked = view && view->status == Status::Failed
+						&& runtime.storageIssue == Storage::DownloadStorageIssue::None;
 					releaseManagedPermit(session, job.file.id);
 				} else {
 					++active;
@@ -2071,7 +2485,8 @@ void DownloadManager::scheduleManagedDownloads() {
 				runtime.managedEligibleSince = 0;
 				continue;
 			}
-			if (runtime.managedNeedsSource || !session->data().message(SourceId(job))) {
+			if (runtime.managedNeedsSource || !session->data().message(SourceId(job))
+				|| runtime.storageIssue != Storage::DownloadStorageIssue::None) {
 				runtime.managedEligibleSince = 0;
 			} else if (!runtime.managedEligibleSince) {
 				runtime.managedEligibleSince = now;
@@ -2172,9 +2587,7 @@ void DownloadManager::scheduleManagedDownloads() {
 					&& SameDestination(record.file.destination, path);
 			});
 		});
-		if (reserved || pendingDestinationActive(path, id)
-			|| !Storage::SafePersistentDownloadPath(path) || !QFileInfo(path).absoluteDir().exists()
-			|| (!job.file.replace && !Storage::PersistentDownloadPathMissing(path))) {
+		if (reserved || pendingDestinationActive(path, id)) {
 			runtime.managedBlocked = true;
 			runtime.managedEligibleSince = 0;
 			Test::DownloadJobEvent(session, id.job, "admission_destination");
@@ -2182,7 +2595,11 @@ void DownloadManager::scheduleManagedDownloads() {
 		}
 		Test::DownloadJobEvent(session, id.job, "admission_attempt", int(job.queue->priority), aged);
 		auto &transport = session->downloader();
+		if (!reserveManagedStorage(session, job, runtime)) {
+			continue;
+		}
 		if (!transport.reserveManaged(job, document->getDC(), runtime.managedRoute)) {
+			releaseManagedStorage(session, id.job, runtime);
 			if (!std::exchange(runtime.managedCapacityWaiting, true)) {
 				pendingLoaderUpdated(true);
 			}
@@ -2462,6 +2879,8 @@ void DownloadManager::erasePending(
 		Test::DownloadJobEvent(session.get(), id, "job_retire");
 		sessionData(session).pendingRuntime.remove(id);
 		Storage::TracePendingDownload(id, "job retired");
+	} else if (const auto current = findPending(session, id); current && current->queue) {
+		pendingStorageFault(session, id, Storage::DownloadStorageIssue::Profile);
 	}
 }
 
@@ -2520,7 +2939,7 @@ void DownloadManager::pendingCancelled(
 		const QUuid &id,
 		Sink::Result result) {
 	const auto current = findPending(session, id);
-	if (!current || current->state != State::Cancelling) {
+	if (_pendingQuitting || !current || current->state != State::Cancelling) {
 		return;
 	}
 	auto &runtime = sessionData(session).pendingRuntime[id];
@@ -2534,18 +2953,25 @@ void DownloadManager::pendingCancelled(
 		erasePending(session, id);
 	} else {
 		Storage::TracePendingDownload(id, "cancel cleanup deferred", int(result));
+		if (current->queue) {
+			runtime.storageReinspect = true;
+			pendingStorageFault(session, id, Storage::DownloadStorageIssueFromSink(result));
+		}
 		_pendingCleanupDeferred.fire(session->uniqueId());
 	}
 }
 
 void DownloadManager::completePending(not_null<Main::Session*> session, const QUuid &id) {
 	const auto found = findPending(session, id);
-	if (!found || found->state != State::Finalizing) {
+	if (_pendingQuitting || !found || found->state != State::Finalizing) {
 		return;
 	}
 	const auto job = *found;
 	auto &data = sessionData(session);
 	data.pendingRuntime[id].active = nullptr;
+	if (job.queue && !session->downloader().managedHasRequests(id)) {
+		releaseManagedPermit(session, id);
+	}
 	if (!hasCompletedPending(session, job)) {
 		data.downloaded.push_back({
 			.download = { job.document, DownloadType::Document },
@@ -2574,14 +3000,22 @@ void DownloadManager::completePending(not_null<Main::Session*> session, const QU
 	writePostponed(session);
 	if (!session->local().flushDownloads()) {
 		Storage::TracePendingDownload(id, "completed history commit failed");
+		Test::DownloadJobEvent(session, id, "storage_history_refused");
+		if (job.queue) {
+			pendingStorageFault(session, id, Storage::DownloadStorageIssue::Profile);
+		}
 		return;
 	}
 	Storage::TracePendingDownload(id, "completed history durable");
 	Test::DownloadJobEvent(session.get(), id, "history_committed");
 	const auto weak = base::make_weak(session.get());
 	auto done = crl::guard(this, [=](bool cleaned) {
-		if (const auto session = weak.get(); session && cleaned) {
-			erasePending(session, id);
+		if (const auto session = weak.get(); !_pendingQuitting && session && findPending(session, id)) {
+			if (cleaned) {
+				erasePending(session, id);
+			} else if (job.queue) {
+				pendingStorageFault(session, id, Storage::DownloadStorageIssue::Write);
+			}
 		}
 		Storage::TracePendingDownload(id, "publication cleanup", int(cleaned));
 	});
@@ -2598,6 +3032,9 @@ bool DownloadManager::persistentQuitPending() {
 	}
 	_pendingQuitting = true;
 	_managedRetryTimer.cancel();
+	_storageTimer.cancel();
+	_bandwidthTimer.cancel();
+	Test::DownloadDiagnosticsEvent("storage_shutdown");
 	Test::DownloadDiagnosticsEvent("admission_shutdown");
 	Test::DownloadDiagnosticsEvent("shutdown");
 	auto active = std::vector<DocumentData*>();
@@ -2609,7 +3046,7 @@ bool DownloadManager::persistentQuitPending() {
 			if (runtime.stopPublication) {
 				runtime.stopPublication->store(true);
 			}
-			if (runtime.active && runtime.active->canPauseDownload()) {
+			if (runtime.active && runtime.active->hasPersistentDownload()) {
 				active.push_back(runtime.active);
 			}
 		}
@@ -2620,6 +3057,7 @@ bool DownloadManager::persistentQuitPending() {
 	Storage::TracePendingDownload({}, "shutdown suspending jobs", int(active.size()));
 	_pendingQuitWorkers = int(active.size());
 	_pendingQuitTimer.setCallback([=] {
+		Test::DownloadDiagnosticsEvent("storage_shutdown_deadline", _pendingQuitWorkers);
 		_pendingQuitWorkers = 0;
 		Storage::TracePendingDownload({}, "shutdown checkpoint timeout");
 		Core::App().quitPreventFinished();
@@ -2627,6 +3065,7 @@ bool DownloadManager::persistentQuitPending() {
 	_pendingQuitTimer.callOnce(crl::time(1250));
 	for (const auto document : active) {
 		document->suspendPendingForQuit(crl::guard(this, [=] {
+			Test::DownloadDiagnosticsEvent("storage_shutdown_worker_done", _pendingQuitWorkers);
 			if (_pendingQuitWorkers > 0 && !--_pendingQuitWorkers) {
 				_pendingQuitTimer.cancel();
 				crl::on_main(this, [] { Core::App().quitPreventFinished(); });

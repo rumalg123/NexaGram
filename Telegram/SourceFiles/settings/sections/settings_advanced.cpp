@@ -75,6 +75,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_settings.h"
+#include "ui/widgets/fields/input_field.h"
+
+#include <array>
 
 #ifdef Q_OS_MACOS
 #include "base/platform/mac/base_confirm_quit.h"
@@ -411,6 +414,85 @@ void BuildManagedDownloadsSection(SectionBuilder &builder) {
 		.onClick = [=] { Info::Downloads::EditGlobalBandwidth(controller); },
 	});
 	builder.addDividerText(tr::lng_downloads_bandwidth_scope());
+	const auto protection = builder.addButton({
+		.id = u"advanced/download_manager_disk_protection"_q,
+		.title = tr::lng_downloads_storage_protection(),
+		.st = &st::settingsButtonNoIcon,
+		.onClick = [=] {
+			if (!settings->setDiskProtectionEnabled(!settings->diskProtectionEnabled())) {
+				failed();
+			}
+		},
+	});
+	if (protection) {
+		protection->toggleOn(values() | rpl::map([=] { return settings->diskProtectionEnabled(); }), true);
+	}
+	const auto reserveText = [](qint64 bytes) {
+		const auto mib = bytes / Storage::kStorageMiB;
+		return (mib % 1024)
+			? tr::lng_downloads_storage_mib(tr::now, lt_size, QString::number(mib))
+			: tr::lng_downloads_storage_gib(tr::now, lt_size, QString::number(mib / 1024));
+	};
+	builder.addButton({
+		.id = u"advanced/download_manager_disk_reserve"_q,
+		.title = tr::lng_downloads_storage_reserve(),
+		.st = &st::settingsButtonNoIcon,
+		.label = values() | rpl::map([=] { return reserveText(settings->minimumDownloadReserve()); }),
+		.onClick = [=] {
+			controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+				static constexpr auto presets = std::array{ 128, 256, 512, 1024, 2048, 5120, 10240 };
+				const auto current = settings->minimumDownloadReserve() / Storage::kStorageMiB;
+				auto options = std::vector<QString>();
+				for (const auto mib : presets) {
+					options.push_back(reserveText(mib * Storage::kStorageMiB));
+				}
+				options.push_back(tr::lng_downloads_storage_custom(tr::now));
+				const auto selected = ranges::find(presets, current);
+				SingleChoiceBox(box, {
+					.title = tr::lng_downloads_storage_reserve(),
+					.options = std::move(options),
+					.initialSelection = int(selected - begin(presets)),
+					.callback = crl::guard(controller, [=](int index) {
+						if (index < 0) {
+							return;
+						}
+						if (index < int(presets.size())) {
+							if (!settings->setMinimumDownloadReserve(presets[index] * Storage::kStorageMiB)) {
+								failed();
+							}
+							return;
+						}
+						crl::on_main(controller, [=] {
+							controller->show(Box([=](not_null<Ui::GenericBox*> box) {
+								box->setTitle(tr::lng_downloads_storage_reserve());
+								const auto input = box->addRow(object_ptr<Ui::InputField>(
+									box, st::settingsAddReplyField, tr::lng_downloads_storage_input(),
+									QString::number(current)));
+								input->setInputMethodHints(Qt::ImhDigitsOnly);
+								box->setFocusCallback([=] { input->setFocusFast(); });
+								input->selectAll();
+								const auto save = [=] {
+									auto ok = false;
+									const auto mib = input->getLastText().toLongLong(&ok);
+									if (!ok || mib < 128 || mib > 10240) {
+										input->showError();
+									} else if (settings->setMinimumDownloadReserve(mib * Storage::kStorageMiB)) {
+										box->closeBox();
+									} else {
+										failed();
+									}
+								};
+								input->submits() | rpl::on_next(save, input->lifetime());
+								box->addButton(tr::lng_settings_save(), save);
+								box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+							}));
+						});
+					}),
+				});
+			}));
+		},
+	});
+	builder.addDividerText(tr::lng_downloads_storage_about());
 	const auto manualButton = builder.addButton({
 		.id = u"advanced/download_manager_mode"_q,
 		.title = tr::lng_downloads_advanced_manual(),

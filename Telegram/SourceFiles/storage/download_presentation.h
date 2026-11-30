@@ -32,6 +32,7 @@ enum class DownloadStatus {
 	Queued, Held, StartupHeld, Draining, WaitingNetwork, WaitingRetry,
 	WaitingSource, WaitingCapacity, AdvancedDisabled, BandwidthLimited,
 	RefreshingReference,
+	WaitingStorage,
 };
 
 enum class DownloadFilter { All, Active, Paused, Interrupted, Failed, Completed, Queued, Held, Blocked };
@@ -81,6 +82,7 @@ enum class DownloadSaveRoute { Native, Queue, Refused };
 		return status == Status::Waiting || status == Status::StartupHeld
 			|| status == Status::WaitingNetwork || status == Status::WaitingRetry
 			|| status == Status::WaitingSource || status == Status::WaitingCapacity
+			|| status == Status::WaitingStorage
 			|| status == Status::AdvancedDisabled || status == Status::BandwidthLimited
 			|| status == Status::RefreshingReference;
 	case DownloadFilter::Interrupted:

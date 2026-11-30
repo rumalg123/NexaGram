@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_presentation.h"
 #include "storage/download_policy.h"
 #include "storage/download_scheduling.h"
+#include "storage/download_storage.h"
 #include "media/streaming/media_streaming_download_attachment.h"
 
 #include <QtCore/QCoreApplication>
@@ -1788,6 +1789,137 @@ void TestManagedRetryPersistence() {
 		"CDN acceptance requires both the exact authenticated range and matching digest");
 }
 
+void TestManagedStoragePolicy() {
+	using namespace Storage;
+	using Issue = DownloadStorageIssue;
+	const auto id = PendingDownloadId{ 1, QUuid::createUuid() };
+	const auto sameVolume = PendingDownloadId{ 2, QUuid::createUuid() };
+	const auto otherVolume = PendingDownloadId{ 1, QUuid::createUuid() };
+	const auto exact = 4 * kStorageMiB;
+	const auto unit = qint64(4096);
+	const auto full = DownloadStorageClaim(exact, 0, unit);
+	const auto half = DownloadStorageClaim(exact, exact / 2, unit);
+	Check(full == exact + kDownloadCheckpointAllowance + 4 * unit,
+		"unknown and sparse allocation require full future claim");
+	Check(full - half == exact / 2, "only measured verified allocation is credited");
+	Check(DownloadStorageClaim(4097, 4095, unit) == DownloadStorageClaim(4097, 0, unit),
+		"partial allocation unit receives no credit");
+	Check(DownloadStorageClaim(std::numeric_limits<qint64>::max(), 0, unit)
+		== std::numeric_limits<qint64>::max(), "allocation calculation saturates");
+	Check(ValidDownloadReserve(kMinDownloadReserve) && ValidDownloadReserve(kMaxDownloadReserve)
+		&& !ValidDownloadReserve(kMinDownloadReserve - 1)
+		&& !ValidDownloadReserve(kMaxDownloadReserve + 1), "reserve range");
+	Check(!DownloadStorageFits(-1, 0, 0, 0)
+		&& !DownloadStorageFits(100, 75, 25, 1), "measurement and quota boundaries");
+	Check(DownloadStorageFresh(kDownloadStorageFreshMs + 1, 1)
+		&& !DownloadStorageFresh(kDownloadStorageFreshMs + 2, 1)
+		&& !DownloadStorageFresh(1, 0) && !DownloadStorageFresh(1, 2),
+		"expired, missing and non-monotonic capacity observations are refused");
+	auto observation = DownloadStorageObservation{
+		.location = { "one", "parent", "device" },
+		.issue = Issue::None,
+		.available = kDefaultDownloadReserve + full,
+	};
+	auto ledger = DownloadStorageReservations();
+	auto lease = ledger.acquire(id, observation, full, kDefaultDownloadReserve, true);
+	Check(bool(lease) && ledger.outstanding("one") == full,
+		"exact reserve boundary admits first job");
+	Check(!ledger.acquire(id, observation, full, 0, false)
+		&& !ledger.acquire(sameVolume, observation, 1, kDefaultDownloadReserve, true),
+		"duplicates and competing accounts share the same volume reserve");
+	auto separate = observation;
+	separate.location.volume = "two";
+	auto independent = ledger.acquire(otherVolume, separate, full, kDefaultDownloadReserve, true);
+	Check(bool(independent), "separate volume admits independently");
+	auto readOnly = observation;
+	readOnly.issue = Issue::ReadOnly;
+	Check(!ledger.acquire(sameVolume, readOnly, 1, 0, false),
+		"disabling preventive policy preserves availability checks");
+	auto unverified = observation;
+	unverified.location.directory.clear();
+	Check(!ledger.acquire(sameVolume, unverified, 1, 0, false),
+		"unknown volume is fail closed");
+	ledger.adjust(id, "one", half);
+	observation.available -= full - half;
+	Check(ledger.outstanding("one") == half
+		&& !ledger.acquire(sameVolume, observation, 1, kDefaultDownloadReserve, true),
+		"capacity and physical credit offset each other after flush");
+	auto worker = lease;
+	lease.reset();
+	ledger.prune();
+	Check(ledger.busy(id) && ledger.outstanding("one") == half,
+		"worker retains the claim when the application owner releases");
+	worker.reset();
+	ledger.prune();
+	Check(!ledger.busy(id) && ledger.outstanding("one") == 0,
+		"worker settlement releases exactly once");
+	Check(!ledger.acquire(sameVolume, observation, 1, observation.available, true)
+		&& bool(ledger.acquire(sameVolume, observation, 1, 0, false)),
+		"live higher reserve blocks, disabling preventive reserve admits");
+	Check(Storage::MatchesDownloadFilter(DownloadStatus::WaitingStorage, DownloadFilter::Blocked),
+		"storage waits are shown in the blocked filter");
+}
+
+void TestManagedStorageOwnership(const QTemporaryDir &dir) {
+	using namespace Storage;
+	auto job = Job(dir, u"storage-destination.bin"_s, 1);
+	job.checkpointKey = QByteArray(32, 'k');
+	auto sink = Sink(job);
+	auto observation = ObserveDownloadStorage(job.destination, sink.stagingPath(), {}, 0, false);
+	Check(observation.issue == DownloadStorageIssue::None, "discover sandbox volume");
+	auto ledger = DownloadStorageReservations();
+	auto wrong = observation;
+	wrong.location.directory.append('!');
+	sink.setStorageLease(ledger.acquire({ 1, job.id }, wrong, 1, 0, false));
+	Check(sink.open(false) == Result::Replaced && !QFileInfo::exists(sink.stagingPath()),
+		"changed directory refuses stage creation");
+	sink.setStorageLease({});
+	sink.setStorageLease(ledger.acquire({ 1, job.id }, observation, 1, 0, false));
+	Check(sink.open(false) == Result::Ok && sink.write(0, "x") == Result::Ok
+		&& sink.checkpoint() == Result::Ok, "create authenticated stage");
+	const auto identity = sink.identity();
+	Put(job.destination, "foreign file");
+	Check(sink.publish() == Result::Collision && Read(job.destination) == "foreign file",
+		"managed publication preserves a competing destination");
+	Check(sink.suspend() == Result::Ok, "checkpoint survives a blocked publication");
+	auto mismatch = identity;
+	mismatch[0] = char(mismatch.at(0) ^ 1);
+	Check(sink.purge(mismatch) == Result::Replaced && QFileInfo::exists(sink.stagingPath()),
+		"cleanup fails closed on volume identity mismatch");
+	auto resumed = Sink(job);
+	Check(resumed.open(true, identity) == Result::Ok && resumed.committedSize() == 1,
+		"valid checkpoint survives refusal");
+	Check(resumed.cancel() == Result::Ok && Read(job.destination) == "foreign file",
+		"authenticated cleanup preserves unrelated destination");
+}
+
+void TestManagedStorageFlushFailure(const QTemporaryDir &dir) {
+	using namespace Storage;
+	auto job = Job(dir, u"storage-flush.bin"_s, 2 * kPart);
+	job.checkpointKey = QByteArray(32, 'k');
+	auto initial = Sink(job);
+	const auto payload = QByteArray(kPart, 'z');
+	Check(initial.open(false) == Result::Ok && initial.write(0, payload) == Result::Ok
+		&& initial.suspend() == Result::Ok, "flush fault baseline checkpoint");
+	const auto oldCheckpoint = Read(initial.checkpointPath());
+	const auto identity = initial.identity();
+	const auto volume = ObserveDownloadStorage(job.destination, initial.stagingPath(), identity, kPart, false);
+	auto ledger = DownloadStorageReservations();
+	auto failing = Sink(job, std::make_unique<QFile>(), [](QFileDevice &) { return false; });
+	auto lease = ledger.acquire({ 1, job.id }, volume, kPart, 0, false);
+	Check(bool(lease), "flush fault owns storage");
+	failing.setStorageLease(std::move(lease));
+	Check(failing.open(true, identity) == Result::Ok && failing.write(kPart, payload) == Result::Ok,
+		"uncheckpointed chunk can reach stage before flush refusal");
+	Check(failing.suspend() == Result::FlushFailed && failing.committedSize() == kPart
+		&& Read(initial.checkpointPath()) == oldCheckpoint,
+		"failed data flush preserves the durable bitmap and sidecar");
+	Check(!ledger.busy({ 1, job.id }), "failed flush closes the sink and releases its lease");
+	auto resumed = Sink(job);
+	Check(resumed.open(true, identity) == Result::Ok && resumed.committedSize() == kPart
+		&& resumed.cancel() == Result::Ok, "only authenticated coverage recovers after flush failure");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -1812,6 +1944,16 @@ int main(int argc, char **argv) {
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
+	TestManagedStoragePolicy();
+	TestManagedStorageOwnership(dir);
+	TestManagedStorageFlushFailure(dir);
+	if (args.size() == 2 && args[1] == u"--m7-storage-only"_s) {
+		TestFaults(dir);
+		TestRecovery(dir);
+		TestPublicationExit(dir);
+		qInfo("Managed download storage fixtures passed.");
+		return EXIT_SUCCESS;
+	}
 	TestRoundTrip(dir);
 	TestFaults(dir);
 	TestRecovery(dir);

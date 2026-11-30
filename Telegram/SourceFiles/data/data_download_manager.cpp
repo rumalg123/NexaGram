@@ -167,7 +167,8 @@ DownloadManager::DownloadManager()
 : _clearLoadingTimer([=] { clearLoading(); })
 , _pendingViewTimer([=] { flushPendingViews(); })
 , _managedRetryTimer([=] { wakeManagedDownloads(); })
-, _bandwidthTimer([=] { scheduleBandwidth(); }) {
+, _bandwidthTimer([=] { scheduleBandwidth(); })
+, _storageTimer([=] { checkManagedStorage(); }) {
 }
 
 DownloadManager::~DownloadManager() = default;
@@ -199,6 +200,7 @@ void DownloadManager::trackSession(not_null<Main::Session*> session) {
 		}
 		session->downloader().reconsiderManagedDownloads(
 			Core::App().downloadSettings().advancedQueueMode().has_value());
+		scheduleStorageChecks();
 		wakeManagedDownloads();
 	};
 	Core::App().downloadSettings().changes() | rpl::on_next(policyChanged, data.lifetime);
@@ -1513,6 +1515,7 @@ void DownloadManager::untrack(not_null<Main::Session*> session) {
 			}
 			releaseManagedPermit(session, id);
 		}
+		releaseManagedStorage(session, id, runtime);
 	}
 
 	for (const auto &entry : i->second.downloaded) {

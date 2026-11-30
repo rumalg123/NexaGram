@@ -28,6 +28,10 @@ public:
 	[[nodiscard]] bool setManagedDownloadLimit(int value);
 	[[nodiscard]] qint64 managedBandwidthLimit() const;
 	[[nodiscard]] bool setManagedBandwidthLimit(qint64 value);
+	[[nodiscard]] bool diskProtectionEnabled() const;
+	[[nodiscard]] bool setDiskProtectionEnabled(bool value);
+	[[nodiscard]] qint64 minimumDownloadReserve() const;
+	[[nodiscard]] bool setMinimumDownloadReserve(qint64 value);
 	[[nodiscard]] bool restartRequired() const;
 	[[nodiscard]] rpl::producer<> changes() const;
 

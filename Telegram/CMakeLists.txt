@@ -2157,6 +2157,8 @@ PRIVATE
     storage/download_scheduling.h
     storage/download_bandwidth.h
     storage/download_recovery.h
+    storage/download_storage.cpp
+    storage/download_storage.h
     storage/file_download.cpp
     storage/file_download.h
     storage/file_download_mtproto.cpp

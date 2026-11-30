@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "storage/download_bandwidth.h"
+#include "storage/download_storage.h"
 #include "storage/pending_downloads.h"
 
 #include <atomic>
@@ -91,12 +92,14 @@ struct PendingDownloadView {
 	int64 total = 0;
 	Storage::DownloadTransferView transfer;
 	crl::time retryUntil = 0;
+	Storage::DownloadStorageIssue storageIssue = Storage::DownloadStorageIssue::None;
 	bool canPause = false;
 	bool canResume = false;
 	bool canCancel = false;
 	std::optional<Storage::PendingDownloadQueue> queue;
 	bool managedPermit = false;
 	bool startupHeld = false;
+	bool confirmStorage = false;
 	bool queueEditable = false;
 
 	[[nodiscard]] bool allows(Storage::DownloadAction action) const {
@@ -235,6 +238,11 @@ public:
 	[[nodiscard]] bool pendingRow(not_null<const HistoryItem*> item) const;
 	void cancelPendingRow(not_null<const HistoryItem*> item);
 	[[nodiscard]] bool persistentQuitPending();
+	[[nodiscard]] std::shared_ptr<const Storage::DownloadStorageLease> managedStorageLease(
+		const Storage::PendingDownloadId &id) const;
+	[[nodiscard]] bool managedStorageBlocked(const Storage::PendingDownloadId &id) const;
+	void pendingStorageFault(not_null<Main::Session*> session, const QUuid &id,
+		Storage::DownloadStorageIssue issue);
 	void retirePending(not_null<Main::Session*> session);
 	void itemVisibilitiesUpdated(not_null<Main::Session*> session);
 
@@ -328,6 +336,16 @@ private:
 		crl::time managedRetryAt = 0;
 		quint64 managedNow = 0;
 		std::optional<Storage::DownloadStatus> lastManagedStatus;
+		Storage::DownloadStorageObservation storage;
+		Storage::DownloadVolumeLocation storageAnchor;
+		std::shared_ptr<const Storage::DownloadStorageLease> storageLease;
+		Storage::DownloadStorageIssue storageIssue = Storage::DownloadStorageIssue::None;
+		crl::time storageObserved = 0;
+		crl::time storageRetryAt = 0;
+		quint64 storageProbe = 0;
+		bool storageWanted = false;
+		bool storageReinspect = false;
+		bool storageNeedsFresh = false;
 	};
 	struct SessionData {
 		Storage::DownloadBandwidthMeter managedNetwork;
@@ -364,6 +382,14 @@ private:
 	void wakeManagedDownloads();
 	void scheduleManagedDownloads();
 	void releaseManagedPermit(not_null<Main::Session*> session, const QUuid &id);
+	void releaseManagedStorage(not_null<Main::Session*> session, const QUuid &id,
+		PendingRuntime &runtime);
+	void scheduleStorageChecks();
+	void checkManagedStorage();
+	[[nodiscard]] bool reserveManagedStorage(not_null<Main::Session*> session,
+		const Storage::PendingDownload &job, PendingRuntime &runtime, bool publication = false);
+	void updateStorageIssue(not_null<Main::Session*> session, const QUuid &id,
+		PendingRuntime &runtime, Storage::DownloadStorageIssue issue);
 	[[nodiscard]] DownloadAdmissionState managedAdmission(
 		not_null<Main::Session*> session, const Storage::PendingDownload &job,
 		const PendingRuntime &runtime) const;
@@ -470,6 +496,13 @@ private:
 	base::Timer _pendingViewTimer;
 	base::Timer _managedRetryTimer;
 	base::Timer _bandwidthTimer;
+	base::Timer _storageTimer;
+	Storage::DownloadStorageReservations _storageReservations;
+	base::flat_map<QByteArray, uint64> _storageAliases;
+	base::flat_map<QByteArray, std::pair<qint64, crl::time>> _storageCapacity;
+	base::flat_map<QByteArray, bool> _storageProbes;
+	std::optional<std::pair<bool, qint64>> _observedStoragePolicy;
+	quint64 _storageProbeSequence = 0;
 	crl::time _bandwidthWakeAt = 0;
 	bool _bandwidthSlotWake = false;
 	Storage::DownloadBandwidth _bandwidth;

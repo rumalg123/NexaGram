@@ -27,6 +27,7 @@ public:
 	[[nodiscard]] bool isPersistent() const;
 	[[nodiscard]] std::optional<DownloadTransferView> persistentTransferView() const;
 	void suspendPersistent(bool manual = true, Fn<void()> done = nullptr);
+	void preparePersistentQuit(Fn<void()> done);
 	void resumePersistent(const QByteArray &reference);
 	void stopPersistentForUnavailableSource();
 	void releasePersistentSource(

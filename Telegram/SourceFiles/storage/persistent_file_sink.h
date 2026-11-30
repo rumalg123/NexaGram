@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "storage/download_presentation.h"
+#include "storage/download_storage.h"
 
 #include <QtCore/QBitArray>
 #include <QtCore/QByteArray>
@@ -75,12 +76,20 @@ public:
 		Incomplete,
 		PublishFailed,
 		RemoveFailed,
+		Collision,
+		RegistryFailed,
+		FlushFailed,
+		PermissionDenied,
+		ReadOnly,
+		StorageFull,
 	};
 
 	explicit PersistentFileSink(
 		Job job,
-		std::unique_ptr<QFile> file = std::make_unique<QFile>());
+		std::unique_ptr<QFile> file = std::make_unique<QFile>(),
+		bool (*flushStage)(QFileDevice &) = &FlushPersistentDownloadFile);
 
+	void setStorageLease(std::shared_ptr<const DownloadStorageLease> lease);
 	[[nodiscard]] Result open(
 		bool resume,
 		QByteArrayView expectedIdentity = {},
@@ -115,11 +124,14 @@ private:
 		qint64 &verified, const std::atomic<bool> *stop);
 	void initializeCoverage();
 	[[nodiscard]] bool ownsStaging() const;
+	[[nodiscard]] bool sameStorage() const;
 	[[nodiscard]] qint64 partLength(qsizetype index) const;
 	void log(const char *action) const;
 
 	Job _job;
+	std::shared_ptr<const DownloadStorageLease> _storageLease;
 	std::unique_ptr<QFile> _file;
+	bool (*_flushStage)(QFileDevice &);
 	QString _stagingPath;
 	QByteArray _identity;
 	QByteArray _destinationIdentity;
@@ -138,5 +150,6 @@ private:
 };
 
 [[nodiscard]] DownloadIssue DownloadIssueFromSink(PersistentFileSink::Result result);
+[[nodiscard]] DownloadStorageIssue DownloadStorageIssueFromSink(PersistentFileSink::Result result);
 
 } // namespace Storage

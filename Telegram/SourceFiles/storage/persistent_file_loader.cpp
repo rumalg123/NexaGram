@@ -283,6 +283,13 @@ void PersistentFileLoader::openPersistent(bool resume) {
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	state.requests.invalidate();
 	const auto generation = state.requests.generation();
+	auto lease = state.job.queue
+		? Core::App().downloadManager().managedStorageLease({ session().uniqueId(), state.id })
+		: nullptr;
+	if (state.job.queue && !lease) {
+		failPersistent(Sink::Result::Missing);
+		return;
+	}
 	auto done = crl::guard(static_cast<FileLoader*>(this), [=](
 			Sink::Result result,
 			QByteArray identity,
@@ -302,7 +309,7 @@ void PersistentFileLoader::openPersistent(bool resume) {
 				const auto result = sink.cancel();
 				TracePendingDownload(id, "unregistered staging cleanup", int(result));
 			});
-			failPersistent(Sink::Result::CheckpointFailed);
+			failPersistent(Sink::Result::RegistryFailed);
 			return;
 		}
 		state.job.stagingIdentity = std::move(identity);
@@ -324,12 +331,13 @@ void PersistentFileLoader::openPersistent(bool resume) {
 			});
 		});
 	});
-	state.worker.with([=, cancelled = state.cancelled,
+	state.worker.with([=, cancelled = state.cancelled, lease = std::move(lease),
 			identity = state.job.stagingIdentity,
 			initializing = state.job.state == PendingState::Initializing](Sink &sink) mutable {
 		if (cancelled->load()) {
 			return;
 		}
+		sink.setStorageLease(std::move(lease));
 		const auto result = sink.open(resume, identity, !resume, initializing, cancelled.get());
 		crl::on_main([done = std::move(done), result, identity = sink.identity(),
 				present = sink.committed(), size = sink.writtenSize()]() mutable {
@@ -351,7 +359,7 @@ void PersistentFileLoader::persistentOpened(
 	auto &state = *_persistent;
 	if (!Core::App().downloadManager().updatePending(
 			&session(), state.id, PendingState::Downloading)) {
-		failPersistent(Sink::Result::CheckpointFailed);
+		failPersistent(Sink::Result::RegistryFailed);
 		return;
 	}
 	state.job.state = PendingState::Downloading;
@@ -375,7 +383,8 @@ void PersistentFileLoader::persistentOpened(
 	state.ready = state.committed = size;
 	Test::DownloadSinkProgress(&session(), state.id, 0, 0, size, size);
 	state.state = Persistent::State::Running;
-	if (Core::Quitting()) {
+	if (Core::Quitting() || (state.job.queue && Core::App().downloadManager().managedStorageBlocked(
+		{ session().uniqueId(), state.id }))) {
 		suspendPersistent(false);
 		return;
 	}
@@ -409,14 +418,16 @@ void PersistentFileLoader::suspendPersistent(bool manual, Fn<void()> finished) {
 	}
 	auto &state = *_persistent;
 	const auto intent = manual ? PendingState::Paused : PendingState::Interrupted;
-	const auto saved = Core::App().downloadManager().updatePending(&session(), state.id, intent);
+	const auto quitting = !manual && bool(finished);
+	const auto saved = !quitting
+		&& Core::App().downloadManager().updatePending(&session(), state.id, intent);
 	if (!saved && manual) {
 		if (finished) {
 			finished();
 		}
 		return;
 	}
-	if (saved) {
+	if (saved || quitting) {
 		state.job.state = intent;
 	}
 	Test::DownloadJobEvent(&session(), state.id, "sink_suspend", manual, saved);
@@ -424,33 +435,68 @@ void PersistentFileLoader::suspendPersistent(bool manual, Fn<void()> finished) {
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	stopPersistentRequests();
 	const auto generation = state.requests.generation();
-	auto done = crl::guard(static_cast<FileLoader*>(this), [=, finished = std::move(finished)](
+	auto done = crl::guard(static_cast<FileLoader*>(this), [=](
 			Sink::Result result,
 			int64 size,
 			int64 committed) {
-		if (finished) {
-			finished();
-		}
 		if (_persistent->requests.generation() != generation) {
 			return;
 		}
 		Storage::TracePendingDownload(_persistent->id, "suspend checkpoint", int(result));
-		_persistent->ready = size;
+		_persistent->ready = (result == Sink::Result::Ok) ? size : committed;
 		_persistent->committed = committed;
 		_persistent->issue = DownloadIssueFromSink(result);
+		if (!manual && _persistent->job.queue && result != Sink::Result::Ok) {
+			Core::App().downloadManager().pendingStorageFault(
+				&session(), _persistent->id, DownloadStorageIssueFromSink(result));
+		}
 		_persistent->state = (result == Sink::Result::Ok)
 			? Persistent::State::Suspended
 			: Persistent::State::Failed;
 		notifyPersistentProgress(true);
 	});
-	state.worker.with([=, cancelled = state.cancelled](Sink &sink) mutable {
+	state.worker.with([done = std::move(done), finished = std::move(finished),
+			cancelled = state.cancelled](Sink &sink) mutable {
 		if (cancelled->load()) {
+			if (finished) {
+				crl::on_main(std::move(finished));
+			}
 			return;
 		}
 		const auto result = sink.suspend();
 		crl::on_main([done = std::move(done), result,
+				finished = std::move(finished),
 				size = sink.writtenSize(), committed = sink.committedSize()]() mutable {
 			done(result, size, committed);
+			if (finished) {
+				finished();
+			}
+		});
+	});
+}
+
+void PersistentFileLoader::preparePersistentQuit(Fn<void()> done) {
+	if (persistentCanSuspend()) {
+		suspendPersistent(false, std::move(done));
+		return;
+	}
+	auto &state = *_persistent;
+	const auto opening = state.state == Persistent::State::Opening;
+	const auto publishing = state.state == Persistent::State::Publishing;
+	if (opening || publishing) {
+		state.cancelled->store(true);
+		stopPersistentRequests();
+	}
+	state.worker.with([done = std::move(done), opening, publishing,
+			unregistered = state.job.stagingIdentity.isEmpty()](Sink &sink) mutable {
+		const auto result = (opening || publishing)
+			? ((opening && unregistered) ? sink.cancel() : sink.suspend())
+			: Sink::Result::Ok;
+		crl::on_main([result, done = std::move(done)]() mutable {
+			if (result != Sink::Result::Ok) {
+				Test::DownloadDiagnosticsEvent("storage_shutdown_checkpoint", int(result));
+			}
+			done();
 		});
 	});
 }
@@ -492,25 +538,46 @@ void PersistentFileLoader::failPersistent(Sink::Result result) {
 	auto &state = *_persistent;
 	Test::DownloadJobEvent(&session(), state.id, "sink_failure", int(result));
 	stopPersistentRequests();
-	state.state = Persistent::State::Failed;
+	state.state = Persistent::State::Suspending;
 	state.issue = DownloadIssueFromSink(result);
 	auto &manager = Core::App().downloadManager();
+	const auto storageIssue = state.job.queue ? DownloadStorageIssueFromSink(result)
+		: DownloadStorageIssue::None;
+	if (storageIssue != DownloadStorageIssue::None) {
+		Test::DownloadJobEvent(&session(), state.id, "storage_sink_failure", int(result), state.committed);
+	}
+	manager.pendingStorageFault(&session(), state.id, storageIssue);
 	const auto retry = (state.job.state == PendingState::Initializing
 		|| state.job.state == PendingState::Paused
 		|| state.job.state == PendingState::Unavailable
 		|| state.job.state == PendingState::Finalizing)
 		? state.job.state
-		: PendingState::Retryable;
-	if (!manager.updatePending(&session(), state.id, retry)) {
+		: (storageIssue != DownloadStorageIssue::None ? PendingState::Interrupted
+			: PendingState::Retryable);
+	if (manager.updatePending(&session(), state.id, retry)) {
+		state.job.state = retry;
+	} else {
 		Storage::TracePendingDownload(state.id, "retry state write failed");
 	}
-	state.worker.with([cancelled = state.cancelled](Sink &sink) {
+	const auto generation = state.requests.generation();
+	auto closed = crl::guard(static_cast<FileLoader*>(this), [=](int64 committed) {
+		if (_persistent->requests.generation() != generation) {
+			return;
+		}
+		_persistent->ready = _persistent->committed = committed;
+		_persistent->state = Persistent::State::Failed;
+		notifyPersistentProgress(true);
+	});
+	state.worker.with([closed = std::move(closed), cancelled = state.cancelled](Sink &sink) mutable {
 		if (!cancelled->load()) {
 			const auto result = sink.suspend();
 			if (result != Sink::Result::Ok) {
 				qInfo() << "Persistent download could not checkpoint on failure"
 					<< int(result);
 			}
+			crl::on_main([closed = std::move(closed), committed = sink.committedSize()]() mutable {
+				closed(committed);
+			});
 		}
 	});
 	qInfo() << "Persistent download" << state.id << "failed" << int(result);
@@ -531,7 +598,7 @@ void PersistentFileLoader::publishPersistent() {
 			|| !Core::App().downloadManager().updatePending(
 				&session(), _persistent->id, PendingState::Finalizing)) {
 			failPersistent(result == Sink::Result::Ok
-				? Sink::Result::CheckpointFailed : result);
+				? Sink::Result::RegistryFailed : result);
 			return;
 		}
 		_persistent->job.state = PendingState::Finalizing;

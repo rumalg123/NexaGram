@@ -230,13 +230,20 @@ bool PublishFile(
 	const auto parentName = QDir::toNativeSeparators(directory).toStdWString();
 	const auto parent = CreateFileW(parentName.c_str(), FILE_READ_ATTRIBUTES,
 		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-		FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+		FILE_FLAG_BACKUP_SEMANTICS
+			| (IsDownloadVolumeMount(directory) ? 0 : FILE_FLAG_OPEN_REPARSE_POINT),
+		nullptr);
 	if (parent == INVALID_HANDLE_VALUE) {
 		return false;
 	}
 	const auto close = qScopeGuard([&] { CloseHandle(parent); });
 	const auto identity = Identity(file);
-	if (identity.isEmpty() || !SafePersistentDownloadPath(to) || PathIdentity(from) != identity) {
+	auto parentInfo = BY_HANDLE_FILE_INFORMATION();
+	auto fileInfo = BY_HANDLE_FILE_INFORMATION();
+	if (identity.isEmpty() || !SafePersistentDownloadPath(to) || PathIdentity(from) != identity
+		|| !GetFileInformationByHandle(parent, &parentInfo)
+		|| !GetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())), &fileInfo)
+		|| parentInfo.dwVolumeSerialNumber != fileInfo.dwVolumeSerialNumber) {
 		return false;
 	}
 	const auto target = QDir::toNativeSeparators(to).toStdWString();
@@ -344,11 +351,11 @@ bool SafePersistentDownloadPath(const QString &path) {
 		return false;
 	}
 	auto current = QFileInfo(path).absoluteFilePath();
+#ifdef Q_OS_WIN
+	const auto leaf = current;
+#endif
 	while (true) {
 		const auto info = QFileInfo(current);
-		if (info.isSymLink()) {
-			return false;
-		}
 #ifdef Q_OS_WIN
 		const auto native = QDir::toNativeSeparators(current).toStdWString();
 		const auto attributes = GetFileAttributesW(native.c_str());
@@ -357,8 +364,13 @@ bool SafePersistentDownloadPath(const QString &path) {
 			if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) {
 				return false;
 			}
-		} else if (attributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+		} else if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+			&& (current == leaf || !IsDownloadVolumeMount(current))) {
 			return false;
+		}
+		if (current.startsWith(u"//"_s) && current.count(u'/') == 3) {
+			return attributes != INVALID_FILE_ATTRIBUTES
+				&& (attributes & FILE_ATTRIBUTE_DIRECTORY);
 		}
 #else
 		struct stat entry = {};
@@ -455,11 +467,24 @@ void PersistentDownloadRequests::skipCommitted() {
 	}
 }
 
-PersistentFileSink::PersistentFileSink(Job job, std::unique_ptr<QFile> file)
+PersistentFileSink::PersistentFileSink(
+		Job job,
+		std::unique_ptr<QFile> file,
+		bool (*flushStage)(QFileDevice &))
 : _job(std::move(job))
 , _file(std::move(file))
+, _flushStage(flushStage)
 , _stagingPath(StagingPath(_job)) {
 	_file->setFileName(_stagingPath);
+}
+
+void PersistentFileSink::setStorageLease(std::shared_ptr<const DownloadStorageLease> lease) {
+	_storageLease = std::move(lease);
+}
+
+bool PersistentFileSink::sameStorage() const {
+	return !_storageLease
+		|| DownloadStorageLocation(_job.destination) == _storageLease->location;
 }
 
 auto PersistentFileSink::open(
@@ -475,7 +500,8 @@ auto PersistentFileSink::open(
 		|| _file->isOpen()) {
 		return Result::InvalidJob;
 	}
-	if (!SafePersistentDownloadPath(_stagingPath)
+	if (!sameStorage()
+		|| !SafePersistentDownloadPath(_stagingPath)
 		|| !SafePersistentDownloadPath(checkpointPath())
 		|| !SafePersistentDownloadPath(_job.destination)) {
 		return Result::Replaced;
@@ -500,11 +526,34 @@ auto PersistentFileSink::open(
 		return Result::Replaced;
 	}
 	if (!OpenFile(*_file, _stagingPath, resume ? FileAccess::Reopen : FileAccess::Create)) {
+		if (_storageLease) {
+#ifdef Q_OS_WIN
+			switch (GetLastError()) {
+			case ERROR_ACCESS_DENIED: return Result::PermissionDenied;
+			case ERROR_WRITE_PROTECT: return Result::ReadOnly;
+			case ERROR_DISK_FULL:
+			case ERROR_HANDLE_DISK_FULL:
+			case ERROR_DISK_QUOTA_EXCEEDED: return Result::StorageFull;
+			case ERROR_PATH_NOT_FOUND:
+			case ERROR_NOT_READY:
+			case ERROR_DEV_NOT_EXIST: return Result::Missing;
+			}
+#else
+			switch (errno) {
+			case EPERM:
+			case EACCES: return Result::PermissionDenied;
+			case EROFS: return Result::ReadOnly;
+			case ENOSPC:
+			case EDQUOT: return Result::StorageFull;
+			}
+#endif
+		}
 		return (resume && !info.exists()) ? Result::Missing : Result::WriteFailed;
 	}
 	const auto identity = Identity(*_file);
 	auto result = Result::Ok;
-	if (identity.isEmpty() || (!expectedIdentity.isEmpty()
+	if (identity.isEmpty() || (_storageLease && (identity.left(8) != _storageLease->location.device
+		|| !sameStorage())) || (!expectedIdentity.isEmpty()
 		&& identity != expectedIdentity)) {
 		result = Result::Replaced;
 	} else if (resume) {
@@ -531,6 +580,10 @@ auto PersistentFileSink::open(
 		}
 	}
 	if (result != Result::Ok) {
+		if (!resume && _file->isOpen() && !identity.isEmpty()
+			&& !RemoveOpened(*_file, _stagingPath)) {
+			log("could not remove rejected staging");
+		}
 		_file->close();
 	} else {
 		_created = true;
@@ -581,7 +634,8 @@ auto PersistentFileSink::write(qint64 offset, QByteArrayView bytes) -> Result {
 		return Result::SeekFailed;
 	}
 	if (_file->write(bytes.data(), bytes.size()) != bytes.size()) {
-		return Result::WriteFailed;
+		return (_storageLease && _file->error() == QFileDevice::PermissionsError)
+			? Result::PermissionDenied : Result::WriteFailed;
 	}
 	std::copy(digest.begin(), digest.end(), _digests.begin() + index * kDigestSize);
 	_written.setBit(index);
@@ -599,9 +653,12 @@ auto PersistentFileSink::checkpoint() -> Result {
 	if (PersistentDownloadPerformanceLog()) {
 		timer.start();
 	}
-	if (!_file->isOpen() || !ownsStaging() || !FlushFile(*_file)) {
+	if (!_file->isOpen() || !ownsStaging()) {
+		return _storageLease ? Result::Replaced : Result::CheckpointFailed;
+	}
+	if (!_flushStage(*_file)) {
 		log("data flush failed");
-		return Result::CheckpointFailed;
+		return _storageLease ? Result::FlushFailed : Result::CheckpointFailed;
 	}
 	const auto flushMs = timer.isValid() ? timer.elapsed() : 0;
 	auto body = QByteArray();
@@ -793,12 +850,13 @@ auto PersistentFileSink::verifyParts(
 auto PersistentFileSink::suspend() -> Result {
 	const auto result = checkpoint();
 	_file->close();
+	_storageLease.reset();
 	log("suspended");
 	return result;
 }
 
 bool PersistentFileSink::ownsStaging() const {
-	return !_identity.isEmpty() && PathIdentity(_stagingPath) == _identity;
+	return !_identity.isEmpty() && sameStorage() && PathIdentity(_stagingPath) == _identity;
 }
 
 auto PersistentFileSink::preparePublish() -> Result {
@@ -847,13 +905,15 @@ auto PersistentFileSink::publish(bool keepCheckpoint, const std::atomic<bool> *s
 	}
 #endif
 	if (!PublishFile(*_file, _stagingPath, _job.destination, stop)) {
-		return Result::PublishFailed;
+		return (_storageLease && !PersistentDownloadPathMissing(_job.destination))
+			? Result::Collision : Result::PublishFailed;
 	}
 	_file->close();
 	_published = true;
 	log((keepCheckpoint || removePublishedCheckpoint())
 		? "published"
 		: "published, checkpoint cleanup failed");
+	_storageLease.reset();
 	return Result::Ok;
 }
 
@@ -951,15 +1011,23 @@ auto PersistentFileSink::purge(QByteArrayView expectedIdentity) -> Result {
 			? Result::Ok
 			: Result::Replaced;
 	}
+	if (expectedIdentity.size() < 8
+		|| DownloadStorageLocation(_job.destination).device != expectedIdentity.first(8)) {
+		return Result::Replaced;
+	}
 	_identity = expectedIdentity.toByteArray();
 	_created = true;
 	return cancel();
 }
 
 auto PersistentFileSink::cancel() -> Result {
+	const auto release = qScopeGuard([&] { _storageLease.reset(); });
 	_file->close();
 	if (!_created || _published) {
 		return Result::Ok;
+	}
+	if (!sameStorage() || DownloadStorageLocation(_job.destination).device != _identity.left(8)) {
+		return Result::Replaced;
 	}
 	if (!PersistentDownloadPathMissing(_stagingPath)) {
 		auto file = QFile(_stagingPath);
@@ -994,9 +1062,35 @@ DownloadIssue DownloadIssueFromSink(PersistentFileSink::Result result) {
 	case Result::CheckpointFailed: return DownloadIssue::Checkpoint;
 	case Result::SeekFailed:
 	case Result::WriteFailed:
+	case Result::PermissionDenied:
+	case Result::ReadOnly:
+	case Result::StorageFull:
 	case Result::RemoveFailed: return DownloadIssue::Storage;
+	case Result::RegistryFailed: return DownloadIssue::Storage;
+	case Result::FlushFailed: return DownloadIssue::Checkpoint;
+	case Result::Collision:
 	case Result::PublishFailed: return DownloadIssue::Destination;
 	default: return DownloadIssue::Transfer;
+	}
+}
+
+DownloadStorageIssue DownloadStorageIssueFromSink(PersistentFileSink::Result result) {
+	using Result = PersistentFileSink::Result;
+	switch (result) {
+	case Result::Missing: return DownloadStorageIssue::Unavailable;
+	case Result::Replaced: return DownloadStorageIssue::Replaced;
+	case Result::PermissionDenied: return DownloadStorageIssue::Permission;
+	case Result::ReadOnly: return DownloadStorageIssue::ReadOnly;
+	case Result::StorageFull: return DownloadStorageIssue::Space;
+	case Result::RegistryFailed: return DownloadStorageIssue::Profile;
+	case Result::SeekFailed:
+	case Result::WriteFailed:
+	case Result::RemoveFailed:
+	case Result::PublishFailed: return DownloadStorageIssue::Write;
+	case Result::FlushFailed:
+	case Result::CheckpointFailed: return DownloadStorageIssue::Checkpoint;
+	case Result::Collision: return DownloadStorageIssue::Collision;
+	default: return DownloadStorageIssue::None;
 	}
 }
 

@@ -119,6 +119,9 @@ class Analysis:
         self.last_at = 0
         self.recovery = Counter()
         self.recovery_rpcs = defaultdict(Counter)
+        self.storage = defaultdict(Counter)
+        self.storage_owners = Counter()
+        self.storage_waits = Counter()
 
     def selected(self, row):
         return ((self.account is None or self.account == row.get("account"))
@@ -168,6 +171,8 @@ class Analysis:
             if event == "bandwidth_global_rate" or (selected and (
                     event.startswith("bandwidth_") or event in {"queue_rate", "job_retire"})):
                 self.observe_bandwidth(row, incomplete)
+            if selected and event.startswith("storage_"):
+                self.observe_storage(row)
             if event == "gap":
                 self.quality["dropped_observations"] += row.get("dropped", 1)
             if event != "candidate" and probe:
@@ -327,6 +332,49 @@ class Analysis:
         for key, began in list(self.bandwidth_waits.items())[:30]:
             print(f"  Bandwidth wait {key}: {began} ms, no matching end observed")
 
+    def observe_storage(self, row):
+        event = row["event"]
+        volume = row.get("value", 0)
+        aux = row.get("aux", 0)
+        if event == "storage_state":
+            self.storage_waits[volume] += 1
+            return
+        if event not in {"storage_reserve", "storage_release", "storage_observed",
+                         "storage_outstanding"} or volume <= 0:
+            return
+        stats = self.storage[volume]
+        stats[event] += 1
+        key = (volume, row.get("account", 0), row.get("job", 0))
+        if event == "storage_reserve":
+            self.storage_owners[key] += 1
+        elif event == "storage_release":
+            self.storage_owners[key] -= 1
+            stats["worker_handoffs"] += bool(aux)
+        elif event == "storage_outstanding":
+            stats["last_claim"] = aux
+            stats["peak_claim"] = max(stats["peak_claim"], aux)
+        else:
+            stats["last_available"] = aux
+
+    def print_storage(self):
+        if not self.storage and not self.storage_waits:
+            return
+        print("M7 destination storage, grouped by run-local volume alias.")
+        for volume, stats in sorted(self.storage.items()):
+            print(f"  Volume {volume}: last available {stats.get('last_available', 'unobserved')} B, "
+                  f"last claim {stats.get('last_claim', 'unobserved')} B, "
+                  f"peak observed claim {stats['peak_claim']} B, "
+                  f"{stats['storage_reserve']} scheduler acquisitions, "
+                  f"{stats['storage_release']} scheduler releases, "
+                  f"{stats['worker_handoffs']} worker handoffs.")
+        if self.storage_waits:
+            print(f"  Storage-state transitions by reason: {dict(sorted(self.storage_waits.items()))}")
+        for key, balance in sorted(self.storage_owners.items()):
+            if balance:
+                print(f"  Alias {key}: unmatched scheduler ownership balance {balance}.")
+        print("  Unmatched ownership can reflect live work, worker teardown or missing events. "
+              "It does not establish a reservation leak.")
+
     def print_report(self, minimum_ms):
         if not self.events["trace_start"]:
             print("Missing trace_start. Check that this is an M1 diagnostic log.")
@@ -394,6 +442,7 @@ class Analysis:
             print("Use the timeline to pair permits and distinguish capacity blocks from local readiness. "
                   "Missing or filtered events do not prove an imbalance.")
         self.print_bandwidth()
+        self.print_storage()
         if self.recovery:
             print("Observed recovery events:", dict(sorted(self.recovery.items())))
             owned = {key: events for key, events in self.recovery_rpcs.items()
