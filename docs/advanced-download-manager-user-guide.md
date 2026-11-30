@@ -75,6 +75,15 @@ can appear before their source chat is loaded. Use **Show in Chat** when
 source navigation becomes available. Completed files can be opened or shown
 in their folder through their usual Downloads menu.
 
+If a row reports an unidentified partial file, the client found a stage
+or checkpoint without a recorded identity. The client keeps those files
+and cannot resume them automatically. Close the application and preserve
+the profile and destination files together for recovery. A new save
+can use a different verified destination once the old queue record is
+resolved. Bulk startup
+authorization asks you to check the original destinations of stage-free
+jobs. It keeps existing Held and Paused jobs dormant.
+
 Turning Advanced mode off preserves saved queue state and verified progress.
 Already active managed files can finish. The queue stays visible, and
 ordinary new downloads use the native path. Re-enable Advanced mode to

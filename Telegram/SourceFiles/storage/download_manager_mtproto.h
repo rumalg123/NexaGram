@@ -183,6 +183,7 @@ private:
 	base::flat_map<QUuid, Managed> _managed;
 	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
 	DownloadRetryDeadlines _durableRetryDeadlines;
+	crl::time _retryPreferenceWriteAt = 0;
 	base::Timer _managedRetryTimer;
 	base::Timer _bandwidthTimer;
 	crl::time _bandwidthWakeAt = 0;

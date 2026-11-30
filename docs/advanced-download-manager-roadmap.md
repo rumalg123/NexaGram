@@ -51,7 +51,7 @@ Use the native Downloads area for queue actions, speed and ETA. Treat the
 | M5 · Limit payload and report speed | The maintainer reported successful manual testing and accepted M5. See the [engineering notes](advanced-download-manager-m5-bandwidth.md) and [Windows checks](advanced-download-manager-m5-validation-windows.md). |
 | M6 · Preserve protocol and streaming | The maintainer reported successful manual testing and accepted M6, including the video preload compatibility fix. See the [recovery design](advanced-download-manager-m6-protocol-recovery.md) and [Windows checks](advanced-download-manager-m6-validation-windows.md). |
 | M7 · Protect disk and shutdown | The maintainer reported successful manual testing and accepted per-volume reservations, storage recovery and bounded shutdown. Verify low space, drive loss, checkpoint and rename failures, cancellation, logout and restart. See the [storage design](advanced-download-manager-m7-storage-safety.md) and [Windows acceptance guide](advanced-download-manager-m7-validation-windows.md). |
-| M8 · Regression and rollout | Run existing resumable and ordinary download regression suites, profile upgrades, supported desktop platforms and comparable performance measurements. Gate rollout on fair transfers, responsive playback and sound recovery. |
+| M8 · Regression and rollout | The maintainer reported successful manual testing and accepted M8. The Unix final-name race remains a platform release blocker. See the [audit](advanced-download-manager-m8-final-audit.md), [final matrix](advanced-download-manager-m8-validation-windows.md) and [release readiness](advanced-download-manager-release-readiness.md). |
 
 M1 was tested and accepted by the maintainer. Individual build and test
 results, diagnostic captures, measurements and live configuration values
@@ -77,3 +77,7 @@ observations were not supplied.
 The maintainer reported successful M7 manual testing, accepted M7 and
 approved M8. Individual case results, crash boundaries, platform results
 and measurements were not supplied.
+
+The maintainer reported successful M8 manual testing and accepted M8.
+Individual test results, platform observations and performance measurements
+were not supplied. The Unix cleanup blocker remains open.

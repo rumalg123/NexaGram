@@ -176,17 +176,47 @@ QByteArray PathIdentity(const QString &path, bool singleLink = true) {
 #endif
 }
 
+#ifndef Q_OS_WIN
+int OpenOwnedDirectory(const QString &path) {
+	const auto name = QFile::encodeName(QFileInfo(path).absolutePath());
+	const auto directory = ::open(name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	if (directory < 0) {
+		return -1;
+	}
+	struct stat info = {};
+	if (fstat(directory, &info) || info.st_uid != geteuid()
+		|| (info.st_mode & (S_IWGRP | S_IWOTH))) {
+		::close(directory);
+		return -1;
+	}
+	return directory;
+}
+
+bool RemoveOwnedName(int directory, const QByteArray &name, const QByteArray &identity) {
+	struct stat info = {};
+	return !identity.isEmpty()
+		&& !fstatat(directory, name.constData(), &info, AT_SYMLINK_NOFOLLOW)
+		&& StatIdentity(info) == identity
+		&& ::unlinkat(directory, name.constData(), 0) == 0;
+}
+#endif
+
 bool RemoveOpened(QFile &file, const QString &path) {
 	const auto identity = Identity(file);
+#ifdef Q_OS_WIN
 	if (identity.isEmpty() || PathIdentity(path) != identity) {
 		return false;
 	}
-#ifdef Q_OS_WIN
 	auto info = FILE_DISPOSITION_INFO{ TRUE };
 	return SetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())),
 		FileDispositionInfo, &info, sizeof(info)) != 0;
 #else
-	return ::unlink(QFile::encodeName(path).constData()) == 0;
+	const auto directory = OpenOwnedDirectory(path);
+	if (directory < 0) {
+		return false;
+	}
+	const auto close = qScopeGuard([&] { ::close(directory); });
+	return RemoveOwnedName(directory, QFile::encodeName(QFileInfo(path).fileName()), identity);
 #endif
 }
 
@@ -225,10 +255,10 @@ bool PublishFile(
 		const QString &from,
 		const QString &to,
 		const std::atomic<bool> *stop = nullptr) {
-	const auto directory = QFileInfo(to).absolutePath();
 #ifdef Q_OS_WIN
+	const auto directory = QFileInfo(to).absolutePath();
 	const auto parentName = QDir::toNativeSeparators(directory).toStdWString();
-	const auto parent = CreateFileW(parentName.c_str(), FILE_READ_ATTRIBUTES,
+	const auto parent = CreateFileW(parentName.c_str(), FILE_READ_ATTRIBUTES | FILE_TRAVERSE,
 		FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
 		FILE_FLAG_BACKUP_SEMANTICS
 			| (IsDownloadVolumeMount(directory) ? 0 : FILE_FLAG_OPEN_REPARSE_POINT),
@@ -246,18 +276,19 @@ bool PublishFile(
 		|| parentInfo.dwVolumeSerialNumber != fileInfo.dwVolumeSerialNumber) {
 		return false;
 	}
-	const auto target = QDir::toNativeSeparators(to).toStdWString();
+	const auto target = QFileInfo(to).fileName().toStdWString();
 	const auto length = DWORD(target.size() * sizeof(wchar_t));
 	auto storage = QByteArray(sizeof(FILE_RENAME_INFO) + length, '\0');
 	const auto info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
+	info->RootDirectory = parent;
 	info->FileNameLength = length;
 	std::memcpy(info->FileName, target.data(), length);
 	return (!stop || !stop->load())
 		&& SetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())),
-		FileRenameInfo, info, DWORD(storage.size())) != 0;
+			FileRenameInfo, info, DWORD(storage.size())) != 0
+		&& PathIdentity(to) == identity;
 #else
-	const auto parent = ::open(QFile::encodeName(directory).constData(),
-		O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+	const auto parent = OpenOwnedDirectory(to);
 	if (parent < 0) {
 		return false;
 	}
@@ -274,16 +305,17 @@ bool PublishFile(
 		return false;
 	}
 #if defined(SYS_renameat2) && defined(RENAME_NOREPLACE)
-	return syscall(SYS_renameat2, parent, source.constData(),
+	const auto renamed = syscall(SYS_renameat2, parent, source.constData(),
 		parent, target.constData(), RENAME_NOREPLACE) == 0;
 #elif defined(Q_OS_MAC)
-	return renameatx_np(parent, source.constData(), parent, target.constData(), RENAME_EXCL) == 0;
+	const auto renamed = renameatx_np(parent, source.constData(),
+		parent, target.constData(), RENAME_EXCL) == 0;
 #else
-	if (linkat(parent, source.constData(), parent, target.constData(), 0) != 0) {
-		return false;
-	}
-	return unlinkat(parent, source.constData(), 0) == 0;
+	const auto renamed = false;
 #endif
+	return renamed
+		&& !fstatat(parent, target.constData(), &info, AT_SYMLINK_NOFOLLOW)
+		&& StatIdentity(info) == identity && PathIdentity(to) == identity;
 #endif
 }
 
@@ -506,6 +538,13 @@ auto PersistentFileSink::open(
 		|| !SafePersistentDownloadPath(_job.destination)) {
 		return Result::Replaced;
 	}
+#ifndef Q_OS_WIN
+	const auto parent = OpenOwnedDirectory(_stagingPath);
+	if (parent < 0) {
+		return Result::PermissionDenied;
+	}
+	::close(parent);
+#endif
 	if (!resume && !PersistentDownloadPathMissing(checkpointPath())) {
 		return Result::Replaced;
 	}
@@ -677,6 +716,13 @@ auto PersistentFileSink::checkpoint() -> Result {
 		} else if (_checkpointDigest.isEmpty()) {
 			return CreateCheckpoint(path, body, digest);
 		}
+#ifndef Q_OS_WIN
+		const auto parent = OpenOwnedDirectory(path);
+		if (parent < 0) {
+			return false;
+		}
+		const auto close = qScopeGuard([&] { ::close(parent); });
+#endif
 		auto file = QSaveFile(path);
 		file.setDirectWriteFallback(false);
 		return file.open(QIODevice::WriteOnly)
@@ -971,13 +1017,6 @@ auto PersistentFileSink::inspectPublished(
 	} else if (PathIdentity(_job.destination, false) != expectedIdentity) {
 		return Result::Replaced;
 	}
-#ifndef Q_OS_WIN
-	if (linked && (PathIdentity(_job.destination, false) != _identity
-		|| PathIdentity(_stagingPath, false) != _identity
-		|| ::unlink(QFile::encodeName(_stagingPath).constData()))) {
-		return Result::RemoveFailed;
-	}
-#endif
 	return Result::Ok;
 }
 

@@ -1814,13 +1814,13 @@ bool DownloadManager::hasCompletedPending(
 }
 
 void DownloadManager::scanPending() {
-	if (_pendingScanBusy || _pendingQuitting) {
+	if (_pendingQuitting || _pendingScanVolumes.full()) {
 		return;
 	}
 	for (auto &[session, data] : _sessions) {
 		for (const auto &job : data.pending.jobs) {
 			const auto i = data.pendingRuntime.find(job.file.id);
-			if (i == end(data.pendingRuntime) || i->second.inspected
+			if (i == end(data.pendingRuntime) || i->second.inspected || i->second.stopInspection
 				|| i->second.storageReinspect) {
 				continue;
 			}
@@ -1830,28 +1830,35 @@ void DownloadManager::scanPending() {
 				scheduleStorageChecks();
 				continue;
 			}
-			_pendingScanBusy = true;
+			const auto volume = i->second.storageAnchor.volume;
+			if (!_pendingScanVolumes.acquire(volume)) {
+				continue;
+			}
 			Test::DownloadJobEvent(session, job.file.id, "scan_start",
 				int(job.state), i->second.startupResume);
 			const auto stop = std::make_shared<std::atomic<bool>>(false);
-			data.stopInspection = stop;
-			data.inspecting = job.file.id;
+			i->second.stopInspection = stop;
 			const auto weak = base::make_weak(session.get());
 			const auto alreadyCompleted = job.state == State::Finalizing && hasCompletedPending(session, job);
-			auto done = crl::guard(this, [=, id = job.file.id, state = job.state](ScanResult scan) {
-				_pendingScanBusy = false;
+			auto done = crl::guard(this, [=, id = job.file.id, state = job.state,
+					identity = job.stagingIdentity, destination = job.file.destination](ScanResult scan) {
+				_pendingScanVolumes.release(volume);
 				const auto session = weak.get();
 				const auto found = session ? findPending(session, id) : nullptr;
-				if (session && _sessions.contains(session)) {
-					auto &data = sessionData(session);
-					data.stopInspection.reset();
-					data.inspecting = QUuid();
-				}
 				if (!_pendingQuitting && found) {
+					auto &runtime = sessionData(session).pendingRuntime[id];
+					if (runtime.stopInspection != stop) {
+						scanPending();
+						return;
+					}
+					runtime.stopInspection.reset();
+					if (found->stagingIdentity != identity || found->file.destination != destination) {
+						scanPending();
+						return;
+					}
 					Test::DownloadJobEvent(
 						session, id, "scan_end", int(scan.result), scan.ready);
 					const auto current = *found;
-					auto &runtime = sessionData(session).pendingRuntime[id];
 					runtime.inspected = true;
 					if (current.queue && (scan.result == Sink::Result::Replaced
 						|| scan.result == Sink::Result::WriteFailed
@@ -1898,7 +1905,9 @@ void DownloadManager::scanPending() {
 				const auto result = InspectJob(job, alreadyCompleted, automatic, *stop);
 				crl::on_main([done = std::move(done), result]() mutable { done(result); });
 			});
-			return;
+			if (_pendingScanVolumes.full()) {
+				return;
+			}
 		}
 	}
 }
@@ -1912,7 +1921,9 @@ void DownloadManager::publishRecoveredPending(
 		scanPending();
 		return;
 	}
-	_pendingScanBusy = true;
+	const auto volume = runtime.storageAnchor.volume;
+	const auto reserved = _pendingScanVolumes.acquire(volume);
+	Assert(reserved);
 	const auto weak = base::make_weak(session.get());
 	const auto stop = std::make_shared<std::atomic<bool>>(false);
 	runtime.stopPublication = stop;
@@ -1920,7 +1931,7 @@ void DownloadManager::publishRecoveredPending(
 	Storage::TracePendingDownload(job.file.id, "retrying committed publication");
 	pendingLoaderUpdated(true);
 	auto done = crl::guard(this, [=](Sink::Result result) {
-		_pendingScanBusy = false;
+		_pendingScanVolumes.release(volume);
 		const auto session = weak.get();
 		const auto current = session ? findPending(session, job.file.id) : nullptr;
 		if (current && current->state == State::Finalizing) {
@@ -2391,7 +2402,7 @@ void DownloadManager::checkManagedStorage() {
 				const auto ownedDestination = probe.finalizing && !probe.identity.isEmpty()
 					&& Storage::PersistentDownloadAliasIdentity(probe.file.destination) == probe.identity;
 				probe.result = Storage::ObserveDownloadStorage(probe.file.destination,
-					sink.stagingPath(), probe.identity, probe.acknowledged,
+					sink.stagingPath(), sink.checkpointPath(), probe.identity, probe.acknowledged,
 					probe.cancelling || ownedDestination, probe.cancelling || ownedDestination);
 			}
 			crl::on_main([probes = std::move(probes), done = std::move(done)]() mutable {
@@ -2897,9 +2908,8 @@ void DownloadManager::cancelPending(not_null<Main::Session*> session, const QUui
 	}
 	if ((job->state != State::Finalizing || (runtime.inspected && !runtime.stopPublication))
 		&& updatePending(session, jobId, State::Cancelling)) {
-		auto &data = sessionData(session);
-		if (data.inspecting == jobId && data.stopInspection) {
-			data.stopInspection->store(true);
+		if (runtime.stopInspection) {
+			runtime.stopInspection->store(true);
 		}
 		runtime.inspected = false;
 		scanPending();
@@ -3039,10 +3049,10 @@ bool DownloadManager::persistentQuitPending() {
 	Test::DownloadDiagnosticsEvent("shutdown");
 	auto active = std::vector<DocumentData*>();
 	for (const auto &[session, data] : _sessions) {
-		if (data.stopInspection) {
-			data.stopInspection->store(true);
-		}
 		for (const auto &[id, runtime] : data.pendingRuntime) {
+			if (runtime.stopInspection) {
+				runtime.stopInspection->store(true);
+			}
 			if (runtime.stopPublication) {
 				runtime.stopPublication->store(true);
 			}
@@ -3081,11 +3091,11 @@ void DownloadManager::retirePending(not_null<Main::Session*> session) {
 	if (!data.pendingLock) {
 		return;
 	}
-	if (data.stopInspection) {
-		data.stopInspection->store(true);
-	}
 	const auto active = data.pendingRuntime;
 	for (const auto &[id, runtime] : active) {
+		if (runtime.stopInspection) {
+			runtime.stopInspection->store(true);
+		}
 		if (runtime.stopPublication) {
 			runtime.stopPublication->store(true);
 		}
@@ -3115,7 +3125,8 @@ void DownloadManager::retirePending(not_null<Main::Session*> session) {
 	Storage::TracePendingDownload({}, "logout retirement durable");
 	std::erase_if(registry->jobs, [&](const Job &job) {
 		const auto i = active.find(job.file.id);
-		return i != end(active) && i->second.active;
+		return i != end(active) && (i->second.active || i->second.stopInspection
+			|| i->second.stopPublication);
 	});
 	crl::async([jobs = std::move(registry->jobs)] {
 		for (const auto &job : jobs) {

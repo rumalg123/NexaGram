@@ -10,8 +10,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QDataStream>
 #include <QtCore/QIODevice>
 
+#include <algorithm>
+#include <array>
 #include <limits>
 #include <map>
+#include <optional>
 
 namespace Storage {
 
@@ -22,6 +25,36 @@ inline constexpr auto kDownloadRetryMaximum = qint64(std::numeric_limits<int>::m
 inline constexpr auto kDownloadRetryTimerMaximum = qint64(std::numeric_limits<int>::max());
 inline constexpr auto kDownloadRetryDrain = qint64(10000);
 using DownloadRetryDeadlines = std::map<quint64, qint64>;
+
+class DownloadRecoveryLanes {
+public:
+	[[nodiscard]] bool full() const {
+		return std::none_of(begin(_volumes), end(_volumes), [](const auto &entry) { return !entry; });
+	}
+
+	[[nodiscard]] bool acquire(const QByteArray &volume) {
+		if (std::find(begin(_volumes), end(_volumes), volume) != end(_volumes)) {
+			return false;
+		}
+		const auto free = std::find(begin(_volumes), end(_volumes), std::nullopt);
+		if (free == end(_volumes)) {
+			return false;
+		}
+		*free = volume;
+		return true;
+	}
+
+	void release(const QByteArray &volume) {
+		const auto active = std::find(begin(_volumes), end(_volumes), volume);
+		if (active != end(_volumes)) {
+			active->reset();
+		}
+	}
+
+private:
+	std::array<std::optional<QByteArray>, 3> _volumes;
+
+};
 
 [[nodiscard]] constexpr bool DownloadCdnHashMatches(
 		qint64 rangeLength, qint64 receivedLength, bool digestMatches) {

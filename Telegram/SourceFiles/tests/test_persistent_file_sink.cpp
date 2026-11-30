@@ -38,6 +38,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <winioctl.h>
 #include <io.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -1865,7 +1866,8 @@ void TestManagedStorageOwnership(const QTemporaryDir &dir) {
 	auto job = Job(dir, u"storage-destination.bin"_s, 1);
 	job.checkpointKey = QByteArray(32, 'k');
 	auto sink = Sink(job);
-	auto observation = ObserveDownloadStorage(job.destination, sink.stagingPath(), {}, 0, false);
+	auto observation = ObserveDownloadStorage(
+		job.destination, sink.stagingPath(), sink.checkpointPath(), {}, 0, false);
 	Check(observation.issue == DownloadStorageIssue::None, "discover sandbox volume");
 	auto ledger = DownloadStorageReservations();
 	auto wrong = observation;
@@ -1903,7 +1905,8 @@ void TestManagedStorageFlushFailure(const QTemporaryDir &dir) {
 		&& initial.suspend() == Result::Ok, "flush fault baseline checkpoint");
 	const auto oldCheckpoint = Read(initial.checkpointPath());
 	const auto identity = initial.identity();
-	const auto volume = ObserveDownloadStorage(job.destination, initial.stagingPath(), identity, kPart, false);
+	const auto volume = ObserveDownloadStorage(
+		job.destination, initial.stagingPath(), initial.checkpointPath(), identity, kPart, false);
 	auto ledger = DownloadStorageReservations();
 	auto failing = Sink(job, std::make_unique<QFile>(), [](QFileDevice &) { return false; });
 	auto lease = ledger.acquire({ 1, job.id }, volume, kPart, 0, false);
@@ -1919,6 +1922,63 @@ void TestManagedStorageFlushFailure(const QTemporaryDir &dir) {
 	Check(resumed.open(true, identity) == Result::Ok && resumed.committedSize() == kPart
 		&& resumed.cancel() == Result::Ok, "only authenticated coverage recovers after flush failure");
 }
+
+void TestDownloadRecoveryLanes() {
+	auto lanes = Storage::DownloadRecoveryLanes();
+	Check(lanes.acquire("first") && lanes.acquire(QByteArray())
+		&& !lanes.acquire("first") && !lanes.acquire(QByteArray()),
+		"one inspection per known volume and one for unresolved volumes");
+	Check(lanes.acquire("second") && lanes.full() && !lanes.acquire("third"),
+		"an unresolved operation does not consume local recovery lanes");
+	lanes.release("not-admitted");
+	Check(lanes.full(), "unknown completion leaves active inspections intact");
+	lanes.release("first");
+	Check(lanes.acquire("third") && !lanes.acquire("second"),
+		"an independent destination progresses while another volume is stalled");
+}
+
+void TestUnregisteredDownloadArtifacts(const QTemporaryDir &dir) {
+	using namespace Storage;
+	const auto job = Job(dir, u"unregistered-destination.bin"_s, 1);
+	auto sink = Sink(job);
+	const auto sample = [&] {
+		return ObserveDownloadStorage(
+			job.destination, sink.stagingPath(), sink.checkpointPath(), {}, 0, false);
+	};
+	Check(sample().issue == DownloadStorageIssue::None, "fresh deferred job has no storage artifact");
+	Put(sink.stagingPath(), "unknown-stage");
+	Check(sample().issue == DownloadStorageIssue::Unregistered
+		&& sink.purge({}) == Result::Replaced && Read(sink.stagingPath()) == "unknown-stage",
+		"deferred stage without committed identity is preserved");
+	Check(QFile::remove(sink.stagingPath()), "remove test-owned sentinel");
+	Put(sink.checkpointPath(), "unknown-checkpoint");
+	Check(sample().issue == DownloadStorageIssue::Unregistered
+		&& sink.purge({}) == Result::Replaced
+		&& Read(sink.checkpointPath()) == "unknown-checkpoint",
+		"deferred sidecar without committed identity is preserved");
+}
+
+#ifndef Q_OS_WIN
+void TestSharedDirectoryCleanupRefusal(const QTemporaryDir &dir) {
+	const auto directory = dir.filePath(u"race-directory"_s);
+	Check(QDir().mkdir(directory), "create disposable ownership fixture directory");
+	const auto path = QFile::encodeName(directory);
+	Check(::chmod(path.constData(), 0700) == 0, "make directory private");
+	auto job = Job(dir, u"race-directory/file.bin"_s, 1);
+	auto sink = Sink(job);
+	Check(sink.open(false) == Result::Ok && sink.write(0, "x") == Result::Ok
+		&& sink.suspend() == Result::Ok, "establish authenticated artifacts");
+	const auto stage = Read(sink.stagingPath());
+	const auto checkpoint = Read(sink.checkpointPath());
+	Check(::chmod(path.constData(), 0770) == 0, "allow the fixture directory to be shared");
+	Check(sink.open(true, sink.identity()) == Result::PermissionDenied
+		&& sink.purge(sink.identity()) == Result::RemoveFailed,
+		"refuse publication or cleanup in a directory mutable by other users");
+	Check(Read(sink.stagingPath()) == stage && Read(sink.checkpointPath()) == checkpoint,
+		"refusal leaves both named artifacts intact");
+	Check(::chmod(path.constData(), 0700) == 0, "restore private fixture directory permissions");
+}
+#endif
 
 } // namespace
 
@@ -1944,6 +2004,11 @@ int main(int argc, char **argv) {
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
+	TestDownloadRecoveryLanes();
+	TestUnregisteredDownloadArtifacts(dir);
+#ifndef Q_OS_WIN
+	TestSharedDirectoryCleanupRefusal(dir);
+#endif
 	TestManagedStoragePolicy();
 	TestManagedStorageOwnership(dir);
 	TestManagedStorageFlushFailure(dir);

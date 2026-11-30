@@ -5919,7 +5919,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_storage_gib" = "{size} GiB";
 "lng_downloads_storage_waiting" = "Waiting for destination storage";
 "lng_downloads_storage_checking" = "Checking destination storage";
-"lng_downloads_storage_confirm" = "Confirm the destination before starting";
+"lng_downloads_storage_confirm" = "Confirm the original destination before starting";
+"lng_downloads_storage_confirm_startup" = "Some restored downloads have no verified partial file. Check that their original drives or folders are available before starting them.";
+"lng_downloads_storage_unregistered" = "Unidentified partial file · recovery needed";
 "lng_downloads_storage_space" = "Waiting for free disk space";
 "lng_downloads_storage_unavailable" = "Destination volume unavailable";
 "lng_downloads_storage_readonly" = "Destination is read-only";
@@ -6006,7 +6008,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_bulk_accepted" = "{result_count} accepted";
 "lng_downloads_bulk_skipped" = "{result_count} skipped";
 "lng_downloads_bulk_failed" = "{result_count} failed";
-"lng_downloads_cleanup_deferred" = "Download cancelled. Cleanup will be retried when this account is reopened.";
+"lng_downloads_cleanup_deferred" = "Download cancelled. Partial files remain until their original destination and ownership can be verified.";
 "lng_downloads_view_in_chat" = "View in chat";
 "lng_downloads_view_in_section" = "View in downloads";
 "lng_downloads_delete_sure_one" = "Do you want to delete this file?";

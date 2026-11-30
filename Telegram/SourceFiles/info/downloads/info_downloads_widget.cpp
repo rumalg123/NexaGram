@@ -306,8 +306,10 @@ private:
 			using Managed = Data::ManagedQueueAction;
 			auto held = std::vector<Id>();
 			auto restored = false;
+			auto confirmDestinations = false;
 			for (const auto &view : Core::App().downloadManager().pendingViews(_account)) {
 				restored = restored || view.startupHeld;
+				confirmDestinations = confirmDestinations || view.confirmStorage;
 				if (Data::AllowsManagedQueueAction(view, Managed::Release, true)) {
 					held.push_back(view.id);
 				}
@@ -319,8 +321,19 @@ private:
 			}
 			if (restored) {
 				_menu->addAction(tr::lng_downloads_authorize_startup(tr::now), [=] {
-					const auto count = Core::App().downloadManager().authorizeManagedStartup(_account);
-					_controller->parentController()->showToast(ActionSummary({ .accepted = count }));
+					const auto start = crl::guard(this, [=] {
+						const auto count = Core::App().downloadManager().authorizeManagedStartup(_account);
+						_controller->parentController()->showToast(ActionSummary({ .accepted = count }));
+					});
+					if (confirmDestinations) {
+						_controller->parentController()->show(Ui::MakeConfirmBox({
+							.text = tr::lng_downloads_storage_confirm_startup(),
+							.confirmed = start,
+							.confirmText = tr::lng_downloads_authorize_startup(),
+						}));
+					} else {
+						start();
+					}
 				}, &st::menuIconDownload);
 			}
 		}

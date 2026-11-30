@@ -212,6 +212,7 @@ public:
 		writePrefImpl<Type>(key, std::forward<Other>(value));
 	}
 	void clearPref(std::string_view key);
+	[[nodiscard]] bool writeDownloadRetryPreference(const QByteArray &value);
 
 	template <typename Type, typename Other = Type>
 	[[nodiscard]] Type readPref(
@@ -291,7 +292,7 @@ private:
 	void writeLocationsDelayed();
 
 	void readPrefs();
-	void writePrefs();
+	bool writePrefs(bool checked = false);
 	void writePrefsDelayed();
 
 	std::unique_ptr<Main::SessionSettings> readSessionSettings();

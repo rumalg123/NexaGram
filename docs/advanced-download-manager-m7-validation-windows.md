@@ -9,8 +9,8 @@ trigger is **unobserved**. The maintainer runs all commands and scenarios.
 
 ## Build and deterministic fixtures
 
-From the repository root in the matching Visual Studio 2022 Native Tools
-PowerShell with the existing configured `out` tree, run:
+From the repository root in the Native Tools PowerShell matching the
+existing configured `out` tree, run:
 
 ```powershell
 cmake --build out --config Debug --target Telegram
@@ -36,7 +36,7 @@ changes, quotas and shutdown timing.
    $m7Profile = Join-Path $env:TEMP 'NexaGram-M7-profile'
    New-Item -ItemType Directory -Path $m7Profile
    $env:TDESKTOP_DOWNLOAD_DIAGNOSTICS = '1'
-   & .\out\Debug\Telegram.exe -many -workdir "$m7Profile"
+   & .\out\Debug\NexaGram.exe -many -workdir "$m7Profile"
    ```
 
 2. Enable Resumable Downloads and restart the isolated profile if

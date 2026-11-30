@@ -47,7 +47,9 @@ FLOOD_PREMIUM_WAIT for managed work use a bounded encrypted account
 preference with wall-clock expiry. It restores up to 128 current document
 deadlines into the new process's monotonic clock after checking the
 authenticated account ID. The preference uses the
-existing delayed write and normal account flush. A crash before that
+existing encrypted account format. M8 checks atomic preference and
+account-map publication immediately, keeps the process-local deadline,
+and retries a refused write after five seconds. A crash before a successful
 write, an unusable wall clock or a full snapshot can leave deadline
 enforcement to the server. Ordinary transport backoff and source lookup
 timeouts are process-local. Premium notifications still come from
@@ -143,5 +145,5 @@ account preference fixtures. Existing queue, attachment, sink and integrity
 tests remain in the suite. The
 [Windows guide](advanced-download-manager-m6-validation-windows.md) covers
 deterministic faults and production observations. Telegram errors require
-natural triggers. M7 owns disk protection and shutdown durability,
-including any further work on the account preference's crash durability.
+natural triggers. M7 adds disk protection and shutdown durability.
+M8 covers checked deadline persistence and the final acceptance gates.

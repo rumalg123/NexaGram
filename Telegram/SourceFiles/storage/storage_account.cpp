@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_account.h"
 
+#include "storage/download_recovery.h"
+
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_location.h"
@@ -3997,10 +3999,15 @@ void Account::writePrefsDelayed() {
 	_writePrefsTimer.callOnce(kDelayedWriteTimeout);
 }
 
-void Account::writePrefs() {
+bool Account::writeDownloadRetryPreference(const QByteArray &value) {
+	writePrefGeneric(kDownloadRetryPref, value);
+	return writePrefs(true);
+}
+
+bool Account::writePrefs(bool checked) {
 	_writePrefsTimer.cancel();
-	if (!_prefsChanged) {
-		return;
+	if (!_prefsChanged && !checked) {
+		return true;
 	}
 	_prefsChanged = false;
 
@@ -4011,9 +4018,12 @@ void Account::writePrefs() {
 			writeMapDelayed();
 		}
 	} else {
-		if (!_prefsKey) {
+		const auto created = !_prefsKey;
+		if (created) {
 			_prefsKey = GenerateKey(_basePath);
-			writeMapQueued();
+			if (!checked) {
+				writeMapQueued();
+			}
 		}
 		quint32 size = sizeof(quint32);
 		for (const auto &[key, value] : _prefs) {
@@ -4028,9 +4038,23 @@ void Account::writePrefs() {
 			data.stream.writeRawData(value.constData(), value.size());
 		}
 
-		FileWriteDescriptor file(_prefsKey, _basePath);
+		FileWriteDescriptor file(_prefsKey, _basePath, checked, checked);
 		file.writeEncrypted(data, _localKey);
+		if (checked) {
+			if (!file.finish()) {
+				if (created) {
+					_prefsKey = 0;
+				}
+				_prefsChanged = true;
+				return false;
+			}
+			if (!writeMap(true)) {
+				_prefsChanged = true;
+				return false;
+			}
+		}
 	}
+	return true;
 }
 
 void Account::readPrefs() {

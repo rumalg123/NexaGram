@@ -23,8 +23,10 @@ restart. [Qt QSaveFile](https://doc.qt.io/qt-6/qsavefile.html) and [Qt QFileDevi
 
 Finalizing is persisted before readback and publication. The final name
 is established on the same filesystem with existing no-overwrite
-operations. Windows uses by-handle rename. Unix uses an exclusive rename
-or a same-volume link and unlink. No second full copy is reserved. If the
+operations. Windows uses by-handle rename. M8 anchors it to the validated
+directory handle. Linux and macOS use exclusive rename and verify the
+resulting identity. Existing two-link interrupted publications can be
+recognized without deleting the extra link. No second full copy is reserved. If the
 destination name is occupied, the other file stays in place. Once
 publication is recognized by identity and checkpoint validation, completed
 history is deduplicated and flushed before removing the owned sidecar and
@@ -181,8 +183,9 @@ The standalone fixtures inject capacity snapshots and wrong directory or
 device identities, and reuse short write, checkpoint refusal, readback
 corruption and publication-crash fixtures. They do not instantiate Qt's
 production scheduler or impersonate system-wide disk pressure. The
-single existing startup inspection lane can still serialize unrelated
-stage verification if a volume stalls after a successful preflight.
+M8 inspection limit is three, with one in-flight operation per known
+volume and one shared lane for unresolved volumes. Three blocked lanes
+can still delay other stage verification.
 Network shares may remain blocked when identities or quota observations
 are unavailable. The application has no independent way to cancel a
 blocked native filesystem query. M8 should test these conditions alongside
@@ -190,7 +193,9 @@ same-volume Windows recovery, account isolation, ordinary download
 regressions, replay, playback and costs of periodic observation. See the
 [Windows acceptance guide](advanced-download-manager-m7-validation-windows.md).
 
-The ownership checks are also subject to native filesystem race semantics.
-Unix name-based cleanup has a window between checking a name and unlinking
-it. Use a controlled destination folder for managed jobs. Atomic publication
-protects against a competing file at the final name.
+M8 requires an owner-controlled Unix destination directory for stage
+writes, publication and cleanup. Descriptor-relative cleanup preserves
+the parent identity and rejects replaced or multiply linked entries.
+Unix still has a window between checking and unlinking the final name
+against concurrent mutation by the same user. This remains a Unix public
+release blocker. See the [final audit](advanced-download-manager-m8-final-audit.md#risk-register).

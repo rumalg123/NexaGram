@@ -247,6 +247,7 @@ DownloadVolumeLocation DownloadStorageLocation(const QString &destination) {
 DownloadStorageObservation ObserveDownloadStorage(
 		const QString &destination,
 		const QString &stage,
+		const QString &checkpoint,
 		const QByteArray &stageIdentity,
 		qint64 acknowledged,
 		bool allowDestination,
@@ -255,7 +256,12 @@ DownloadStorageObservation ObserveDownloadStorage(
 	if (result.issue != DownloadStorageIssue::None) {
 		return result;
 	}
-	if (!stageIdentity.isEmpty()) {
+	if (stageIdentity.isEmpty()) {
+		if (!PersistentDownloadPathMissing(stage) || !PersistentDownloadPathMissing(checkpoint)) {
+			result.issue = DownloadStorageIssue::Unregistered;
+			return result;
+		}
+	} else {
 		const auto missing = PersistentDownloadPathMissing(stage);
 		if (result.location.device != stageIdentity.left(8)
 			|| (!missing && PersistentDownloadAliasIdentity(stage) != stageIdentity)) {

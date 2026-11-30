@@ -10,6 +10,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/timer.h"
 #include "base/weak_ptr.h"
 #include "storage/download_bandwidth.h"
+#include "storage/download_recovery.h"
 #include "storage/download_storage.h"
 #include "storage/pending_downloads.h"
 
@@ -314,6 +315,7 @@ private:
 		HistoryItem *row = nullptr;
 		DocumentData *active = nullptr;
 		std::shared_ptr<std::atomic<bool>> stopPublication;
+		std::shared_ptr<std::atomic<bool>> stopInspection;
 		bool inspected = false;
 		bool inspectionFailed = false;
 		bool resolve = false;
@@ -352,8 +354,6 @@ private:
 		Storage::PendingDownloadRegistry pending;
 		base::flat_map<QUuid, PendingRuntime> pendingRuntime;
 		std::shared_ptr<QLockFile> pendingLock;
-		std::shared_ptr<std::atomic<bool>> stopInspection;
-		QUuid inspecting;
 		bool pendingStorageUnavailable = false;
 		bool pendingReady = false;
 		bool pendingReadStarted = false;
@@ -513,7 +513,7 @@ private:
 	rpl::event_stream<> _pendingProgressChanged;
 	rpl::event_stream<uint64> _pendingCleanupDeferred;
 	bool _pendingViewsDirty = false;
-	bool _pendingScanBusy = false;
+	Storage::DownloadRecoveryLanes _pendingScanVolumes;
 	bool _pendingResolveBusy = false;
 	bool _pendingQuitting = false;
 	int _pendingQuitWorkers = 0;

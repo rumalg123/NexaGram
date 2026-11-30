@@ -74,6 +74,7 @@ QString StorageIssueText(Storage::DownloadStorageIssue issue) {
 	case Issue::Checkpoint: return tr::lng_downloads_issue_checkpoint(tr::now);
 	case Issue::Collision: return tr::lng_downloads_storage_collision(tr::now);
 	case Issue::Profile: return tr::lng_downloads_storage_profile(tr::now);
+	case Issue::Unregistered: return tr::lng_downloads_storage_unregistered(tr::now);
 	}
 	return {};
 }

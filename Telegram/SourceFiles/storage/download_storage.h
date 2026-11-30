@@ -39,6 +39,7 @@ enum class DownloadStorageIssue {
 	Checkpoint,
 	Collision,
 	Profile,
+	Unregistered,
 };
 
 struct DownloadVolumeLocation {
@@ -65,6 +66,7 @@ struct DownloadStorageObservation {
 [[nodiscard]] DownloadStorageObservation ObserveDownloadStorage(
 	const QString &destination,
 	const QString &stage,
+	const QString &checkpoint,
 	const QByteArray &stageIdentity,
 	qint64 acknowledged,
 	bool allowDestination,

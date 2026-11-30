@@ -632,21 +632,37 @@ void DownloadManagerMtproto::rememberManagedRetry(
 			std::erase_if(_durableRetryDeadlines, [&](const auto &entry) { return entry.second <= wall; });
 			if (_durableRetryDeadlines.contains(document) || _durableRetryDeadlines.size() < kDownloadRetryCount) {
 				auto &durable = _durableRetryDeadlines[document];
-				durable = std::max(durable, wall + (deadline - now));
-				auto &session = api().session();
-				session.local().writePref<QByteArray>(kDownloadRetryPref,
-					EncodeDownloadRetryDeadlines(session.uniqueId(), _durableRetryDeadlines));
+				const auto desired = wall + (deadline - now);
+				if (durable < desired) {
+					durable = desired;
+					if (!_retryPreferenceWriteAt) {
+						_retryPreferenceWriteAt = now;
+					}
+				}
+			} else {
+				Test::DownloadFileEvent(&api().session(), document, "managed_retry_inventory_full");
 			}
 		}
 		Test::DownloadFileEvent(&api().session(), document, "managed_retry_deadline", deadline - now, mandatory);
-		expireManagedRetryDeadlines();
 		refreshManagedRoutes();
+		expireManagedRetryDeadlines();
 	}
 }
 
 void DownloadManagerMtproto::expireManagedRetryDeadlines() {
 	const auto now = crl::now();
-	auto next = crl::time(0);
+	if (_retryPreferenceWriteAt && _retryPreferenceWriteAt <= now) {
+		const auto wall = QDateTime::currentMSecsSinceEpoch();
+		std::erase_if(_durableRetryDeadlines, [&](const auto &entry) { return entry.second <= wall; });
+		auto &session = api().session();
+		const auto saved = session.local().writeDownloadRetryPreference(
+			EncodeDownloadRetryDeadlines(session.uniqueId(), _durableRetryDeadlines));
+		_retryPreferenceWriteAt = saved ? 0 : now + 5000;
+		if (!saved) {
+			Test::DownloadDiagnosticsEvent("managed_retry_write_refused");
+		}
+	}
+	auto next = _retryPreferenceWriteAt;
 	auto expired = false;
 	for (auto i = begin(_managedRetryDeadlines); i != end(_managedRetryDeadlines);) {
 		if (i->second <= now) {
