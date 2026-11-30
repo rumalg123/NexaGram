@@ -2487,7 +2487,7 @@ base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 	auto result = base::make_unique_q<Ui::PopupMenu>(
 		parent,
 		st::popupMenuWithIcons);
-	const auto addToEnd = gsl::finally([&] {
+	const auto addMemberInfo = [&] {
 		const auto addInfoAction = [&](
 				not_null<PeerData*> by,
 				tr::phrase<lngtag_user, lngtag_date> phrase,
@@ -2552,7 +2552,7 @@ base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 				addJoinInfoAction(tr::lng_group_invite_joined_status, since);
 			}
 		}
-	});
+	};
 	if (_navigation) {
 		result->addAction(
 			(participant->isUser()
@@ -2627,6 +2627,7 @@ base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 				crl::guard(this, [=] { removeKickedWithRow(participant); }),
 				&st::menuIconDelete);
 		}
+		addMemberInfo();
 		return result;
 	}
 	if (user && _additional.canAddOrEditAdmin(user)) {
@@ -2666,6 +2667,7 @@ base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 				&st::menuIconRemove);
 		}
 	}
+	addMemberInfo();
 	return result;
 }
 
