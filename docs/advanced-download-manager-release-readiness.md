@@ -96,12 +96,60 @@ existing filters and remove a reviewed selection in one confirmed
 operation. The progress view reports individual outcomes by category and
 offers Stop Remaining.
 
+The candidate also includes three official Telegram Desktop changes.
+Pending media is stashed before passcode lock closes the send layer,
+the video editor reports missing draft sources, and armed self-destruct
+media ignores stale TTL updates.
+
+## Final combined Windows gate
+
+The official development reference advanced from
+`fca0d08b6852df2195e11db91f7a4e3be2cbc4a4` to
+`c73cc479c9fb6cb5ac2102933aebb97f5561af50` (`v7.4.7-4-gc73cc479c9`).
+The official changes are `213e039d10` (passcode lock and pending media),
+`f799b4f526` (missing video draft sources), and `c73cc479c9` (armed
+self-destruct TTL). Three edited paths overlapped NexaGram changes.
+The merge applied automatically and its staged source was reviewed.
+The integration review also placed Member Actions on the right side of
+the participant footer so Add Members retains the native left-button slot.
+Single removal in a filtered list now waits for acknowledgement before
+removing the row.
+No upstream submodule pointer or dependency pin changed.
+
+From the configured Visual Studio 18 2026 x64 tree with Qt 6.12.0, run:
+
+```powershell
+Set-Location D:\TBuild\tdesktop
+git status --short --branch
+git log -13 --oneline --graph --decorate
+git show --summary HEAD
+git merge-base --is-ancestor c73cc479c9fb6cb5ac2102933aebb97f5561af50 HEAD
+cmake --build out --config Debug --target Telegram
+cmake --build out --config Debug --target test_persistent_file_sink
+cmake --build out --config Debug --target test_bulk_member_policy
+& .\out\test_persistent_file_sink\Debug\test_persistent_file_sink.exe --m6-recovery-only
+& .\out\test_persistent_file_sink\Debug\test_persistent_file_sink.exe --m7-storage-only
+& .\out\test_persistent_file_sink\Debug\test_persistent_file_sink.exe
+& .\out\test_bulk_member_policy\Debug\test_bulk_member_policy.exe
+cmake --build out --config Release --target Telegram
+Get-Item -LiteralPath .\out\Debug\NexaGram.exe, .\out\Release\NexaGram.exe
+```
+
+Confirm exit status after each build and fixture. Run the M8 matrix and
+the disposable community guide on the merged build. Check single-member
+administration, Add Members, native downloads, Smart Select, forwarding,
+and playback. Recheck the three upstream scenarios by locking a pending
+media draft, opening a disposable draft with a missing video, and
+observing timer behavior for consenting self-destruct media fixtures.
+Record results against the final Git hash. Linux and macOS remain
+blocked by P0-U. The Windows beta awaits the combined validation.
+
 ## Signoff record
 
 | Gate | Evidence owner | Initial result |
 | --- | --- | --- |
-| M8 Windows Debug and Release builds, regression suite | Maintainer | NOT RUN |
-| Windows production acceptance and upgrade/rollback | Maintainer | NOT RUN |
+| Combined Windows Debug and Release builds, regression suites | Maintainer | NOT RUN |
+| Combined Windows production acceptance and upgrade/rollback | Maintainer | NOT RUN |
 | Performance comparison | Maintainer | NOT RUN |
 | Linux and macOS platform validation and P0-U disposition | Maintainer and engineering | BLOCKED |
 | Accepted M8 commit and `dev` integration | Maintainer approval | NOT RUN |

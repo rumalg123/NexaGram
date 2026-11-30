@@ -1408,7 +1408,7 @@ void ParticipantsBoxController::initBulkControls(not_null<PeerListBox*> box) {
 		return;
 	}
 	_bulkList = box;
-	box->addLeftButton(tr::lng_bulk_member_actions(), [=] { showBulkMenu(); });
+	box->addButton(tr::lng_bulk_member_actions(), [=] { showBulkMenu(); });
 	box->appendQueryChangedCallback([=](QString) {
 		crl::on_main(this, [=] { updateBulkSelection(); });
 	});
@@ -2789,8 +2789,12 @@ void ParticipantsBoxController::kickParticipant(not_null<PeerData*> participant)
 	}
 	const auto user = participant->asUser();
 	const auto kickFrom = _peer;
+	const auto filtered = (_memberFilter != MemberFilter::None);
 	const auto restrictedRights = _additional.restrictedRights(participant);
 	const auto removeLocal = crl::guard(this, [=] {
+		if (_peer != kickFrom) {
+			return;
+		}
 		const auto id = participant->id;
 		if (const auto row = delegate()->peerListFindRow(id.value)) {
 			delegate()->peerListRemoveRow(row);
@@ -2801,15 +2805,23 @@ void ParticipantsBoxController::kickParticipant(not_null<PeerData*> participant)
 		const auto currentRights = restrictedRights
 			? *restrictedRights
 			: ChatRestrictionsInfo();
-		removeLocal();
+		if (!filtered) {
+			removeLocal();
+		}
+		const auto done = filtered ? Fn<void(bool)>([=](bool removed) {
+			if (removed) {
+				removeLocal();
+			}
+		}) : Fn<void(bool)>();
 		auto &session = kickFrom->session();
 		if (const auto chat = kickFrom->asChat()) {
-			session.api().chatParticipants().kick(chat, participant);
+			session.api().chatParticipants().kick(chat, participant, done);
 		} else if (const auto channel = kickFrom->asChannel()) {
 			session.api().chatParticipants().kick(
 				channel,
 				participant,
-				currentRights);
+				currentRights,
+				done);
 		}
 	};
 
