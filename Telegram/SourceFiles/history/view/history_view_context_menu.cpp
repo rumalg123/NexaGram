@@ -64,6 +64,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/media/history_view_save_document_action.h"
 #include "history/view/media/history_view_web_page.h"
 #include "history/view/reactions/history_view_reactions_list.h"
+#include "settings.h"
 #include "history/view/history_view_cursor_state.h"
 #include "history/view/history_view_list_widget.h"
 #include "history/view/history_view_reaction_preview.h"

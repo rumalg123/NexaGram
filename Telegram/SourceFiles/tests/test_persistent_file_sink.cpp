@@ -2727,6 +2727,12 @@ void TestManagedRetryPersistence() {
 	Check(DecodeDownloadRetryDeadlines(EncodeDownloadRetryDeadlines(account, inventory, now),
 			account, now).value().at(0) == 90000,
 		"overflow embargo survives restart");
+	constexpr auto cacheBound = qint64(10) * 1024 * 1024;
+	constexpr auto cachedPart = qint64(128) * 1024;
+	constexpr auto cachedParts = Media::Streaming::MaxComplexPreloadParts(cacheBound, cachedPart);
+	Check(cachedParts == 79 && (cachedPart + 8) * cachedParts + 5 < cacheBound
+		&& (cachedPart + 8) * (cachedParts + 1) + 5 >= cacheBound,
+		"video preload stays under the cache bound with headers and padding");
 	Check(DownloadCdnHashMatches(13, 13, true)
 		&& !DownloadCdnHashMatches(14, 13, true)
 		&& !DownloadCdnHashMatches(13, 13, false)

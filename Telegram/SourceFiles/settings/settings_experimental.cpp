@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "settings/settings_experimental.h"
 
+#include "data/stickers/data_stickers.h"
 #include "base/options.h"
 #include "boxes/moderate_messages_box.h"
 #include "chat_helpers/stickers_list_widget.h"

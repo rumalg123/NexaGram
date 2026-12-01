@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio.h"
 #include "media/player/media_player_float.h" // Media::Player::RoundPainter.
 #include "media/player/media_player_instance.h"
+#include "main/main_session.h"
 #include "storage/localstorage.h"
 #include "ui/chat/chat_style.h"
 #include "ui/effects/voice_once_particles.h"

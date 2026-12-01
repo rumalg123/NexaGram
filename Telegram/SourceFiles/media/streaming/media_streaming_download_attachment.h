@@ -14,6 +14,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Media::Streaming {
 
+[[nodiscard]] constexpr std::int64_t MaxComplexPreloadParts(
+		std::int64_t bound,
+		std::int64_t partSize) {
+	constexpr auto field = std::int64_t(sizeof(std::uint32_t));
+	return (bound - field - 2) / (partSize + 2 * field);
+}
+
 [[nodiscard]] constexpr bool IsCompletePart(
 		std::int64_t size,
 		std::int64_t offset,

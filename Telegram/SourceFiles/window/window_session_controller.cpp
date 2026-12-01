@@ -2275,7 +2275,7 @@ void SessionController::activateFirstChatsFilter() {
 	}
 	const auto id = session().data().chatsFilters().defaultId();
 	const auto main = widget()->sessionContent();
-	if (main && !main->isMainSectionShown()) {
+	if (!GetEnhancedBool("hide_all_chats") && main && !main->isMainSectionShown()) {
 		setActiveChatsFilter(
 			id,
 			SectionShow(

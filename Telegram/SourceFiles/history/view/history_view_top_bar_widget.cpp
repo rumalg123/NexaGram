@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unixtime.h"
 #include "boxes/add_contact_box.h"
 #include "calls/calls_instance.h"
+#include "boxes/peers/edit_participants_box.h"
 #include "chat_helpers/emoji_interactions.h"
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -71,6 +72,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_peer_menu.h"
 #include "window/window_session_controller.h"
 
+#include "data/data_chat_filters.h"
 #include "styles/style_chat.h"
 #include "styles/style_dialogs.h"
 #include "styles/style_info.h"

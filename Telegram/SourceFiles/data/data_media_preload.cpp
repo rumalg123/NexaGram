@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "main/main_session.h"
 #include "main/main_session_settings.h"
+#include "media/streaming/media_streaming_download_attachment.h"
 #include "media/streaming/media_streaming_reader.h"
 #include "storage/file_download.h" // kMaxFileInMemory.
 
@@ -125,10 +126,11 @@ void VideoPreload::load() {
 	}
 	const auto prefix = ChoosePreloadPrefix(_video);
 	Assert(prefix > 0 && prefix <= _video->size);
-	const auto part = Storage::kDownloadPartSize;
-	const auto parts = (prefix + part - 1) / part;
-	for (auto i = 0; i != parts; ++i) {
-		_parts.emplace(i * part, QByteArray());
+	const auto part = int64(Storage::kDownloadPartSize);
+	const auto parts = std::min<int64>((prefix + part - 1) / part,
+		::Media::Streaming::MaxComplexPreloadParts(Storage::kMaxFileInMemory, part));
+	for (auto i = int64(0); i != parts; ++i) {
+		_parts.emplace(uint32(i * part), QByteArray());
 	}
 	addToQueue();
 }
@@ -158,8 +160,8 @@ bool VideoPreload::Can(not_null<DocumentData*> video) {
 }
 
 bool VideoPreload::readyToRequest() const {
-	const auto part = Storage::kDownloadPartSize;
-	return !_failed && (_nextRequestOffset < _parts.size() * part);
+	const auto part = int64(Storage::kDownloadPartSize);
+	return !_failed && (_nextRequestOffset < int64(_parts.size()) * part);
 }
 
 int64 VideoPreload::takeNextRequestOffset() {
@@ -174,19 +176,19 @@ bool VideoPreload::feedPart(
 		int64 offset,
 		const QByteArray &bytes,
 		bool) {
-	Expects(offset < _parts.size() * Storage::kDownloadPartSize);
+	const auto part = int64(Storage::kDownloadPartSize);
+	Expects(offset >= 0 && offset < int64(_parts.size()) * part);
 	Expects(_requestedOffsets.contains(int(offset)));
-	Expects(bytes.size() <= Storage::kDownloadPartSize);
+	Expects(bytes.size() <= part);
 
-	const auto part = Storage::kDownloadPartSize;
 	_requestedOffsets.remove(int(offset));
-	_parts[offset] = bytes;
-	if ((_nextRequestOffset + part >= _parts.size() * part)
+	_parts[uint32(offset)] = bytes;
+	if ((_nextRequestOffset + part >= int64(_parts.size()) * part)
 		&& _requestedOffsets.empty()) {
 		_finished = true;
 		removeFromQueue();
 		auto result = ::Media::Streaming::SerializeComplexPartsMap(_parts);
-		if (result.size() == _full) {
+		if (result.size() == _full || !(result.size() % part)) {
 			// Make sure it is parsed as a complex map.
 			result.push_back(char(0));
 		}

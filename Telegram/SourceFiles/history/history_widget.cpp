@@ -171,6 +171,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "support/support_helper.h"
 #include "support/support_preload.h"
 #include "tgw/tgw_scroll.h"
+#include "base/options.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/boxes/report_box_graphics.h"
 #include "ui/chat/attach/attach_prepare.h"
