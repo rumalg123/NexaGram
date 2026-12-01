@@ -7,10 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "core/update_verify.h"
 
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDir>
+#include <QtCore/QFileInfo>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
+#include <QtCore/QSaveFile>
 
 extern "C" {
 #include <openssl/bio.h>
@@ -21,6 +25,7 @@ extern "C" {
 #include <openssl/x509.h>
 } // extern "C"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
@@ -861,7 +866,11 @@ std::optional<VerifiedUpdate> VerifyUpdate(
 		const std::optional<Manifest> &held,
 		const QByteArray &rootPublicKeyPem,
 		qint64 now,
-		QString *error) {
+		QString *error,
+		std::optional<Manifest> *observed) {
+	if (observed) {
+		observed->reset();
+	}
 	auto envelope = ParseEnvelope(data, error);
 	if (!envelope) {
 		return std::nullopt;
@@ -879,6 +888,9 @@ std::optional<VerifiedUpdate> VerifyUpdate(
 		error);
 	if (!carried) {
 		return std::nullopt;
+	}
+	if (observed) {
+		*observed = *carried;
 	}
 
 	auto result = VerifiedUpdate();
@@ -920,6 +932,170 @@ std::optional<VerifiedUpdate> VerifyUpdate(
 
 	result.envelope = std::move(*envelope);
 	return result;
+}
+
+std::optional<Manifest> ParseStoredUpdateManifest(
+		const QByteArray &content,
+		const QByteArray &rootPublicKeyPem,
+		QString *error) {
+	if (content.size() <= kRawSignatureSize || content.size() > kMaxStoredManifestSize) {
+		SetError(error, QStringLiteral("Bad stored update manifest size."));
+		return std::nullopt;
+	}
+	return ParseVerifiedManifest(content.mid(kRawSignatureSize),
+		content.left(kRawSignatureSize), rootPublicKeyPem, error);
+}
+
+bool WriteStoredUpdateManifest(
+		const QString &path,
+		const QByteArray &manifest,
+		const QByteArray &signature,
+		QString *error) {
+	if (signature.size() != kRawSignatureSize || manifest.isEmpty()
+		|| manifest.size() > kMaxManifestSize) {
+		SetError(error, QStringLiteral("Bad update manifest size."));
+		return false;
+	}
+	if (QFileInfo(path).isSymLink()) {
+		SetError(error, QStringLiteral("The update manifest path is a link."));
+		return false;
+	}
+	auto file = QSaveFile(path);
+	file.setDirectWriteFallback(false);
+	if (!file.open(QIODevice::WriteOnly)
+		|| !WriteUpdateManifestPayload(file, manifest, signature)
+		|| !file.commit()) {
+		SetError(error, file.errorString());
+		return false;
+	}
+	return true;
+}
+
+bool WriteUpdateManifestPayload(
+		QIODevice &device,
+		const QByteArray &manifest,
+		const QByteArray &signature) {
+	return device.write(signature) == signature.size()
+		&& device.write(manifest) == manifest.size();
+}
+
+namespace {
+
+[[nodiscard]] bool KeepsRevocations(const Manifest &next, const Manifest &previous) {
+	return std::all_of(previous.revoked.begin(), previous.revoked.end(), [&](const auto &id) {
+		return std::find(next.revoked.begin(), next.revoked.end(), id) != next.revoked.end();
+	});
+}
+
+} // namespace
+
+UpdateTrust::UpdateTrust(
+	std::optional<Manifest> embedded,
+	std::optional<Manifest> stored,
+	bool storageReadable)
+: _current(std::move(embedded))
+, _usingEmbedded(_current.has_value()) {
+	refreshStored(std::move(stored), storageReadable);
+}
+
+void UpdateTrust::refreshStored(std::optional<Manifest> stored, bool readable) {
+	if (!readable) {
+		_storageReadable = false;
+		return;
+	} else if (!stored) {
+		_durable = _usingEmbedded;
+		return;
+	} else if (!_current) {
+		_current = std::move(stored);
+		_storageReadable = _durable = true;
+		return;
+	}
+	const auto newer = stored->version > _current->version;
+	if ((stored->version == _current->version && stored->bytes != _current->bytes)
+		|| !KeepsRevocations(newer ? *stored : *_current, newer ? *_current : *stored)) {
+		_storageReadable = false;
+		return;
+	}
+	_storageReadable = true;
+	_durable = _usingEmbedded || stored->version >= _current->version;
+	if (newer) {
+		_current = std::move(stored);
+		_usingEmbedded = false;
+	}
+}
+
+bool UpdateTrust::adopt(const Manifest &manifest, const Persist &persist, QString *error) {
+	if (_current && ((manifest.version == _current->version && manifest.bytes != _current->bytes)
+		|| (manifest.version > _current->version && !KeepsRevocations(manifest, *_current)))) {
+		SetError(error, QStringLiteral("Update manifest conflicts with held trust."));
+		return false;
+	}
+	if (!_current || manifest.version > _current->version) {
+		_current = manifest;
+		_usingEmbedded = false;
+		_durable = false;
+	}
+	if (!_storageReadable) {
+		SetError(error, QStringLiteral("Stored update trust could not be verified."));
+		return false;
+	} else if (!_durable) {
+		_durable = persist(*_current);
+		if (!_durable) {
+			SetError(error, QStringLiteral("Latest update trust could not be persisted."));
+		}
+	}
+	return _durable;
+}
+
+std::optional<VerifiedUpdate> UpdateTrust::verify(
+		const QByteArray &data, Channel build, bool beta, Target target,
+		quint64 version, const QByteArray &root, qint64 now,
+		const Persist &persist, QString *error) {
+	auto observed = std::optional<Manifest>();
+	auto verified = VerifyUpdate(data, build, beta, target, version, _current, root,
+		now, error, &observed);
+	if (observed && !adopt(*observed, persist, error)) {
+		return std::nullopt;
+	}
+	return verified;
+}
+
+std::optional<VerifiedUpdate> UpdateTrust::verifyProtected(
+		const QByteArray &data, Channel build, bool beta, Target target,
+		quint64 version, const QByteArray &root, qint64 now,
+		QByteArrayView proof, QString *error) {
+	if (!durable() || proof.size() != 2 * kSha256Size
+		|| ProtectedUpdateProof(data, *_current) != proof) {
+		SetError(error, QStringLiteral("The staged package or durable update trust changed."));
+		return std::nullopt;
+	}
+	return verify(data, build, beta, target, version, root, now,
+		[](const Manifest &) { return false; }, error);
+}
+
+const std::optional<Manifest> &UpdateTrust::current() const {
+	return _current;
+}
+
+bool UpdateTrust::durable() const {
+	return _storageReadable && _durable && _current.has_value();
+}
+
+QByteArray ProtectedUpdateProof(const QByteArray &package, const Manifest &manifest) {
+	auto hash = QCryptographicHash(QCryptographicHash::Sha256);
+	hash.addData(package);
+	hash.addData(manifest.signature);
+	return hash.result().toHex();
+}
+
+QString ProtectedUpdateManifestPath(const QString &package) {
+	const auto info = QFileInfo(package);
+	const auto parent = info.dir();
+	if (!info.isAbsolute() || info.fileName() != QStringLiteral("ready-package")
+		|| parent.dirName() != QStringLiteral("tupdates")) {
+		return {};
+	}
+	return QDir::cleanPath(parent.absoluteFilePath(QStringLiteral("../tdata/update-manifest")));
 }
 
 } // namespace Core::Updates

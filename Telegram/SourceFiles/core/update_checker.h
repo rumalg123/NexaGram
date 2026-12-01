@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include <QtCore/QByteArray>
+
 #include "mtproto/dedicated_file_loader.h"
 
 namespace Main {
@@ -65,7 +67,9 @@ enum class ReadyUpdateInstall {
 	Unpacked,
 	Protected,
 };
-[[nodiscard]] ReadyUpdateInstall prepareReadyUpdate();
+[[nodiscard]] ReadyUpdateInstall prepareReadyUpdate(QByteArray *protectedProof = nullptr);
+#else // Q_OS_MACOS || Q_OS_WIN
+[[nodiscard]] bool prepareReadyUpdate(QByteArray &protectedProof);
 #endif // Q_OS_MACOS || Q_OS_WIN
 void UpdateApplication();
 QString countAlphaVersionSignature(uint64 version);

@@ -149,11 +149,12 @@ bool Launcher::launchUpdater(UpdaterLaunch action) {
 	if (action == UpdaterLaunch::PerformUpdate) {
 		_updating = true;
 		if (!justRelaunch) {
-			if (!Core::checkReadyUpdate()) {
+			auto proof = QByteArray();
+			if (!Core::prepareReadyUpdate(proof)) {
 				ReportLaunchError(u"The pending update is no longer ready."_q);
 				return relaunchAfterUpdate(false);
 			} else if (ReadyUpdatePackagePresent(cWorkingDir())) {
-				return installProtectedUpdate();
+				return installProtectedUpdate(proof);
 			}
 		}
 	}
@@ -256,7 +257,7 @@ bool Launcher::launchUpdater(UpdaterLaunch action) {
 	return launchUpdater(UpdaterLaunch::JustRelaunch);
 }
 
-bool Launcher::installProtectedUpdate() {
+bool Launcher::installProtectedUpdate(const QByteArray &proof) {
 	auto error = QString();
 	const auto mode = GetUpdateInstallMode(cExeDir() + cExeName(), error);
 	if (mode != UpdateInstallMode::Protected) {
@@ -267,6 +268,9 @@ bool Launcher::installProtectedUpdate() {
 	}
 	const auto package = ReadyUpdatePackagePath(cWorkingDir());
 	const auto executable = [&]() -> std::optional<QString> {
+		if (!proof.isEmpty()) {
+			return ProtectedUpdateExecutable(error);
+		}
 		const auto bytes = ReadUpdatePackage(package, error);
 		return bytes
 			? ValidateProtectedUpdate(*bytes, cInstallBetaVersion(), error)
@@ -282,6 +286,9 @@ bool Launcher::installProtectedUpdate() {
 		"-installupdate",
 		package.toStdString(),
 	};
+	if (!proof.isEmpty()) {
+		command.push_back(proof.toStdString());
+	}
 	if (cInstallBetaVersion()) {
 		command.push_back("-beta");
 	}

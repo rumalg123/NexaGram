@@ -106,11 +106,20 @@ The maintainer conditionally accepted S3 based on standalone regression, benchma
 
 The [S3 validation procedure and evidence](advanced-download-manager-performance-validation.md#s3-focused-performance-validation) records the Debug comparison, regression counts and maintainer checks. The synthetic benchmark provides timing for isolated loops. GUI responsiveness, native history materialization, process memory, live transfer throughput and recovery cost require application measurements.
 
-## NexaGram findings scheduled after S3
+## S4 updater hardening
+
+| Finding | Evidence and correction | Status and remaining work |
+| --- | --- | --- |
+| T13 Updater trust persistence | Manifest adoption continued after a storage error, and trust reconstruction lost verified revocations. The fork now preserves newer trust in memory, checks durable replacement, refreshes compatible on-disk state, and verifies the signed package again at installation. Protected handoff binds the exact package bytes and durable manifest used in preflight. | Fixed but partially verified. Windows x64 Debug standalone trust, V2 verification, extraction, and updater-helper tests passed. Full application compilation, portable restart, and protected installation remain pending. A restart can only reconstruct authenticated evidence that survives or can be obtained again. |
+
+The [S4 updater report and checklist](nexagram-stabilization-s4-updater.md) describes the formats, limits, fixture results, and manual acceptance checks. The conditional S1 through S3 gates remain in force. Stable release approval remains pending.
+
+The maintainer conditionally accepted S4 based on its source and standalone evidence. T13 remains partially verified. The restart and storage-failure limits, aggregate manifest expiry policy, and pending Windows portable, Windows protected, Linux and macOS integration checks remain open. Linux and macOS public distribution remain blocked.
+
+## NexaGram findings scheduled after S4
 
 | Workstream | Findings and scope |
 | --- | --- |
-| S4 | T13 durable updater trust and revocation persistence. |
 | S5 | U01 chat-status toolbar. U02 chat-status badges. NexaGram styling and typography. |
 | S6 | U01–U05 where applicable. Download text, sizing, DPI and localization. |
 | S7 | U05 keyboard and reorder behavior. U06 Smart Select and forwarding. U07 member filters and bulk removal. |

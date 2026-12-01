@@ -61,12 +61,14 @@ void rewriteSettingsIfNeeded();
 void writeAutoupdatePrefix(const QString &prefix);
 QString readAutoupdatePrefix();
 
-void writeUpdateManifest(
+[[nodiscard]] QString updateManifestFile();
+[[nodiscard]] bool writeUpdateManifest(
 	const QByteArray &manifest,
 	const QByteArray &signature);
 [[nodiscard]] bool readUpdateManifest(
 	QByteArray *manifest,
-	QByteArray *signature);
+	QByteArray *signature,
+	bool *present = nullptr);
 
 void writeBackground(const Data::WallPaper &paper, const QImage &image);
 bool readBackground();

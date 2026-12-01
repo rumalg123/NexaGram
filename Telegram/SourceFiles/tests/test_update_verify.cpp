@@ -12,9 +12,16 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/update_keys.h"
 #include "core/update_verify.h"
 
+#include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
+#include <QtCore/QSaveFile>
+#include <QtCore/QTemporaryDir>
+
+#ifdef Q_OS_WIN
+#include <QtCore/qt_windows.h>
+#endif
 
 extern "C" {
 #include <openssl/bio.h>
@@ -349,6 +356,178 @@ void AppendLeU64(QByteArray &to, quint64 value) {
 		target);
 }
 
+class ShortManifestWriter final : public QIODevice {
+public:
+	int writes = 0;
+
+private:
+	qint64 readData(char *, qint64) override {
+		return -1;
+	}
+	qint64 writeData(const char *, qint64 size) override {
+		return (++writes == 2) ? size - 1 : size;
+	}
+};
+
+void TestDurableTrust(
+		const TestKey &root,
+		const TestKey &first,
+		const TestKey &replacement,
+		qint64 now) {
+	const auto rootPem = PublicPem(root.pair.get());
+	auto spec = ManifestSpec();
+	spec.version = 10;
+	spec.keys = { &first, &replacement };
+	spec.channels = { { "stable", { { first.id } } } };
+	const auto firstBytes = MakeManifestJson(spec);
+	const auto firstSignature = SignWith(root, firstBytes);
+	const auto embedded = ParseVerifiedManifest(firstBytes, firstSignature, rootPem);
+	Check(embedded.has_value(), "S4 synthetic embedded trust verifies");
+	if (!embedded) {
+		return;
+	}
+	const auto running = MakeUpdateVersion(5000000, 0);
+	const auto available = MakeUpdateVersion(5000001, 0);
+	const auto package = [&](const QByteArray &json, const QByteArray &signature, const TestKey &key) {
+		return BuildSignedEnvelope(Channel::Stable, available, json, signature, { &key }, "fixture");
+	};
+	const auto staged = package(firstBytes, firstSignature, first);
+	const auto originalProof = ProtectedUpdateProof(staged, *embedded);
+	auto temp = QTemporaryDir();
+	Check(temp.isValid(), "S4 isolated storage");
+	const auto path = temp.filePath("update-manifest");
+	Check(ProtectedUpdateManifestPath(temp.filePath("tupdates/ready-package"))
+		== temp.filePath("tdata/update-manifest"), "protected handoff uses the staged package's profile");
+	Check(ProtectedUpdateManifestPath(temp.filePath("ready-package")).isEmpty()
+		&& ProtectedUpdateManifestPath("tupdates/ready-package").isEmpty(),
+		"protected handoff refuses a different parent or a relative path");
+	const auto read = [&] {
+		auto file = QFile(path);
+		return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+	};
+	Check(WriteStoredUpdateManifest(path, firstBytes, firstSignature), "write initial durable trust");
+	const auto original = read();
+	Check(original == firstSignature + firstBytes, "existing detached signature and JSON encoding");
+	const auto restore = [&] {
+		return ParseStoredUpdateManifest(read(), rootPem);
+	};
+	Check(restore() && restore()->version == 10, "restart reads baseline trust");
+	auto trust = UpdateTrust(embedded, restore(), true);
+	auto writes = 0;
+	const auto persist = [&](const Manifest &manifest) {
+		++writes;
+		return WriteStoredUpdateManifest(path, manifest.bytes, manifest.signature);
+	};
+	const auto failWrite = [&](const Manifest &manifest) {
+		++writes;
+		return WriteStoredUpdateManifest(temp.filePath("missing/update-manifest"),
+			manifest.bytes, manifest.signature);
+	};
+	const auto verify = [&](const QByteArray &bytes, const UpdateTrust::Persist &writer) {
+		return trust.verify(bytes, Channel::Stable, false, kTarget, running, rootPem, now, writer);
+	};
+	Check(verify(staged, persist).has_value() && !writes, "held trust needs no duplicate write");
+	Check(trust.verifyProtected(staged, Channel::Stable, false, kTarget, running,
+		rootPem, now, originalProof).has_value(), "protected validation binds trusted bytes");
+	Check(!trust.verifyProtected(staged + 'x', Channel::Stable, false, kTarget, running,
+		rootPem, now, originalProof), "protected validation rejects package substitution");
+
+	++spec.version;
+	spec.revoked = { first.id };
+	spec.channels = { { "stable", { { replacement.id } } } };
+	const auto nextBytes = MakeManifestJson(spec);
+	const auto nextSignature = SignWith(root, nextBytes);
+	const auto next = ParseVerifiedManifest(nextBytes, nextSignature, rootPem);
+	Check(next.has_value(), "S4 successor is root signed");
+	if (!next) {
+		return;
+	}
+	const auto revoked = package(nextBytes, nextSignature, first);
+	const auto allowed = package(nextBytes, nextSignature, replacement);
+	Check(!verify(revoked, failWrite) && writes == 1, "rejected package still contributes verified revocation");
+	Check(!trust.durable() && trust.current()->version == 11, "first write failure retains in-memory trust");
+	Check(read() == original, "failed write preserves the last durable snapshot");
+	Check(!verify(staged, failWrite) && writes == 2, "old staged signer is rejected during storage failure");
+	Check(!verify(allowed, failWrite) && writes == 3, "valid new package cannot stage with volatile trust");
+	Check(!trust.verifyProtected(staged, Channel::Stable, false, kTarget, running,
+		rootPem, now, originalProof), "protected staging rejects non-durable trust");
+	Check(restore() && restore()->version == 10, "restart before recovery only has previous durable evidence");
+	auto restartBeforeCommit = UpdateTrust(embedded, restore(), true);
+	Check(restartBeforeCommit.verify(staged, Channel::Stable, false, kTarget, running,
+		rootPem, now, persist).has_value(), "restart cannot reconstruct an unrecorded revocation");
+
+	{
+		auto interrupted = QSaveFile(path);
+		interrupted.setDirectWriteFallback(false);
+		Check(interrupted.open(QIODevice::WriteOnly), "open atomic replacement for interruption fixture");
+		Check(interrupted.write(nextSignature) == nextSignature.size(), "write uncommitted prefix");
+	}
+	Check(read() == original, "interrupted write leaves previous metadata intact");
+	auto shortWrite = ShortManifestWriter();
+	Check(shortWrite.open(QIODevice::WriteOnly), "open short-write fixture");
+	Check(!WriteUpdateManifestPayload(shortWrite, nextBytes, nextSignature) && shortWrite.writes == 2,
+		"production metadata write checks the full JSON length");
+#ifdef Q_OS_WIN
+	const auto native = path.toStdWString();
+	const auto file = CreateFileW(native.c_str(), GENERIC_READ, FILE_SHARE_READ,
+		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	Check(file != INVALID_HANDLE_VALUE, "open old manifest without delete sharing");
+	if (file != INVALID_HANDLE_VALUE) {
+		Check(!WriteStoredUpdateManifest(path, nextBytes, nextSignature), "refused Windows atomic replacement is reported");
+		Check(CloseHandle(file) != FALSE, "release manifest replacement lock");
+	}
+	Check(read() == original, "locked replacement leaves previous metadata intact");
+	Check(SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE, "make isolated metadata read only");
+	Check(!WriteStoredUpdateManifest(path, nextBytes, nextSignature), "read-only replacement is reported");
+	Check(SetFileAttributesW(native.c_str(), FILE_ATTRIBUTE_NORMAL) != FALSE, "restore fixture metadata attributes");
+#endif // Q_OS_WIN
+	Check(verify(allowed, persist).has_value() && trust.durable(), "successful retry supplies durable authorization");
+	Check(writes == 4 && restore() && restore()->version == 11, "latest trust survives restart without duplicate writes");
+	Check(!verify(staged, persist) && writes == 4, "older signed package cannot roll back durable trust");
+	auto restarted = UpdateTrust(embedded, restore(), true);
+	auto peerProcess = UpdateTrust(embedded, std::nullopt, true);
+	peerProcess.refreshStored(restore(), true);
+	Check(peerProcess.durable() && peerProcess.current()->version == 11,
+		"a running verifier observes a newer durable profile snapshot");
+	peerProcess.refreshStored(embedded, true);
+	Check(!peerProcess.durable() && peerProcess.current()->version == 11,
+		"stale storage cannot replace newer in-memory trust");
+	Check(!peerProcess.verify(staged, Channel::Stable, false, kTarget, running,
+		rootPem, now, [](const Manifest &) { return false; }),
+		"verification remains closed after a stale disk refresh");
+	peerProcess.refreshStored(restore(), true);
+	Check(peerProcess.durable(), "restored matching disk state clears the persistence failure");
+	const auto nextProof = ProtectedUpdateProof(allowed, *next);
+	Check(restarted.verifyProtected(allowed, Channel::Stable, false, kTarget, running,
+		rootPem, now, nextProof).has_value(), "elevated verification uses the same persisted snapshot");
+	Check(!restarted.verifyProtected(staged, Channel::Stable, false, kTarget, running,
+		rootPem, now, originalProof), "new durable revocation invalidates an earlier handoff");
+	Check(!restartBeforeCommit.verifyProtected(allowed, Channel::Stable, false, kTarget, running,
+		rootPem, now, nextProof), "elevated verifier refuses a missing required durable snapshot");
+
+	spec.revoked.clear();
+	const auto sameVersion = MakeManifestJson(spec);
+	Check(!verify(package(sameVersion, SignWith(root, sameVersion), replacement), persist),
+		"different signed policy at the same version is refused");
+	++spec.version;
+	const auto forgetful = MakeManifestJson(spec);
+	Check(!verify(package(forgetful, SignWith(root, forgetful), replacement), persist),
+		"newer policy cannot forget a known revocation");
+	Check(!verify(package(forgetful, SignWith(first, forgetful), replacement), persist),
+		"wrong root does not change or persist trust");
+	Check(writes == 4 && trust.current()->version == 11 && trust.durable(), "invalid candidates leave durable state intact");
+	Check(!ParseStoredUpdateManifest(read().chopped(1), rootPem), "truncated durable manifest rejected");
+	auto damaged = UpdateTrust(embedded, std::nullopt, false);
+	Check(!damaged.verify(staged, Channel::Stable, false, kTarget, running, rootPem, now, persist),
+		"unreadable existing metadata does not fall back to embedded authorization");
+	Check(!damaged.adopt(*next, persist) && writes == 4,
+		"unreadable existing metadata is not overwritten by a guessed trust version");
+	damaged.refreshStored(std::nullopt, true);
+	Check(!damaged.durable(), "removing unreadable metadata does not clear a live storage fence");
+	damaged.refreshStored(restore(), true);
+	Check(damaged.durable(), "restoring authenticated metadata clears the storage fence");
+}
+
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -367,6 +546,12 @@ int main(int argc, char *argv[]) {
 
 	const auto rootPem = PublicPem(root.pair.get());
 	Check(!rootPem.isEmpty(), "root public pem");
+	if (argc == 2 && QByteArray(argv[1]) == "--s4-trust-only") {
+		TestDurableTrust(root, rl, cp, kNow);
+		std::cout << (TotalChecks - FailedChecks) << " passed, " << FailedChecks << " failed\n";
+		return FailedChecks ? 1 : 0;
+	}
+	TestDurableTrust(root, rl, cp, kNow);
 
 	auto spec = ManifestSpec();
 	spec.version = 2;
@@ -574,8 +759,10 @@ int main(int argc, char *argv[]) {
 			"beta package rejected without the beta setting");
 		Check(verify(beta, Channel::Stable, true, runningStable).has_value(),
 			"beta package accepted with the beta setting");
-		Check(verify(beta, Channel::Beta, false, runningStable).has_value(),
-			"beta package accepted on a beta build");
+		Check(!verify(beta, Channel::Beta, false, runningStable),
+			"beta package rejected after opting out on a beta build");
+		Check(verify(beta, Channel::Beta, true, runningStable).has_value(),
+			"beta package accepted with beta enabled on a beta build");
 	}
 
 	{ // Version monotonicity.

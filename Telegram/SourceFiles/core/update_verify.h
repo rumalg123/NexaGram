@@ -15,9 +15,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QByteArray>
 #include <QtCore/QString>
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
+
+class QIODevice;
 
 namespace Core::Updates {
 
@@ -71,6 +74,7 @@ struct Target {
 // The payload is the only envelope field without a tight structural cap,
 // this one matches the updater download limit.
 inline constexpr auto kMaxPayloadSize = quint32(256 * 1024 * 1024);
+inline constexpr auto kMaxStoredManifestSize = 64 + 256 * 1024;
 
 [[nodiscard]] constexpr quint64 MakeUpdateVersion(
 		quint32 base,
@@ -165,8 +169,7 @@ struct Envelope {
 	qint64 now,
 	QString *error = nullptr);
 
-// betaSet means a stable build with the install-beta option, compile-time
-// beta builds behave as if it is always set. Canary-public builds accept
+// betaSet is the install-beta option for stable and beta builds. Canary-public builds accept
 // stable/beta packages only with a strictly greater base version (dormancy
 // rescue), canary-private builds accept canary-private packages only.
 [[nodiscard]] bool ChannelPolicyAllows(
@@ -197,6 +200,55 @@ struct VerifiedUpdate {
 	const std::optional<Manifest> &held,
 	const QByteArray &rootPublicKeyPem,
 	qint64 now,
+	QString *error = nullptr,
+	std::optional<Manifest> *observed = nullptr);
+
+[[nodiscard]] std::optional<Manifest> ParseStoredUpdateManifest(
+	const QByteArray &content,
+	const QByteArray &rootPublicKeyPem,
 	QString *error = nullptr);
+[[nodiscard]] bool WriteUpdateManifestPayload(
+	QIODevice &device,
+	const QByteArray &manifest,
+	const QByteArray &signature);
+[[nodiscard]] bool WriteStoredUpdateManifest(
+	const QString &path,
+	const QByteArray &manifest,
+	const QByteArray &signature,
+	QString *error = nullptr);
+
+class UpdateTrust {
+public:
+	using Persist = std::function<bool(const Manifest &)>;
+
+	UpdateTrust(std::optional<Manifest> embedded, std::optional<Manifest> stored,
+		bool storageReadable);
+
+	void refreshStored(std::optional<Manifest> stored, bool readable);
+	[[nodiscard]] bool adopt(const Manifest &manifest, const Persist &persist,
+		QString *error = nullptr);
+	[[nodiscard]] std::optional<VerifiedUpdate> verify(
+		const QByteArray &data, Channel build, bool beta, Target target,
+		quint64 version, const QByteArray &root, qint64 now,
+		const Persist &persist, QString *error = nullptr);
+	[[nodiscard]] std::optional<VerifiedUpdate> verifyProtected(
+		const QByteArray &data, Channel build, bool beta, Target target,
+		quint64 version, const QByteArray &root, qint64 now,
+		QByteArrayView proof, QString *error = nullptr);
+	[[nodiscard]] const std::optional<Manifest> &current() const;
+	[[nodiscard]] bool durable() const;
+
+private:
+	std::optional<Manifest> _current;
+	bool _usingEmbedded = false;
+	bool _storageReadable = true;
+	bool _durable = true;
+
+};
+
+[[nodiscard]] QByteArray ProtectedUpdateProof(
+	const QByteArray &package,
+	const Manifest &manifest);
+[[nodiscard]] QString ProtectedUpdateManifestPath(const QString &package);
 
 } // namespace Core::Updates

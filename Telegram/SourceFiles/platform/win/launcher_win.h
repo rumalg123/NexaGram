@@ -29,7 +29,7 @@ private:
 	bool launch(
 		const QString &binaryPath,
 		const QStringList &argumentsList);
-	bool installProtectedUpdate();
+	bool installProtectedUpdate(const QByteArray &proof);
 	bool relaunchAfterUpdate(bool installed);
 
 	bool _updating = false;

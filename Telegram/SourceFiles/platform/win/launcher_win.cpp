@@ -193,11 +193,12 @@ bool Launcher::launchUpdater(UpdaterLaunch action) {
 	}
 	if (action == UpdaterLaunch::PerformUpdate) {
 		_updating = true;
-		switch (Core::prepareReadyUpdate()) {
+		auto proof = QByteArray();
+		switch (Core::prepareReadyUpdate(&proof)) {
 		case Core::ReadyUpdateInstall::Failed:
 			return relaunchAfterUpdate(false);
 		case Core::ReadyUpdateInstall::Protected:
-			return installProtectedUpdate();
+			return installProtectedUpdate(proof);
 		case Core::ReadyUpdateInstall::Unpacked:
 			break;
 		}
@@ -261,12 +262,13 @@ bool Launcher::launchUpdater(UpdaterLaunch action) {
 	return launch(binaryPath, argumentsList);
 }
 
-bool Launcher::installProtectedUpdate() {
+bool Launcher::installProtectedUpdate(const QByteArray &proof) {
 	const auto executable = cExeDir() + cExeName();
 	const auto package = ReadyUpdatePackagePath(cWorkingDir());
 	const auto parameters = u"-installupdate \""_q
 		+ QDir::toNativeSeparators(package)
 		+ '"'
+		+ (proof.isEmpty() ? QString() : u" "_q + QString::fromLatin1(proof))
 		+ (cInstallBetaVersion() ? u" -beta"_q : QString());
 	const auto nativeExecutable = QDir::toNativeSeparators(
 		executable).toStdWString();

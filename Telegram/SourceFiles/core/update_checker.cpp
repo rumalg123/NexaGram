@@ -41,8 +41,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QFileSystemWatcher>
+#include <QtCore/QLockFile>
 
 #include <ksandbox.h>
+
+#include <mutex>
 
 #if !defined Q_OS_WIN && !defined Q_OS_MACOS
 #include "base/platform/linux/base_linux_xdp_utilities.h"
@@ -391,13 +394,80 @@ QString FindUpdateFile() {
 	return result;
 }
 
-void AdoptManifest(const Updates::Manifest &manifest) {
+
+struct StoredUpdateTrust {
+	std::optional<Updates::Manifest> manifest;
+	bool readable = false;
+};
+
+[[nodiscard]] StoredUpdateTrust ReadStoredUpdateTrust() {
+	auto bytes = QByteArray();
+	auto signature = QByteArray();
+	auto present = false;
+	auto manifest = Local::readUpdateManifest(&bytes, &signature, &present)
+		? Updates::ParseVerifiedManifest(bytes, signature, Updates::RootPublicKeyPem())
+		: std::nullopt;
+	const auto readable = !present || manifest.has_value();
+	return { std::move(manifest), readable };
+}
+
+[[nodiscard]] Updates::UpdateTrust &RefreshForkUpdateTrust() {
+	static auto trust = Updates::UpdateTrust(Updates::ParseVerifiedManifest(
+		Updates::EmbeddedManifest(), Updates::EmbeddedManifestSignature(),
+		Updates::RootPublicKeyPem()), std::nullopt, true);
+	auto stored = ReadStoredUpdateTrust();
+	trust.refreshStored(std::move(stored.manifest), stored.readable);
+	return trust;
+}
+
+std::mutex ForkUpdateTrustMutex;
+
+[[nodiscard]] bool PersistUpdateManifest(const Updates::Manifest &manifest) {
+	return Local::writeUpdateManifest(manifest.bytes, manifest.signature);
+}
+
+[[nodiscard]] bool PersistForkUpdateManifest(const Updates::Manifest &manifest) {
+	if (UpdaterDisabled()) {
+		return false;
+	}
+	auto lock = QLockFile(Local::updateManifestFile() + u".lock"_q);
+	if (!lock.tryLock(0)) {
+		return false;
+	}
+	auto stored = ReadStoredUpdateTrust();
+	if (!stored.readable || (stored.manifest && stored.manifest->version > manifest.version)) {
+		return false;
+	}
+	auto current = Updates::UpdateTrust(std::nullopt, std::move(stored.manifest), true);
+	return current.adopt(manifest, PersistUpdateManifest);
+}
+
+[[nodiscard]] bool CurrentDurableManifest(const Updates::Manifest &manifest) {
+	if (!ForkUpdates) {
+		return true;
+	}
+	const auto lock = std::lock_guard(ForkUpdateTrustMutex);
+	const auto &trust = RefreshForkUpdateTrust();
+	return trust.durable() && trust.current()->bytes == manifest.bytes;
+}
+
+[[nodiscard]] bool AdoptManifest(const Updates::Manifest &manifest) {
+	if (ForkUpdates) {
+		const auto lock = std::lock_guard(ForkUpdateTrustMutex);
+		auto error = QString();
+		if (!RefreshForkUpdateTrust().adopt(manifest, PersistForkUpdateManifest, &error)) {
+			LOG(("Update Error: %1").arg(error));
+			return false;
+		}
+		return true;
+	}
 	const auto held = HeldManifest();
 	if (!held || manifest.version > held->version) {
 		LOG(("Update Info: Adopting manifest version %1."
 			).arg(manifest.version));
-		Local::writeUpdateManifest(manifest.bytes, manifest.signature);
+		return PersistUpdateManifest(manifest);
 	}
+	return true;
 }
 
 QString ExtractFilename(const QString &url) {
@@ -495,6 +565,17 @@ enum class ManifestAdoption {
 	// The full verification happens before any decompression, so no
 	// unauthenticated bytes ever reach the LZMA or QDataStream parsers.
 	auto error = QString();
+	if (ForkUpdates) {
+		const auto lock = std::lock_guard(ForkUpdateTrustMutex);
+		auto verified = RefreshForkUpdateTrust().verify(content, BuildUpdateChannel,
+			cInstallBetaVersion(), *target, RunningUpdateVersion(),
+			Updates::RootPublicKeyPem(), base::unixtime::now(),
+			PersistForkUpdateManifest, &error);
+		if (!verified) {
+			LOG(("Update Error: v2 update rejected: %1").arg(error));
+		}
+		return verified;
+	}
 	auto verified = Updates::VerifyUpdate(
 		content,
 		BuildUpdateChannel,
@@ -511,10 +592,14 @@ enum class ManifestAdoption {
 	}
 	if (verified->adoptManifest) {
 		if (adoption == ManifestAdoption::Immediate) {
-			AdoptManifest(verified->manifest);
+			if (!AdoptManifest(verified->manifest)) {
+				LOG(("Update Error: Could not persist the carried manifest."));
+			}
 		} else {
 			crl::on_main([manifest = verified->manifest] {
-				AdoptManifest(manifest);
+				if (!AdoptManifest(manifest)) {
+					LOG(("Update Error: Could not persist the carried manifest."));
+				}
 			});
 		}
 	}
@@ -525,7 +610,8 @@ enum class ManifestAdoption {
 [[nodiscard]] bool VerifyKeptUpdate(
 		const QByteArray &content,
 		Platform::UpdateInstallMode mode,
-		ManifestAdoption adoption) {
+		ManifestAdoption adoption,
+		QByteArray *protectedProof = nullptr) {
 	if (Updates::Zstd::IsUpdateFile(content)) {
 		if (mode != Platform::UpdateInstallMode::Writable) {
 			LOG(("Update Error: A protected install requires a signed v2 package."));
@@ -538,7 +624,8 @@ enum class ManifestAdoption {
 		}
 		return true;
 	}
-	if (!VerifyUpdateV2(content, adoption)) {
+	const auto verified = VerifyUpdateV2(content, adoption);
+	if (!verified) {
 		return false;
 	}
 #ifdef Q_OS_WIN
@@ -547,9 +634,16 @@ enum class ManifestAdoption {
 		if (!Platform::ValidateProtectedUpdate(
 				content,
 				cInstallBetaVersion(),
-				error)) {
+				error,
+				ForkUpdates ? &verified->manifest : nullptr)) {
 			LOG(("Update Error: %1").arg(error));
 			return false;
+		}
+		if (ForkUpdates && protectedProof) {
+			if (!CurrentDurableManifest(verified->manifest)) {
+				return false;
+			}
+			*protectedProof = Updates::ProtectedUpdateProof(content, verified->manifest);
 		}
 	}
 #endif // Q_OS_WIN
@@ -608,11 +702,25 @@ enum class ManifestAdoption {
 		return false;
 	}
 
+	if (!CurrentDurableManifest(verified->manifest)) {
+		LOG(("Update Error: Update trust changed during extraction."));
+		return false;
+	}
 	if (!WriteUpdateReadyFile(readyFilePath)) {
 		return false;
 	}
 	QFile(filepath).remove();
 
+	return true;
+}
+
+[[nodiscard]] bool KeepUpdatePackage(const QString &filepath) {
+	const auto ready = Platform::ReadyUpdatePackagePath(cWorkingDir());
+	QFile::remove(ready);
+	if (!QFile::rename(filepath, ready)) {
+		LOG(("Update Error: could not keep the verified update package."));
+		return false;
+	}
 	return true;
 }
 
@@ -644,13 +752,7 @@ bool UnpackUpdate(const QString &filepath) {
 	} else if (!VerifyKeptUpdate(*content, mode, ManifestAdoption::Queued)) {
 		return false;
 	}
-	const auto ready = Platform::ReadyUpdatePackagePath(cWorkingDir());
-	QFile::remove(ready);
-	if (!QFile::rename(filepath, ready)) {
-		LOG(("Update Error: could not keep the verified update package."));
-		return false;
-	}
-	return true;
+	return KeepUpdatePackage(filepath);
 #else // Q_OS_MACOS || Q_OS_WIN
 	auto error = QString();
 	const auto mode = KSandbox::isInside()
@@ -664,17 +766,27 @@ bool UnpackUpdate(const QString &filepath) {
 	if (!content) {
 		LOG(("Update Error: %1").arg(error));
 		return false;
+	}
+	const auto keptFork = ForkUpdates && !KSandbox::isInside();
+	const auto verified = keptFork && Updates::IsV2UpdateFile(*content)
+		? VerifyUpdateV2(*content, ManifestAdoption::Immediate)
+		: std::nullopt;
+	if (keptFork && !verified) {
+		return false;
 	} else if (mode == Platform::UpdateInstallMode::Protected) {
 		if (!Platform::PrepareProtectedUpdate(
 				cWorkingDir(),
 				filepath,
 				*content,
 				cInstallBetaVersion(),
-				error)) {
+				error,
+				verified ? &verified->manifest : nullptr)) {
 			LOG(("Update Error: %1").arg(error));
 			return false;
 		}
 		return true;
+	} else if (keptFork) {
+		return KeepUpdatePackage(filepath);
 	}
 	const auto &compressed = *content;
 	if (!Updates::IsV2UpdateFile(compressed)
@@ -1389,7 +1501,11 @@ void MtpChecker::parseCanaryMetadata(
 				manifestSig,
 				Updates::RootPublicKeyPem(),
 				&error)) {
-			AdoptManifest(*parsed);
+			if (!AdoptManifest(*parsed) && ForkUpdates) {
+				ClearAll();
+				fail();
+				return;
+			}
 		} else {
 			LOG(("Update Error: Bad canary metadata manifest: %1").arg(error));
 		}
@@ -2303,14 +2419,10 @@ namespace {
 
 } // namespace
 
-bool checkReadyUpdate() {
-#if defined Q_OS_MACOS || defined Q_OS_WIN
-#ifndef TDESKTOP_DISABLE_AUTOUPDATE
-	return CheckKeptUpdatePackage();
-#else // !TDESKTOP_DISABLE_AUTOUPDATE
-	return false;
-#endif // TDESKTOP_DISABLE_AUTOUPDATE
-#else // Q_OS_MACOS || Q_OS_WIN
+#if !defined Q_OS_MACOS && !defined Q_OS_WIN
+namespace {
+
+[[nodiscard]] bool CheckReadyUpdate(QByteArray *protectedProof) {
 	if (!KSandbox::isInside()) {
 		const auto packagePresent = Platform::ReadyUpdatePackagePresent(
 			cWorkingDir());
@@ -2341,15 +2453,42 @@ bool checkReadyUpdate() {
 			if (!content) {
 				return reject();
 			} else if (mode == Platform::UpdateInstallMode::Protected) {
+#ifndef TDESKTOP_DISABLE_AUTOUPDATE
+				const auto verified = ForkUpdates
+					? VerifyUpdateV2(*content, ManifestAdoption::Immediate)
+					: std::nullopt;
+				if (ForkUpdates && !verified) {
+					error = u"The protected update no longer verifies."_q;
+					return reject();
+				}
 				if (!Platform::ValidateProtectedUpdate(
 						*content,
 						cInstallBetaVersion(),
-						error)) {
+						error,
+						verified ? &verified->manifest : nullptr)) {
 					return reject();
 				}
+				if (verified && protectedProof) {
+					if (!CurrentDurableManifest(verified->manifest)) {
+						error = u"Update trust changed before the privileged handoff."_q;
+						return reject();
+					}
+					*protectedProof = Updates::ProtectedUpdateProof(*content, verified->manifest);
+				}
 				return true;
+#else // !TDESKTOP_DISABLE_AUTOUPDATE
+				error = u"Automatic updates are disabled in this build."_q;
+				return reject();
+#endif // !TDESKTOP_DISABLE_AUTOUPDATE
 			}
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
+			if (ForkUpdates && !protectedProof) {
+				if (VerifyUpdateV2(*content, ManifestAdoption::Immediate)) {
+					return true;
+				}
+				error = u"The pending signed update no longer verifies."_q;
+				return reject();
+			}
 			if (!UnpackUpdatePackage(
 					package,
 					*content,
@@ -2360,17 +2499,35 @@ bool checkReadyUpdate() {
 				return reject();
 			}
 #endif // !TDESKTOP_DISABLE_AUTOUPDATE
-		} else if (mode == Platform::UpdateInstallMode::Protected) {
-			error = u"An unpacked update cannot be installed with privilege."_q;
+		} else if (ForkUpdates || mode == Platform::UpdateInstallMode::Protected) {
+			error = ForkUpdates
+				? u"The signed package for the pending update is missing."_q
+				: u"An unpacked update cannot be installed with privilege."_q;
 			return reject();
 		}
 	}
 	return PromoteReadyUpdater();
+}
+
+} // namespace
+
+bool prepareReadyUpdate(QByteArray &protectedProof) {
+	return CheckReadyUpdate(&protectedProof);
+}
 #endif // !Q_OS_MACOS && !Q_OS_WIN
+
+bool checkReadyUpdate() {
+#if !defined Q_OS_MACOS && !defined Q_OS_WIN
+	return CheckReadyUpdate(nullptr);
+#elif !defined TDESKTOP_DISABLE_AUTOUPDATE
+	return CheckKeptUpdatePackage();
+#else // !Q_OS_MACOS && !Q_OS_WIN || !TDESKTOP_DISABLE_AUTOUPDATE
+	return false;
+#endif // !Q_OS_MACOS && !Q_OS_WIN || !TDESKTOP_DISABLE_AUTOUPDATE
 }
 
 #if defined Q_OS_MACOS || defined Q_OS_WIN
-ReadyUpdateInstall prepareReadyUpdate() {
+ReadyUpdateInstall prepareReadyUpdate(QByteArray *protectedProof) {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
 	const auto working = cWorkingDir();
 	const auto package = Platform::ReadyUpdatePackagePath(working);
@@ -2391,7 +2548,7 @@ ReadyUpdateInstall prepareReadyUpdate() {
 	}
 #ifdef Q_OS_WIN
 	if (mode == Platform::UpdateInstallMode::Protected) {
-		if (!VerifyKeptUpdate(*content, mode, ManifestAdoption::Immediate)) {
+		if (!VerifyKeptUpdate(*content, mode, ManifestAdoption::Immediate, protectedProof)) {
 			ClearAll();
 			return ReadyUpdateInstall::Failed;
 		}

@@ -393,9 +393,10 @@ bool RemoveStaging(const QString &path) {
 [[nodiscard]] std::optional<Core::Updates::VerifiedUpdate> VerifyPackage(
 		const QByteArray &bytes,
 		bool beta,
-		QString &error) {
+		QString &error,
+		const Core::Updates::Manifest *manifest = nullptr) {
 	const auto root = Core::Updates::RootPublicKeyPem();
-	const auto held = Core::Updates::ParseVerifiedManifest(
+	const auto held = manifest ? std::optional(*manifest) : Core::Updates::ParseVerifiedManifest(
 		Core::Updates::EmbeddedManifest(),
 		Core::Updates::EmbeddedManifestSignature(),
 		root,
@@ -419,6 +420,40 @@ bool RemoveStaging(const QString &path) {
 		root,
 		QDateTime::currentSecsSinceEpoch(),
 		&error);
+}
+
+[[nodiscard]] std::optional<Core::Updates::VerifiedUpdate> VerifyProtectedForkPackage(
+		const QString &package,
+		const QByteArray &content,
+		bool beta,
+		const QByteArray &proof,
+		QString &error) {
+	using namespace Core::Updates;
+	const auto path = ProtectedUpdateManifestPath(package);
+	if (path.isEmpty()) {
+		error = u"The package is not in the expected update staging directory."_q;
+		return std::nullopt;
+	}
+	const auto root = RootPublicKeyPem();
+	auto stored = std::optional<Manifest>();
+	if (GetFileAttributesW(Native(path).c_str()) != INVALID_FILE_ATTRIBUTES) {
+		const auto bytes = ReadUpdatePackage(path, error, kMaxStoredManifestSize);
+		if (!bytes || !(stored = ParseStoredUpdateManifest(*bytes, root, &error))) {
+			return std::nullopt;
+		}
+	} else if (const auto code = GetLastError(); code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) {
+		error = u"Could not read durable update trust."_q;
+		return std::nullopt;
+	}
+	auto trust = UpdateTrust(ParseVerifiedManifest(EmbeddedManifest(),
+		EmbeddedManifestSignature(), root), std::move(stored), true);
+	const auto target = TargetFromPlatformKey(Core::SignedUpdatePlatformKey(AutoUpdateKey()).toLatin1());
+	if (!target) {
+		error = u"This platform has no supported update target."_q;
+		return std::nullopt;
+	}
+	return trust.verifyProtected(content, Core::BuildUpdateChannel, beta,
+		*target, Core::RunningUpdateVersion(), root, QDateTime::currentSecsSinceEpoch(), proof, &error);
 }
 
 [[nodiscard]] bool WriteReady(const QString &directory, QString &error) {
@@ -486,7 +521,7 @@ bool RemoveStaging(const QString &path) {
 	return true;
 }
 
-[[nodiscard]] int InstallUpdate(const QString &packagePath, bool beta) {
+[[nodiscard]] int InstallUpdate(const QString &packagePath, bool beta, const QByteArray &proof) {
 	OPENSSL_no_config(); // a planted OPENSSL_CONF must not load modules
 	const auto running = RunningExecutablePath();
 	const auto executableName = QFileInfo(running).fileName();
@@ -536,7 +571,9 @@ bool RemoveStaging(const QString &path) {
 		return fail(error);
 	}
 	log.write(u"Update install: verifying the update package."_q);
-	auto verified = VerifyPackage(*bytes, beta, error);
+	auto verified = Core::ForkUpdates
+		? VerifyProtectedForkPackage(packagePath, *bytes, beta, proof, error)
+		: VerifyPackage(*bytes, beta, error);
 	bytes.reset();
 	if (!verified) {
 		return fail(error);
@@ -664,7 +701,8 @@ bool ReadyUpdatePackagePresent(const QString &workingDirectory) {
 
 std::optional<QByteArray> ReadUpdatePackage(
 		const QString &path,
-		QString &error) {
+		QString &error,
+		quint64 limit) {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
 	const auto file = OwnHandle(CreateFileW(
 		Native(path).c_str(),
@@ -684,7 +722,7 @@ std::optional<QByteArray> ReadUpdatePackage(
 		return std::nullopt;
 	}
 	const auto size = (quint64(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-	if (!size || size > MTP::AbstractDedicatedLoader::kMaxFileSize) {
+	if (!size || size > (limit ? limit : MTP::AbstractDedicatedLoader::kMaxFileSize)) {
 		error = u"The package must be nonempty and within the update size limit."_q;
 		return std::nullopt;
 	}
@@ -718,10 +756,11 @@ std::optional<QByteArray> ReadUpdatePackage(
 bool ValidateProtectedUpdate(
 		const QByteArray &bytes,
 		bool beta,
-		QString &error) {
+		QString &error,
+		const Core::Updates::Manifest *held) {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
 	return ProtectedModeSupported(error)
-		&& VerifyPackage(bytes, beta, error).has_value();
+		&& VerifyPackage(bytes, beta, error, held).has_value();
 #else // !TDESKTOP_DISABLE_AUTOUPDATE
 	error = u"Automatic updates are disabled in this build."_q;
 	return false;
@@ -745,11 +784,12 @@ std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
 		return std::nullopt;
 	}
 	base::Platform::InitDynamicLibraries();
-	if ((arguments.size() != 3 && arguments.size() != 4)
+	const auto beta = arguments.size() > 3 && arguments.back() == u"-beta"_q;
+	const auto expected = (Core::ForkUpdates ? 4 : 3) + (beta ? 1 : 0);
+	if (arguments.size() != expected
 		|| arguments[1] != u"-installupdate"_q
 		|| !QDir::isAbsolutePath(arguments[2])
-		|| arguments[2].contains(QChar(0))
-		|| (arguments.size() == 4 && arguments[3] != u"-beta"_q)) {
+		|| arguments[2].contains(QChar(0))) {
 		return 1;
 	}
 	auto error = QString();
@@ -760,7 +800,8 @@ std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
 	if (!ProcessElevated()) {
 		return 1;
 	}
-	return InstallUpdate(arguments[2], arguments.size() == 4);
+	const auto proof = Core::ForkUpdates ? arguments[3].toLatin1() : QByteArray();
+	return InstallUpdate(arguments[2], beta, proof);
 #else // !TDESKTOP_DISABLE_AUTOUPDATE
 	return 1;
 #endif // TDESKTOP_DISABLE_AUTOUPDATE

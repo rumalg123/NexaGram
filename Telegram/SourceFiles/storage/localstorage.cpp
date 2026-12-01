@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/file_location.h"
 #include "core/update_channel.h"
 #include "core/update_checker.h"
+#include "core/update_verify.h"
 #include "core/version.h"
 #include "data/data_document.h"
 #include "data/data_document_media.h"
@@ -612,42 +613,46 @@ QString updateManifestFile() {
 // the manifest JSON verbatim. The content is attacker-reachable bytes as
 // far as readers are concerned: the caller verifies it against the pinned
 // root key after reading.
-void writeUpdateManifest(
+bool writeUpdateManifest(
 		const QByteArray &manifest,
 		const QByteArray &signature) {
-	if (Core::UpdaterDisabled()
-		|| signature.size() != 64
-		|| manifest.isEmpty()) {
-		return;
+	if (Core::UpdaterDisabled()) {
+		return false;
 	}
-	QSaveFile f(updateManifestFile());
-	if (!f.open(QIODevice::WriteOnly)
-		|| f.write(signature) != signature.size()
-		|| f.write(manifest) != manifest.size()
-		|| !f.commit()) {
+	auto error = QString();
+	if (!Core::Updates::WriteStoredUpdateManifest(
+			updateManifestFile(), manifest, signature, &error)) {
 		LOG(("Storage Error: Could not write the update manifest: %1."
-			).arg(f.errorString()));
+			).arg(error));
+		return false;
 	}
+	return true;
 }
 
-bool readUpdateManifest(QByteArray *manifest, QByteArray *signature) {
+bool readUpdateManifest(QByteArray *manifest, QByteArray *signature, bool *present) {
 	Expects(manifest != nullptr && signature != nullptr);
 
+	if (present) {
+		*present = false;
+	}
 	if (Core::UpdaterDisabled()) {
 		return false;
 	}
 	constexpr auto kSignatureSize = 64;
-	constexpr auto kMaxManifestSize = 256 * 1024;
+	constexpr auto kMaxSize = Core::Updates::kMaxStoredManifestSize;
 	const auto info = QFileInfo(updateManifestFile());
+	if (present) {
+		*present = info.exists() || info.isSymLink();
+	}
 	QFile f(info.filePath());
 	if (info.isSymLink()
 		|| !info.isFile()
 		|| !f.open(QIODevice::ReadOnly)) {
 		return false;
 	}
-	const auto content = f.read(kSignatureSize + kMaxManifestSize + 1);
-	if (content.size() <= kSignatureSize
-		|| content.size() > kSignatureSize + kMaxManifestSize) {
+	const auto content = f.read(kMaxSize + 1);
+	if (f.error() != QFileDevice::NoError
+		|| content.size() <= kSignatureSize || content.size() > kMaxSize) {
 		return false;
 	}
 	*signature = content.left(kSignatureSize);

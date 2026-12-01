@@ -18,8 +18,10 @@ namespace {
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
 auto Failures = 0;
+auto TotalChecks = 0;
 
 void Check(bool condition, const char *name) {
+	++TotalChecks;
 	if (!condition) {
 		++Failures;
 		std::cerr << "FAILED: " << name << std::endl;
@@ -307,6 +309,7 @@ int wmain(int argc, wchar_t *argv[]) {
 	TestProcess(argv[0], true, false);
 	TestProcess(argv[0], false, true);
 	TestProcess(argv[0], true, true);
-	std::cout << "Updater tests: " << Failures << " failures." << std::endl;
+	std::cout << "Updater tests: " << TotalChecks << " checks, " << Failures
+		<< " failures." << std::endl;
 	return Failures ? 1 : 0;
 }

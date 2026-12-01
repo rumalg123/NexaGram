@@ -12,6 +12,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <optional>
 
+namespace Core::Updates {
+struct Manifest;
+} // namespace Core::Updates
+
 namespace Platform {
 
 enum class UpdateInstallMode {
@@ -31,13 +35,16 @@ enum class UpdateInstallMode {
 [[nodiscard]] std::optional<QString> ValidateProtectedUpdate(
 	const QByteArray &bytes,
 	bool beta,
-	QString &error);
+	QString &error,
+	const Core::Updates::Manifest *held = nullptr);
+[[nodiscard]] std::optional<QString> ProtectedUpdateExecutable(QString &error);
 [[nodiscard]] bool PrepareProtectedUpdate(
 	const QString &workingDirectory,
 	const QString &path,
 	const QByteArray &bytes,
 	bool beta,
-	QString &error);
+	QString &error,
+	const Core::Updates::Manifest *held = nullptr);
 [[nodiscard]] bool ClearUpdateData(
 	const QString &workingDirectory,
 	QString &error,

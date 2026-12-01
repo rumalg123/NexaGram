@@ -19,7 +19,7 @@ public:
 
 private:
 	bool launchUpdater(UpdaterLaunch action) override;
-	bool installProtectedUpdate();
+	bool installProtectedUpdate(const QByteArray &proof);
 	bool relaunchAfterUpdate(bool installed);
 
 	bool _updating = false;

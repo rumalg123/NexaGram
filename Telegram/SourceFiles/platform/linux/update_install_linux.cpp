@@ -329,7 +329,8 @@ void ReportProgress(const char *message) {
 
 [[nodiscard]] std::optional<QByteArray> ReadPackage(
 		const QString &path,
-		QString &error) {
+		QString &error,
+		qint64 limit = MTP::AbstractDedicatedLoader::kMaxFileSize) {
 	const auto nativePath = QFile::encodeName(path);
 	if (QFile::decodeName(nativePath) != path || nativePath.contains('\0')) {
 		error = u"The package path cannot be represented without loss."_q;
@@ -343,7 +344,7 @@ void ReportProgress(const char *message) {
 		|| fstat(file.get(), &info) != 0
 		|| !S_ISREG(info.st_mode)
 		|| info.st_size <= 0
-		|| info.st_size > MTP::AbstractDedicatedLoader::kMaxFileSize) {
+		|| info.st_size > limit) {
 		error = u"The package must be a nonempty regular file within the "
 			u"update size limit, without a final symlink."_q;
 		return std::nullopt;
@@ -382,7 +383,8 @@ using VerifiedPackage = std::variant<
 [[nodiscard]] std::optional<VerifiedPackage> VerifyPackage(
 		const QByteArray &bytes,
 		bool beta,
-		QString &error) {
+		QString &error,
+		const Core::Updates::Manifest *manifest = nullptr) {
 	if (Core::Updates::Zstd::IsUpdateFile(bytes)) {
 		if (Core::ForkUpdates) {
 			error = u"Fork updates require a signed v2 package."_q;
@@ -396,7 +398,7 @@ using VerifiedPackage = std::variant<
 			&error);
 	}
 	const auto root = Core::Updates::RootPublicKeyPem();
-	const auto held = Core::Updates::ParseVerifiedManifest(
+	const auto held = manifest ? std::optional(*manifest) : Core::Updates::ParseVerifiedManifest(
 		Core::Updates::EmbeddedManifest(),
 		Core::Updates::EmbeddedManifestSignature(),
 		root,
@@ -420,6 +422,41 @@ using VerifiedPackage = std::variant<
 		root,
 		QDateTime::currentSecsSinceEpoch(),
 		&error);
+}
+
+[[nodiscard]] std::optional<VerifiedPackage> VerifyProtectedForkPackage(
+		const QString &package,
+		const QByteArray &content,
+		bool beta,
+		const QByteArray &proof,
+		QString &error) {
+	using namespace Core::Updates;
+	const auto path = ProtectedUpdateManifestPath(package);
+	if (path.isEmpty()) {
+		error = u"The package is not in the expected update staging directory."_q;
+		return std::nullopt;
+	}
+	const auto root = RootPublicKeyPem();
+	auto stored = std::optional<Manifest>();
+	struct stat state = {};
+	if (!lstat(QFile::encodeName(path).constData(), &state)) {
+		const auto bytes = ReadPackage(path, error, kMaxStoredManifestSize);
+		if (!bytes || !(stored = ParseStoredUpdateManifest(*bytes, root, &error))) {
+			return std::nullopt;
+		}
+	} else if (errno != ENOENT) {
+		error = u"Could not read durable update trust."_q;
+		return std::nullopt;
+	}
+	auto trust = UpdateTrust(ParseVerifiedManifest(EmbeddedManifest(),
+		EmbeddedManifestSignature(), root), std::move(stored), true);
+	const auto target = TargetFromPlatformKey(Core::SignedUpdatePlatformKey(AutoUpdateKey()).toLatin1());
+	if (!target) {
+		error = u"This platform has no supported update target."_q;
+		return std::nullopt;
+	}
+	return trust.verifyProtected(content, Core::BuildUpdateChannel, beta,
+		*target, Core::RunningUpdateVersion(), root, QDateTime::currentSecsSinceEpoch(), proof, &error);
 }
 
 PrivateDirectory::~PrivateDirectory() {
@@ -987,7 +1024,7 @@ const QString &PrivateDirectory::path() const {
 	return relayed;
 }
 
-[[nodiscard]] int InstallUpdate(const QString &packagePath, bool beta) {
+[[nodiscard]] int InstallUpdate(const QString &packagePath, bool beta, const QByteArray &proof) {
 	auto error = QString();
 	const auto installation = OpenInstallation(error);
 	if (!installation) {
@@ -999,7 +1036,9 @@ const QString &PrivateDirectory::path() const {
 		return ReportError(error);
 	}
 	ReportProgress("Verifying the update package.");
-	auto verified = VerifyPackage(*bytes, beta, error);
+	auto verified = Core::ForkUpdates
+		? VerifyProtectedForkPackage(packagePath, *bytes, beta, proof, error)
+		: VerifyPackage(*bytes, beta, error);
 	bytes.reset();
 	if (!verified) {
 		return ReportError(error);
@@ -1202,14 +1241,23 @@ std::optional<QByteArray> ReadUpdatePackage(
 std::optional<QString> ValidateProtectedUpdate(
 		const QByteArray &bytes,
 		bool beta,
-		QString &error) {
+		QString &error,
+		const Core::Updates::Manifest *held) {
 	if (!RootModeSupported(error)) {
 		return std::nullopt;
 	}
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
-	if (!VerifyPackage(bytes, beta, error)) {
+	if (!VerifyPackage(bytes, beta, error, held)) {
 		return std::nullopt;
 	}
+	return ProtectedUpdateExecutable(error);
+#else // !TDESKTOP_DISABLE_AUTOUPDATE
+	return std::nullopt;
+#endif // !TDESKTOP_DISABLE_AUTOUPDATE
+}
+
+std::optional<QString> ProtectedUpdateExecutable(QString &error) {
+#ifndef TDESKTOP_DISABLE_AUTOUPDATE
 	const auto installation = OpenInstallation(error);
 	if (!installation
 		|| !PreflightDestination(installation->directory.get(), "Updater", error)) {
@@ -1227,9 +1275,10 @@ bool PrepareProtectedUpdate(
 		const QString &path,
 		const QByteArray &bytes,
 		bool beta,
-		QString &error) {
+		QString &error,
+		const Core::Updates::Manifest *held) {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
-	if (!ValidateProtectedUpdate(bytes, beta, error)) {
+	if (!ValidateProtectedUpdate(bytes, beta, error, held)) {
 		return false;
 	}
 	const auto ready = ReadyUpdatePackagePath(workingDirectory);
@@ -1299,13 +1348,13 @@ std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
 	if (!requested) {
 		return std::nullopt;
 	}
-	if ((arguments.size() != 3 && arguments.size() != 4)
+	const auto beta = arguments.size() > 3 && arguments.back() == u"-beta"_q;
+	const auto expected = (Core::ForkUpdates ? 4 : 3) + (beta ? 1 : 0);
+	if (arguments.size() != expected
 		|| arguments[1] != u"-installupdate"_q
 		|| !arguments[2].startsWith('/')
-		|| arguments[2].contains(QChar(0))
-		|| (arguments.size() == 4 && arguments[3] != u"-beta"_q)) {
-		return ReportError(u"Usage: -installupdate <absolute-package-path> "
-			u"[-beta]. No other arguments are accepted."_q);
+		|| arguments[2].contains(QChar(0))) {
+		return ReportError(u"Invalid protected update arguments."_q);
 	}
 	auto error = QString();
 	if (!RootModeSupported(error)) {
@@ -1315,7 +1364,8 @@ std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
 	if (getuid() != 0 || geteuid() != 0) {
 		return ReportError(u"Update installation requires root."_q);
 	}
-	return InstallUpdate(arguments[2], arguments.size() == 4);
+	const auto proof = Core::ForkUpdates ? arguments[3].toLatin1() : QByteArray();
+	return InstallUpdate(arguments[2], beta, proof);
 #else // !TDESKTOP_DISABLE_AUTOUPDATE
 	return ReportError(error);
 #endif // !TDESKTOP_DISABLE_AUTOUPDATE
