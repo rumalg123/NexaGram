@@ -5766,6 +5766,21 @@ void HistoryInner::clearSelected(bool onlyTextSelection) {
 	}
 }
 
+void HistoryInner::clearDownloadSelection(const MessageIdsList &resolved) {
+	auto &data = session().data();
+	auto changed = false;
+	for (const auto &id : resolved) {
+		if (const auto item = data.message(id); item && _selected.remove(item)) {
+			changed = true;
+		}
+	}
+	if (changed) {
+		_accessibilitySelectionAnchor = nullptr;
+		_widget->updateTopBarSelection();
+		update();
+	}
+}
+
 bool HistoryInner::hasSelectedItems() const {
 	return !_selected.empty();
 }

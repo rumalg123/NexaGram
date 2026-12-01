@@ -407,6 +407,7 @@ public:
 	[[nodiscard]] bool hasWidgetSelection(
 		not_null<const HistoryItem*> item) const;
 	void clearSelected();
+	void clearDownloadSelection(const MessageIdsList &resolved);
 	void clearTextSelection();
 	void cancelSelection();
 	[[nodiscard]] bool wasSelectedText() const;

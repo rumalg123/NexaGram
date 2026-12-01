@@ -1282,6 +1282,47 @@ void ExitAtQueuePublication(
 	std::_Exit(kAbruptExitCode);
 }
 
+void TestS9DownloadAdmission() {
+	using Outcome = Storage::DownloadAdmissionOutcome;
+	auto confirmation = Storage::DownloadConfirmation();
+	auto writes = 0;
+	const auto submit = [&](auto &&submitAgain) -> void {
+		if (confirmation.begin()) {
+			++writes;
+			submitAgain(submitAgain);
+		}
+	};
+	submit(submit);
+	submit(submit);
+	Check(writes == 1, "confirmation accepts only one dispatch including reentrant dispatch");
+	Check(Storage::DownloadConfirmation().begin(), "a fresh review can retry admission");
+	Check(Storage::ResolvedDownloadAdmission(Outcome::Queued)
+		&& Storage::ResolvedDownloadAdmission(Outcome::AlreadyQueued)
+		&& Storage::ResolvedDownloadAdmission(Outcome::AlreadyDownloaded)
+		&& Storage::ResolvedDownloadAdmission(Outcome::NativeStarted),
+		"reconciled job identities can leave the selection");
+	Check(!Storage::ResolvedDownloadAdmission(Outcome::Unavailable)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::Ineligible)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::Overflow)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::DestinationUnavailable)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::WriteFailed)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::Conflict),
+		"unsaved and unresolved job identities stay selected");
+	auto outcomes = std::vector<std::pair<int, Outcome>>();
+	for (auto i = 0; i != 100; ++i) {
+		outcomes.emplace_back(i, (i < 95) ? Outcome::Queued : Outcome::Overflow);
+	}
+	outcomes[0].second = Outcome::AlreadyQueued;
+	outcomes[1].second = Outcome::NativeStarted;
+	outcomes[2].second = Outcome::Unavailable;
+	outcomes[3].second = Outcome::WriteFailed;
+	const auto counts = Storage::CountDownloadAdmissions(outcomes);
+	Check(std::accumulate(counts.begin(), counts.end(), 0) == 100
+		&& counts[int(Outcome::Queued)] == 91
+		&& counts[int(Outcome::NativeStarted)] == 1,
+		"every selected identity has one result including ordinary and unsaved work");
+}
+
 void TestS8DownloadReorder(const QTemporaryDir &dir) {
 	using Status = Storage::DownloadStatus;
 	using Mode = Storage::DownloadQueueMode;
@@ -2528,6 +2569,10 @@ void TestSharedDirectoryCleanupRefusal(const QTemporaryDir &dir) {
 int main(int argc, char **argv) {
 	const auto app = QCoreApplication(argc, argv);
 	const auto args = QCoreApplication::arguments();
+	if (args.size() == 2 && args[1] == u"--s9-admission-only"_s) {
+		TestS9DownloadAdmission();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s3-benchmark"_s) {
 		BenchmarkS3();
 		return ReportChecks();
@@ -2623,6 +2668,7 @@ int main(int argc, char **argv) {
 	TestQueueOperations(dir);
 	TestQueueTransactions(dir);
 	TestS8DownloadReorder(dir);
+	TestS9DownloadAdmission();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

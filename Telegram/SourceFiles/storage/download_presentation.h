@@ -15,7 +15,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QUuid>
 
 #include <algorithm>
+#include <array>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Storage {
@@ -46,6 +48,49 @@ enum class DownloadIssue {
 };
 
 enum class DownloadSaveRoute { Native, Queue, Refused };
+
+enum class DownloadAdmissionOutcome {
+	Queued,
+	AlreadyQueued,
+	AlreadyDownloaded,
+	NativeStarted,
+	Unavailable,
+	Ineligible,
+	Overflow,
+	DestinationUnavailable,
+	WriteFailed,
+	Conflict,
+	Count,
+};
+
+using DownloadAdmissionCounts = std::array<int, int(DownloadAdmissionOutcome::Count)>;
+
+template <typename Outcomes>
+[[nodiscard]] DownloadAdmissionCounts CountDownloadAdmissions(const Outcomes &outcomes) {
+	auto counts = DownloadAdmissionCounts();
+	for (const auto &[id, outcome] : outcomes) {
+		++counts[int(outcome)];
+	}
+	return counts;
+}
+
+[[nodiscard]] constexpr bool ResolvedDownloadAdmission(
+		DownloadAdmissionOutcome outcome) {
+	using Outcome = DownloadAdmissionOutcome;
+	return outcome == Outcome::Queued || outcome == Outcome::AlreadyQueued
+		|| outcome == Outcome::AlreadyDownloaded || outcome == Outcome::NativeStarted;
+}
+
+class DownloadConfirmation final {
+public:
+	[[nodiscard]] bool begin() {
+		return !std::exchange(_started, true);
+	}
+
+private:
+	bool _started = false;
+
+};
 
 [[nodiscard]] constexpr DownloadSaveRoute SelectDownloadSaveRoute(
 		bool enabled, bool eligible, bool explicitSave, bool requireQueue) {

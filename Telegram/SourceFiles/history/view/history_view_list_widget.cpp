@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -2373,6 +2373,18 @@ void ListWidget::clearSelected() {
 		_selected.clear();
 	} else {
 		_selected.clear();
+		pushSelectedItems();
+		update();
+	}
+}
+
+void ListWidget::clearDownloadSelection(const MessageIdsList &resolved) {
+	auto changed = false;
+	for (const auto &id : resolved) {
+		changed = _selected.remove(id) || changed;
+	}
+	if (changed) {
+		_accessibilitySelectionAnchor = nullptr;
 		pushSelectedItems();
 		update();
 	}

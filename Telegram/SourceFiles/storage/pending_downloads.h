@@ -107,6 +107,7 @@ inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
 	const std::vector<QUuid> &order);
 enum class DownloadQueueResult {
 	Applied, Disabled, Unavailable, NotFound, Invalid, Conflict, Full, WriteFailed,
+	AlreadyQueued,
 };
 [[nodiscard]] DownloadQueueResult AppendPendingDownloadQueue(
 	PendingDownloadList &jobs,

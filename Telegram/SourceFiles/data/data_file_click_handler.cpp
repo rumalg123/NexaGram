@@ -215,6 +215,7 @@ QString Data::ManagedDownloadError(Storage::DownloadQueueResult result) {
 	using Result = Storage::DownloadQueueResult;
 	switch (result) {
 	case Result::Applied: return {};
+	case Result::AlreadyQueued: return tr::lng_downloads_queue_existing(tr::now);
 	case Result::Disabled: return tr::lng_downloads_advanced_off_status(tr::now);
 	case Result::Unavailable: return tr::lng_downloads_registry_unavailable(tr::now);
 	case Result::NotFound:

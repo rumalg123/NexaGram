@@ -41,6 +41,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 #include "styles/style_widgets.h"
 
+#include <QtCore/QStringList>
+
 namespace Menu {
 namespace {
 
@@ -60,54 +62,93 @@ DocumentData *ManagedSource(Main::Session &session, FullMsgId id) {
 	return document && document->persistentSourceAllowed(id) ? document : nullptr;
 }
 
-void QueueSelectionInFolder(
-		not_null<Window::SessionController*> controller,
-		const Selection &ids,
-		QString folder,
-		Fn<void()> done) {
-	if (!ManagedSelectionEnabled()) {
-		controller->showToast(tr::lng_downloads_advanced_off_status(tr::now));
-		return;
+using Outcome = Storage::DownloadAdmissionOutcome;
+using Outcomes = base::flat_map<FullMsgId, Outcome>;
+using ResolvedSelection = Fn<void(const Selection&)>;
+
+struct QueueSelectionPlan {
+	Outcomes outcomes;
+	std::vector<Data::EnqueueDownloadRequest> requests;
+};
+
+QString AdmissionSummary(
+		const Outcomes &outcomes,
+		int planned = 0) {
+	const auto counts = Storage::CountDownloadAdmissions(outcomes);
+	auto lines = QStringList{
+		tr::lng_downloads_selection_total(
+			tr::now, lt_result_count, Lang::FormatCountDecimal(outcomes.size() + planned)),
+	};
+	if (planned) {
+		lines.push_back(tr::lng_downloads_queue_eligible_count(
+			tr::now, lt_result_count, Lang::FormatCountDecimal(planned)));
 	}
-	const auto session = &controller->session();
-	const auto account = session->uniqueId();
-	if (folder.isEmpty()) {
-		folder = Core::App().settings().downloadPath();
-		if (folder.isEmpty()) {
-			folder = File::DefaultDownloadPath(session);
+	const auto add = [&](Outcome outcome, auto label) {
+		if (const auto count = counts[int(outcome)]) {
+			lines.push_back(label(tr::now, lt_result_count, Lang::FormatCountDecimal(count)));
 		}
-	}
-	if (folder.isEmpty() || !QDir().mkpath(folder)) {
-		controller->showToast(tr::lng_downloads_queue_invalid(tr::now));
-		return;
-	}
-	const auto directory = QDir(QDir::fromNativeSeparators(folder));
+	};
+	add(Outcome::Queued, tr::lng_downloads_bulk_accepted);
+	add(Outcome::AlreadyQueued, tr::lng_downloads_selection_already_queued);
+	add(Outcome::AlreadyDownloaded, tr::lng_downloads_selection_already_downloaded);
+	add(Outcome::NativeStarted, tr::lng_downloads_selection_native_started);
+	add(Outcome::Unavailable, tr::lng_downloads_selection_unavailable);
+	add(Outcome::Ineligible, tr::lng_downloads_selection_ineligible);
+	add(Outcome::Overflow, tr::lng_downloads_queue_overflow_count);
+	add(Outcome::DestinationUnavailable, tr::lng_downloads_selection_destination);
+	add(Outcome::WriteFailed, tr::lng_downloads_selection_write_failed);
+	add(Outcome::Conflict, tr::lng_downloads_selection_conflict);
+	return lines.join(u'\n');
+}
+
+QueueSelectionPlan PlanQueueSelection(
+		not_null<Main::Session*> session,
+		const Selection &ids,
+		const QString &folder,
+		const Outcomes &ordinary) {
 	using Destination = Data::DownloadManager::PendingDestination;
-	using Result = Storage::DownloadQueueResult;
+	auto result = QueueSelectionPlan{ .outcomes = ordinary };
 	auto &manager = Core::App().downloadManager();
+	const auto account = session->uniqueId();
 	const auto remaining = std::max(0, Storage::kPendingDownloadLimit - manager.pendingInventory(account));
-	auto requests = std::vector<Data::EnqueueDownloadRequest>();
+	const auto directory = QDir(QDir::fromNativeSeparators(folder));
+	const auto enabled = ManagedSelectionEnabled();
+	const auto ready = enabled && !folder.isEmpty() && QDir().mkpath(folder);
 	auto names = base::flat_set<QString>();
 	auto documents = base::flat_set<uint64>();
-	auto duplicate = 0;
-	auto skipped = 0;
-	auto overflow = 0;
-	for (const auto id : ids) {
+	for (const auto &id : ids) {
+		if (result.outcomes.contains(id)) {
+			continue;
+		}
 		const auto document = ManagedSource(*session, id);
 		if (!document) {
-			++skipped;
+			result.outcomes.emplace(id, session->data().message(id)
+				? Outcome::Ineligible : Outcome::Unavailable);
 			continue;
-		} else if (!documents.emplace(document->id).second || document->loading()
-			|| manager.hasPendingDocument(account, document->id)) {
-			++duplicate;
+		} else if (manager.hasPendingDocument(account, document->id)) {
+			result.outcomes.emplace(id, Outcome::AlreadyQueued);
 			continue;
-		} else if (int(requests.size()) == remaining) {
-			++overflow;
+		} else if (document->loading() || documents.contains(document->id)) {
+			result.outcomes.emplace(id, Outcome::Conflict);
+			continue;
+		} else if (!enabled) {
+			result.outcomes.emplace(id, Outcome::Ineligible);
+			continue;
+		} else if (!ready) {
+			result.outcomes.emplace(id, Outcome::DestinationUnavailable);
+			continue;
+		}
+		const auto already = document->filepath(true);
+		if (!already.isEmpty() && QFileInfo(already).absoluteDir() == directory) {
+			result.outcomes.emplace(id, Outcome::AlreadyDownloaded);
+			continue;
+		} else if (int(result.requests.size()) == remaining) {
+			result.outcomes.emplace(id, Outcome::Overflow);
 			continue;
 		}
 		const auto requested = DocumentFileNameForSave(document, false, QString(), directory);
-		if (requested.isEmpty()) {
-			++skipped;
+		if (requested.isEmpty() || !Storage::SafePersistentDownloadPath(requested)) {
+			result.outcomes.emplace(id, Outcome::DestinationUnavailable);
 			continue;
 		}
 		const auto info = QFileInfo(requested);
@@ -117,62 +158,105 @@ void QueueSelectionInFolder(
 		for (auto number = 2;; ++number) {
 			const auto available = manager.pendingDestination(path);
 			if (available == Destination::Checking || available == Destination::Unavailable) {
-				controller->showToast(Data::PendingDownloadDestinationError(path));
-				return;
+				result.outcomes.emplace(id, Outcome::DestinationUnavailable);
+				break;
 			}
 			const auto key = QFileInfo(path).fileName().normalized(QString::NormalizationForm_C).toCaseFolded();
 			if (available == Destination::Available && Storage::PersistentDownloadPathMissing(path)
 				&& names.emplace(key).second) {
+				result.requests.push_back({ id, document->id, std::move(path) });
+				documents.emplace(document->id);
 				break;
 			}
 			path = QDir::fromNativeSeparators(prefix + u" (%1)"_q.arg(number) + extension);
 			if (number == 1024 || !Storage::SafePersistentDownloadPath(path)) {
-				path.clear();
+				result.outcomes.emplace(id, Outcome::Conflict);
 				break;
 			}
 		}
-		if (path.isEmpty() || !Storage::SafePersistentDownloadPath(path)) {
-			++skipped;
-		} else {
-			requests.push_back({ id, document->id, std::move(path) });
+	}
+	return result;
+}
+
+void QueueSelectionInFolder(
+		not_null<Window::SessionController*> controller,
+		const Selection &ids,
+		QString folder,
+		ResolvedSelection done,
+		Outcomes ordinary = {}) {
+	const auto session = &controller->session();
+	const auto account = session->uniqueId();
+	if (folder.isEmpty()) {
+		folder = Core::App().settings().downloadPath();
+		if (folder.isEmpty()) {
+			folder = File::DefaultDownloadPath(session);
 		}
 	}
-	const auto duplicates = tr::lng_downloads_queue_duplicate_count(tr::now, lt_result_count, QString::number(duplicate));
-	const auto limit = overflow ? u"\n"_q + tr::lng_downloads_queue_overflow_count(tr::now,
-		lt_result_count, QString::number(overflow)) : QString();
-	if (requests.empty()) {
-		controller->showToast(Info::Downloads::ActionSummary({ .skipped = skipped + overflow })
-			+ u" · "_q + duplicates + limit);
+	const auto weak = base::make_weak(controller);
+	const auto report = crl::guard(controller.get(), [=](const Outcomes &outcomes) {
+		if (done) {
+			auto resolved = Selection();
+			for (const auto &[id, outcome] : outcomes) {
+				if (Storage::ResolvedDownloadAdmission(outcome)) {
+					resolved.push_back(id);
+				}
+			}
+			done(resolved);
+		}
+		if (const auto window = weak.get()) {
+			window->showToast(AdmissionSummary(outcomes));
+		}
+	});
+	const auto preview = PlanQueueSelection(session, ids, folder, ordinary);
+	if (preview.requests.empty()) {
+		report(preview.outcomes);
 		return;
 	}
-	const auto commit = crl::guard(controller.get(), [=, requests = std::move(requests)] {
-		if (controller->window().sessionController() != controller.get()
+	const auto gate = std::make_shared<Storage::DownloadConfirmation>();
+	const auto commit = crl::guard(controller.get(), [=](Fn<void()> close) {
+		if (!gate->begin()
+			|| controller->window().sessionController() != controller.get()
 			|| controller->session().uniqueId() != account) {
 			return;
 		}
-		const auto outcome = Core::App().downloadManager().enqueueDownloads(account, requests);
-		const auto applied = outcome.result == Result::Applied;
-		Test::DownloadDcEvent(&controller->session(), 0, "managed_bulk_enqueue", int(outcome.result));
-		const auto summary = Info::Downloads::ActionSummary({
-			.accepted = int(outcome.ids.size()),
-			.skipped = skipped + overflow,
-			.failed = applied ? 0 : int(requests.size()),
-		}) + u" · "_q + duplicates;
-		controller->showToast(applied ? summary : Data::ManagedDownloadError(outcome.result) + u"\n"_q + summary);
-		if (applied && done) {
-			done();
+		auto plan = PlanQueueSelection(session, ids, folder, ordinary);
+		auto &manager = Core::App().downloadManager();
+		using Result = Storage::DownloadQueueResult;
+		for (auto &request : plan.requests) {
+			const auto id = request.source;
+			const auto document = request.document;
+			const auto result = manager.enqueueDownload(account, std::move(request)).result;
+			Test::DownloadDcEvent(session, 0, "managed_bulk_enqueue", int(result));
+			const auto outcome = [&] {
+				switch (result) {
+				case Result::Applied: return Outcome::Queued;
+				case Result::AlreadyQueued: return Outcome::AlreadyQueued;
+				case Result::Full: return Outcome::Overflow;
+				case Result::WriteFailed: return Outcome::WriteFailed;
+				case Result::Unavailable: return Outcome::DestinationUnavailable;
+				case Result::Conflict:
+					return manager.hasPendingDocument(account, document)
+						? Outcome::AlreadyQueued : Outcome::Conflict;
+				case Result::NotFound: return Outcome::Unavailable;
+				case Result::Invalid:
+				case Result::Disabled: return Outcome::Ineligible;
+				}
+				return Outcome::Conflict;
+			}();
+			plan.outcomes.emplace(id, outcome);
 		}
+		if (close) {
+			close();
+		}
+		report(plan.outcomes);
 	});
-	if (!skipped && !duplicate && !overflow) {
-		commit();
+	if (preview.outcomes.empty()) {
+		commit(nullptr);
 		return;
 	}
-	const auto count = int(ids.size()) - skipped - overflow - duplicate;
 	controller->show(Ui::MakeConfirmBox({
 		.text = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
-			+ tr::lng_downloads_queue_eligible_count(tr::now, lt_result_count, QString::number(count))
-			+ u"\n"_q + duplicates + u"\n"_q + tr::lng_downloads_bulk_skipped(tr::now,
-				lt_result_count, QString::number(skipped)) + limit,
+			+ AdmissionSummary(preview.outcomes, int(preview.requests.size())),
 		.confirmed = commit,
 		.confirmText = tr::lng_downloads_add_queue(),
 	}));
@@ -182,7 +266,7 @@ void AddQueueSelectionAction(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<Window::SessionController*> controller,
 		const Selection &ids,
-		Fn<void()> done) {
+		ResolvedSelection done) {
 	if (!ManagedSelectionEnabled() || !ranges::any_of(ids, [&](FullMsgId id) {
 		return ManagedSource(controller->session(), id) != nullptr;
 	})) {
@@ -229,7 +313,9 @@ void AddAction(
 		not_null<Window::SessionController*> controller,
 		Documents &&documents,
 		Photos &&photos,
-		Fn<void()> callback) {
+		Selection ids,
+		Fn<void()> callback,
+		ResolvedSelection resolved) {
 	const auto text = documents.empty()
 		? tr::lng_context_save_images_selected(tr::now)
 		: tr::lng_context_save_documents_selected(tr::now);
@@ -239,7 +325,7 @@ void AddAction(
 	const auto shouldShowToast = documents.empty();
 
 	const auto weak = base::make_weak(controller);
-	const auto saveImages = [=](const QString &folderPath) {
+	const auto saveImages = [=](const QString &folderPath, Outcomes &outcomes) {
 		const auto controller = weak.get();
 		if (!controller) {
 			return;
@@ -253,11 +339,12 @@ void AddAction(
 			: (downloadPath == FileDialog::Tmp())
 			? session->local().tempDirectory()
 			: downloadPath;
-		if (path.isEmpty()) {
+		if (path.isEmpty() || !QDir().mkpath(path)) {
+			for (const auto &[photo, id] : photos) {
+				outcomes.emplace(id, Outcome::DestinationUnavailable);
+			}
 			return;
 		}
-		QDir().mkpath(path);
-
 		const auto showToast = !shouldShowToast
 			? Fn<void(const QString &)>(nullptr)
 			: [=](const QString &lastPath) {
@@ -287,16 +374,20 @@ void AddAction(
 		for (const auto &[photo, fullId] : photos) {
 			const auto current = session->data().message(fullId);
 			if (!current || current->forbidsSaving() || !current->media() || current->media()->photo() != photo) {
+				outcomes.emplace(fullId, current ? Outcome::Ineligible : Outcome::Unavailable);
 				continue;
 			}
 			if (const auto view = photo->createMediaView()) {
 				view->wanted(Data::PhotoSize::Large, fullId);
+				outcomes.emplace(fullId, Outcome::NativeStarted);
 				views.push_back(view);
 				const auto photoDate = photo->date();
 				const auto item = session->data().message(fullId);
 				dates.push_back(photoDate
 					? photoDate
 					: (item ? item->date() : TimeId(0)));
+			} else {
+				outcomes.emplace(fullId, Outcome::Unavailable);
 			}
 		}
 
@@ -350,7 +441,10 @@ void AddAction(
 			}, *lifetime);
 		}
 	};
-	const auto saveDocuments = [=](const QString &folderPath, bool queueEligible) {
+	const auto saveDocuments = [=](
+			const QString &folderPath,
+			bool queueEligible,
+			Outcomes &outcomes) {
 		const auto nameKey = [](const QString &path) {
 			return QFileInfo(path).fileName().normalized(
 				QString::NormalizationForm_C).toCaseFolded();
@@ -366,29 +460,31 @@ void AddAction(
 			}
 		}
 		auto savedDocuments = base::flat_set<not_null<DocumentData*>>();
-		auto managed = Selection();
 		for (const auto &[document, origin] : documents) {
 			const auto current = document->owner().message(origin);
 			if (!current || current->forbidsSaving() || !current->media() || current->media()->document() != document) {
+				outcomes.emplace(origin, current ? Outcome::Ineligible : Outcome::Unavailable);
 				continue;
 			}
 			if (queueEligible && document->persistentSourceAllowed(origin)) {
-				managed.push_back(origin);
 				continue;
 			}
 			if (!savedDocuments.emplace(document).second) {
+				outcomes.emplace(origin, Outcome::Conflict);
 				continue;
 			}
 			if (!folderPath.isEmpty()) {
 				const auto already = document->filepath(true);
 				if (!already.isEmpty()
 					&& QFileInfo(already).absoluteDir() == directory) {
+					outcomes.emplace(origin, Outcome::AlreadyDownloaded);
 					continue;
 				}
 				const auto loading = document->loadingFilePath();
 				if (!loading.isEmpty()
 					&& QFileInfo(loading).absoluteDir() == directory) {
 					document->save(origin, loading);
+					outcomes.emplace(origin, Outcome::NativeStarted);
 					continue;
 				}
 				auto path = DocumentFileNameForSave(
@@ -397,6 +493,7 @@ void AddAction(
 					QString(),
 					directory);
 				if (path.isEmpty()) {
+					outcomes.emplace(origin, Outcome::DestinationUnavailable);
 					continue;
 				}
 				if (usedNames.contains(nameKey(path))) {
@@ -419,8 +516,8 @@ void AddAction(
 			} else {
 				DocumentSaveClickHandler::SaveAndTrack(origin, document);
 			}
+			outcomes.emplace(origin, Outcome::NativeStarted);
 		}
-		return managed;
 	};
 
 	menu->addAction(text, [=] {
@@ -430,12 +527,14 @@ void AddAction(
 			if (!window || window->window().sessionController() != window) {
 				return;
 			}
-			saveImages(folderPath);
-			const auto managed = saveDocuments(folderPath, queueEligible || ManagedSelectionEnabled());
-			if (managed.empty()) {
+			const auto manage = queueEligible || ManagedSelectionEnabled();
+			auto outcomes = Outcomes();
+			saveImages(folderPath, outcomes);
+			saveDocuments(folderPath, manage, outcomes);
+			if (!manage) {
 				callback();
 			} else {
-				QueueSelectionInFolder(window, managed, folderPath, callback);
+				QueueSelectionInFolder(window, ids, folderPath, resolved, std::move(outcomes));
 			}
 		};
 		const auto controller = weak.get();
@@ -495,9 +594,14 @@ void AddDownloadFilesAction(
 			strong->cancelSelection();
 		}
 	};
-	AddQueueSelectionAction(menu, window, ids, done);
+	const auto resolved = [weak = base::make_weak(list)](const Selection &ids) {
+		if (const auto strong = weak.get()) {
+			strong->clearDownloadSelection(ids);
+		}
+	};
+	AddQueueSelectionAction(menu, window, ids, resolved);
 	if (native && (!docs.empty() || !photos.empty())) {
-		AddAction(menu, window, std::move(docs), std::move(photos), done);
+		AddAction(menu, window, std::move(docs), std::move(photos), std::move(ids), done, resolved);
 	}
 }
 
@@ -522,9 +626,14 @@ void AddDownloadFilesAction(
 			strong->clearSelected();
 		}
 	};
-	AddQueueSelectionAction(menu, window, ids, done);
+	const auto resolved = [weak = base::make_weak(list)](const Selection &ids) {
+		if (const auto strong = weak.get()) {
+			strong->clearDownloadSelection(ids);
+		}
+	};
+	AddQueueSelectionAction(menu, window, ids, resolved);
 	if (native && (!docs.empty() || !photos.empty())) {
-		AddAction(menu, window, std::move(docs), std::move(photos), done);
+		AddAction(menu, window, std::move(docs), std::move(photos), std::move(ids), done, resolved);
 	}
 }
 

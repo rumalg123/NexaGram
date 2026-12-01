@@ -6023,6 +6023,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_queue_review" = "Add these eligible files to this account's download queue?";
 "lng_downloads_queue_eligible_count" = "Eligible: {result_count}";
 "lng_downloads_queue_overflow_count" = "Over the queue limit: {result_count}";
+"lng_downloads_selection_total" = "Selected: {result_count}";
+"lng_downloads_selection_already_queued" = "Already queued: {result_count}";
+"lng_downloads_selection_already_downloaded" = "Already saved: {result_count}";
+"lng_downloads_selection_native_started" = "Sent to ordinary downloads: {result_count}";
+"lng_downloads_selection_unavailable" = "Source unavailable: {result_count}";
+"lng_downloads_selection_ineligible" = "Ineligible: {result_count}";
+"lng_downloads_selection_destination" = "Destination unavailable: {result_count}";
+"lng_downloads_selection_write_failed" = "Could not save to the download queue: {result_count}";
+"lng_downloads_selection_conflict" = "Could not queue due to a file or destination conflict: {result_count}";
 "lng_downloads_queue_app_count" = "Managed slots across accounts: {result_count}";
 "lng_downloads_queue_account_count" = "Managed slots in this account: {result_count}";
 "lng_downloads_queue_account_rate" = "This account's measured transfer speed: {rate}";

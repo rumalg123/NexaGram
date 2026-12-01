@@ -553,6 +553,8 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 	const auto &current = sessionData(session).pending.jobs;
 	if (requests.empty()) {
 		return { QueueResult::Invalid };
+	} else if (requests.size() == 1 && hasPendingDocument(account, requests.front().document)) {
+		return { QueueResult::AlreadyQueued };
 	} else if (requests.size() > Storage::kPendingDownloadLimit - current.size()) {
 		return { QueueResult::Full };
 	}
