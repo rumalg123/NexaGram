@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QString>
 
 #include <algorithm>
-#include <limits>
 #include <utility>
 #include <vector>
 
@@ -32,9 +31,14 @@ enum class BulkMemberResult { Removed, Absent, Skipped, Failed, Uncertain, Acces
 		return 0;
 	}
 	const auto seconds = type.sliced(type.startsWith(prefix) ? prefix.size() : premium.size());
+	if (seconds.isEmpty() || !std::all_of(seconds.begin(), seconds.end(), [](QChar value) {
+		return value >= u'0' && value <= u'9';
+	})) {
+		return 0;
+	}
 	auto valid = false;
 	const auto value = seconds.toInt(&valid);
-	return (valid && value >= 0 ? qint64(value) : std::numeric_limits<int>::max()) * 1000 + 10;
+	return (valid && value >= 0) ? qint64(value) * 1000 + 10 : 0;
 }
 
 struct BulkMemberSummary {

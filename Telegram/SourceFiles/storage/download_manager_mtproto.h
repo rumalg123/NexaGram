@@ -150,6 +150,7 @@ private:
 	};
 	[[nodiscard]] bool managedCapacity(
 		const Managed &candidate, const QUuid &id, bool replay = false) const;
+	[[nodiscard]] bool nativeCapacity(const Task &task, MTP::DcId route) const;
 	void managedRouteChanged(const QUuid &id, MTP::DcId dc);
 	void managedWorkChanged();
 	void refreshManagedRoutes();
@@ -182,8 +183,6 @@ private:
 	base::flat_map<MTP::DcId, Queue> _queues;
 	base::flat_map<QUuid, Managed> _managed;
 	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
-	DownloadRetryDeadlines _durableRetryDeadlines;
-	crl::time _retryPreferenceWriteAt = 0;
 	base::Timer _managedRetryTimer;
 	base::Timer _bandwidthTimer;
 	crl::time _bandwidthWakeAt = 0;
@@ -236,6 +235,7 @@ public:
 protected:
 	[[nodiscard]] virtual QUuid managedJob() const;
 	[[nodiscard]] virtual int64 downloadSize() const;
+	[[nodiscard]] DocumentId documentObjectId() const;
 	[[nodiscard]] virtual bool readyForNative() const;
 	[[nodiscard]] virtual bool readyForManaged() const;
 	[[nodiscard]] virtual int64 takeNativeRequestOffset();

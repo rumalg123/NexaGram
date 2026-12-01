@@ -12,8 +12,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_stickers_set.h"
 #include "data/data_drafts.h"
 #include "storage/cache/storage_cache_database.h"
+#include "storage/download_recovery.h"
 #include "storage/pending_downloads.h"
 #include "webview/webview_common.h"
+
+#include <rpl/event_stream.h>
 
 class History;
 
@@ -212,7 +215,15 @@ public:
 		writePrefImpl<Type>(key, std::forward<Other>(value));
 	}
 	void clearPref(std::string_view key);
-	[[nodiscard]] bool writeDownloadRetryPreference(const QByteArray &value);
+	void startMandatoryWaits(MandatoryWaitScope scope, quint64 account);
+	[[nodiscard]] crl::time mandatoryWaitUntil(
+		MandatoryWaitScope scope, quint64 account, quint64 subject = 0,
+		bool holdForStorage = true) const;
+	[[nodiscard]] bool hasMandatoryWaits(MandatoryWaitScope scope, quint64 account) const;
+	void rememberMandatoryWait(
+		MandatoryWaitScope scope, quint64 account, quint64 subject, crl::time until);
+	[[nodiscard]] rpl::producer<> downloadWaitChanges() const;
+	[[nodiscard]] std::shared_ptr<bool> reserveSmartSelectScan();
 
 	template <typename Type, typename Other = Type>
 	[[nodiscard]] Type readPref(
@@ -294,6 +305,9 @@ private:
 	void readPrefs();
 	bool writePrefs(bool checked = false);
 	void writePrefsDelayed();
+	void pollMandatoryWaits();
+	[[nodiscard]] MandatoryWaitSnapshot readMandatoryWaits(MandatoryWaitScope scope);
+	[[nodiscard]] bool writeMandatoryWaits(MandatoryWaitScope scope, QByteArrayView bytes);
 
 	std::unique_ptr<Main::SessionSettings> readSessionSettings();
 	void writeSessionSettings(Main::SessionSettings *stored);
@@ -421,6 +435,10 @@ private:
 	Webview::StorageId _webviewStorageIdOther;
 
 	base::flat_map<QByteArray, QByteArray> _prefs;
+	std::array<MandatoryWaits, int(MandatoryWaitScope::Count)> _mandatoryWaits;
+	rpl::event_stream<> _downloadWaitChanges;
+	base::Timer _mandatoryWaitTimer;
+	std::weak_ptr<bool> _smartSelectScan;
 
 	int _oldMapVersion = 0;
 

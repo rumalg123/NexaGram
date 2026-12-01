@@ -50,6 +50,7 @@ struct PersistentFileLoader::Persistent {
 	}
 
 	Storage::PendingDownload job;
+	rpl::lifetime authorization;
 	const QUuid id;
 	const bool trace = PendingDownloadsTrace();
 	crl::object_on_queue<Sink> worker;
@@ -246,6 +247,12 @@ void PersistentFileLoader::stopPersistentForUnavailableSource() {
 	failPersistent(Sink::Result::TransferFailed);
 }
 
+bool PersistentFileLoader::persistentSourceCurrent() const {
+	const auto &state = *_persistent;
+	return !state.job.queue || Core::App().downloadManager().managedSourceCurrent(
+		&session(), state.id, state.job.document, state.job.file.size);
+}
+
 void PersistentFileLoader::releasePersistentSource(
 		Fn<void(Sink::Result, QByteArray, int64)> done) {
 	auto &state = *_persistent;
@@ -275,6 +282,25 @@ void PersistentFileLoader::interruptForRetirement() {
 
 void PersistentFileLoader::openPersistent(bool resume) {
 	auto &state = *_persistent;
+	if (state.job.queue) {
+		state.authorization.destroy();
+		const auto watching = Core::App().downloadManager().watchManagedSource(&session(), state.id, [=] {
+			auto &state = *_persistent;
+			if (state.state == Persistent::State::Publishing) {
+				state.cancelled->store(true);
+				state.state = Persistent::State::Failed;
+				state.issue = DownloadIssue::SourceLookup;
+				notifyPersistentProgress(true);
+			} else if (state.state == Persistent::State::Opening
+				|| state.state == Persistent::State::Running) {
+				stopPersistentForUnavailableSource();
+			}
+		}, state.authorization);
+		if (!watching) {
+			stopPersistentForUnavailableSource();
+			return;
+		}
+	}
 	Test::DownloadJobEvent(&session(), state.id, "sink_open", resume);
 	state.state = Persistent::State::Opening;
 	state.issue = DownloadIssue::None;
@@ -586,12 +612,22 @@ void PersistentFileLoader::failPersistent(Sink::Result result) {
 
 void PersistentFileLoader::publishPersistent() {
 	auto &state = *_persistent;
+	if (!persistentSourceCurrent()) {
+		stopPersistentForUnavailableSource();
+		return;
+	}
 	Test::DownloadJobEvent(&session(), state.id, "sink_publish");
 	state.state = Persistent::State::Publishing;
 	Core::App().downloadManager().pendingLoaderUpdated(true);
 	stopPersistentRequests();
+	const auto generation = state.requests.generation();
 	auto prepared = crl::guard(static_cast<FileLoader*>(this), [=](Sink::Result result) {
-		if (_persistent->cancelled->load()) {
+		if (_persistent->cancelled->load() || _persistent->requests.generation() != generation) {
+			return;
+		}
+		if (!persistentSourceCurrent()) {
+			_persistent->state = Persistent::State::Running;
+			stopPersistentForUnavailableSource();
 			return;
 		}
 		if (result != Sink::Result::Ok
@@ -603,7 +639,7 @@ void PersistentFileLoader::publishPersistent() {
 		}
 		_persistent->job.state = PendingState::Finalizing;
 		auto published = crl::guard(static_cast<FileLoader*>(this), [=](Sink::Result result) {
-			if (_persistent->cancelled->load()) {
+			if (_persistent->cancelled->load() || _persistent->requests.generation() != generation) {
 				return;
 			}
 			if (result != Sink::Result::Ok) {

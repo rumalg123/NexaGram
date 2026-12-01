@@ -184,6 +184,8 @@ public:
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
 	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,
 		const QUuid &id, uint64 documentId, int64 size) const;
+	[[nodiscard]] bool watchManagedSource(not_null<Main::Session*> session, const QUuid &id,
+		Fn<void()> revoked, rpl::lifetime &lifetime);
 	[[nodiscard]] Storage::DownloadBandwidth &bandwidth() { return _bandwidth; }
 	void wakeBandwidth(crl::time delay = 0);
 	void wakeBandwidthSlots();

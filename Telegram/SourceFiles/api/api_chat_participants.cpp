@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "main/main_session.h"
 #include "mtproto/mtproto_config.h"
+#include "storage/storage_account.h"
 
 namespace Api {
 namespace {
@@ -27,6 +28,7 @@ namespace {
 using Members = ChatParticipants::Members;
 
 constexpr auto kSmallDelayMs = crl::time(5);
+constexpr auto kBulkRemovalWait = Storage::MandatoryWaitScope::BulkRemoval;
 
 // 1 second wait before reload members in channel after adding.
 constexpr auto kReloadChannelMembersTimeout = 1000;
@@ -844,7 +846,10 @@ std::shared_ptr<ChatParticipants::BulkKickLease> ChatParticipants::acquireBulkKi
 }
 
 crl::time ChatParticipants::bulkKickWaitUntil() const {
-	return _bulkKickWaitUntil;
+	auto &local = _session->local();
+	const auto account = _session->uniqueId();
+	local.startMandatoryWaits(kBulkRemovalWait, account);
+	return local.mandatoryWaitUntil(kBulkRemovalWait, account);
 }
 
 void ChatParticipants::kickForBulk(
@@ -855,7 +860,7 @@ void ChatParticipants::kickForBulk(
 		Fn<void(BulkMemberResult)> done) {
 	using Result = BulkMemberResult;
 	if (!lease || _bulkKickLease.lock() != lease || _bulkKickPendingLease
-		|| _bulkKickWaitUntil > crl::now()) {
+		|| bulkKickWaitUntil() > crl::now()) {
 		done(Result::Stopped);
 		return;
 	}
@@ -875,8 +880,11 @@ void ChatParticipants::kickForBulk(
 	const auto failed = [=](const MTP::Error &error) {
 		const auto type = QStringView(error.type());
 		if (const auto delay = BulkMemberFloodDelay(type)) {
-			_bulkKickWaitUntil = std::max(_bulkKickWaitUntil, crl::now() + crl::time(delay));
+			_session->local().rememberMandatoryWait(kBulkRemovalWait,
+				_session->uniqueId(), 0, crl::now() + crl::time(delay));
 			complete(Result::Failed);
+		} else if (type.startsWith(u"FLOOD_WAIT_") || type.startsWith(u"FLOOD_PREMIUM_WAIT_")) {
+			complete(Result::Stopped);
 		} else if (type == u"USER_NOT_PARTICIPANT") {
 			complete(Result::Absent);
 		} else if (type == u"CHAT_ADMIN_REQUIRED" || type == u"CHANNEL_PRIVATE"
@@ -909,7 +917,10 @@ void ChatParticipants::kickForBulk(
 	};
 	const auto send = [=](ChatRestrictionsInfo oldRights) {
 		_bulkKickTimeout.cancel();
-		if (const auto blocked = check()) {
+		if (bulkKickWaitUntil() > crl::now()) {
+			complete(Result::Stopped);
+			return;
+		} else if (const auto blocked = check()) {
 			complete(*blocked);
 			return;
 		}

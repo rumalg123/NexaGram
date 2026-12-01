@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/history_smart_selection_box.h"
 
+#include "api/api_bulk_member_policy.h"
 #include "base/timer.h"
 #include "data/data_messages.h"
 #include "data/data_search_controller.h"
@@ -14,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/history.h"
 #include "main/main_session.h"
 #include "mtproto/sender.h"
+#include "storage/storage_account.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
@@ -28,6 +30,7 @@ namespace {
 
 constexpr auto kPageDelay = crl::time(250);
 constexpr auto kSecond = crl::time(1000);
+constexpr auto kSmartSelectWait = Storage::MandatoryWaitScope::SmartSelect;
 
 [[nodiscard]] std::optional<SmartSelectionRange> SelectedRange(
 		const MessageIdsList &ids) {
@@ -107,6 +110,7 @@ private:
 	const QPointer<Ui::RoundButton> _selectMatches;
 	PeerData *_peer = nullptr;
 	PeerData *_migrated = nullptr;
+	std::shared_ptr<bool> _scan;
 	MTP::Sender _api;
 	SmartMessageSelection _selection;
 	Fn<void(SmartMessageSelection)> _apply;
@@ -131,6 +135,7 @@ WholeChatScan::WholeChatScan(
 	}
 }))
 , _peer(history->peer.get())
+, _scan(history->session().local().reserveSmartSelectScan())
 , _api(&history->session().mtp())
 , _selection(std::move(selection))
 , _apply(std::move(apply))
@@ -149,9 +154,16 @@ void WholeChatScan::requestPage() {
 	const auto &range = _selection.range();
 	if (!_apply || _requestId) {
 		return;
-	} else if (_peer->session().frozen()
+	} else if (!_scan || _peer->session().frozen()
 		|| (range && range->peer != _peer->id)) {
 		fail();
+		return;
+	}
+	auto &session = _peer->session();
+	session.local().startMandatoryWaits(kSmartSelectWait, session.uniqueId());
+	_resumeAt = session.local().mandatoryWaitUntil(kSmartSelectWait, session.uniqueId());
+	if (_resumeAt > crl::now()) {
+		resume();
 		return;
 	}
 	showProgress();
@@ -173,6 +185,7 @@ void WholeChatScan::cancel() {
 	if (const auto request = base::take(_requestId)) {
 		_api.request(request).cancel();
 	}
+	_scan.reset();
 }
 
 void WholeChatScan::remove(FullMsgId id) {
@@ -239,18 +252,14 @@ void WholeChatScan::pageReceived(const MTPmessages_Messages &result) {
 
 void WholeChatScan::pageFailed(const MTP::Error &error) {
 	_requestId = 0;
-	if (!MTP::IsFloodError(error)) {
+	const auto delay = Api::BulkMemberFloodDelay(error.type());
+	if (!delay) {
 		fail();
 		return;
 	}
-	const auto &type = error.type();
-	auto valid = false;
-	const auto seconds = type.mid(type.lastIndexOf('_') + 1).toInt(&valid);
-	if (!valid || seconds < 0) {
-		fail();
-		return;
-	}
-	_resumeAt = crl::now() + seconds * kSecond + kPageDelay;
+	_resumeAt = crl::now() + delay;
+	auto &session = _peer->session();
+	session.local().rememberMandatoryWait(kSmartSelectWait, session.uniqueId(), 0, _resumeAt);
 	resume();
 }
 

@@ -72,6 +72,7 @@ private:
 		int64 size);
 	void checkpointPersistent();
 	void publishPersistent();
+	[[nodiscard]] bool persistentSourceCurrent() const;
 	void stopPersistentRequests();
 	void notifyPersistentProgress(bool transition);
 

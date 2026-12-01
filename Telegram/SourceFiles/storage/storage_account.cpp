@@ -7,8 +7,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_account.h"
 
-#include "storage/download_recovery.h"
-
 #include "core/application.h"
 #include "core/core_settings.h"
 #include "core/file_location.h"
@@ -144,6 +142,16 @@ auto EmptyMessageDraftSources()
 		+ '/';
 }
 
+constexpr auto kMandatoryWaitFiles = std::array{
+	"request-wait-download.bin", "request-wait-history.bin", "request-wait-moderation.bin",
+};
+constexpr auto kLegacyWaitPreferences = std::array{
+	kDownloadRetryPref, "api.smart_select_history_wait", "api.bulk_member_removal_wait",
+};
+constexpr auto kMandatoryWaitFileLimit = 16 + 16 * (kDownloadRetryCount + 1) + 64;
+static_assert(kMandatoryWaitFiles.size() == int(MandatoryWaitScope::Count));
+static_assert(kLegacyWaitPreferences.size() == kMandatoryWaitFiles.size());
+
 [[nodiscard]] QString LegacyTempDirectory() {
 	return cWorkingDir() + u"tdata/tdld/"_q;
 }
@@ -188,6 +196,7 @@ Account::Account(not_null<Main::Account*> owner, const QString &dataName)
 , _cacheBigFileTotalSizeLimit(Database::Settings().totalSizeLimit)
 , _cacheTotalTimeLimit(Database::Settings().totalTimeLimit)
 , _cacheBigFileTotalTimeLimit(Database::Settings().totalTimeLimit)
+, _mandatoryWaitTimer([=] { pollMandatoryWaits(); })
 , _writeMapTimer([=] { writeMap(); })
 , _writePrefsTimer([=] { writePrefs(); })
 , _writeLocationsTimer([=] { writeLocations(); })
@@ -286,6 +295,9 @@ base::flat_set<QString> Account::collectGoodNames() const {
 		"maps",
 		"configs",
 	};
+	for (const auto name : kMandatoryWaitFiles) {
+		result.emplace(QString::fromLatin1(name));
+	}
 	const auto push = [&](FileKey key) {
 		if (!key) {
 			return;
@@ -822,8 +834,19 @@ bool Account::writeMap(bool checked) {
 
 void Account::reset() {
 	_writeSearchSuggestionsTimer.cancel();
+	_mandatoryWaitTimer.cancel();
+	_mandatoryWaits = {};
+	_smartSelectScan.reset();
+	for (const auto key : kLegacyWaitPreferences) {
+		_prefs.remove(QByteArray(key));
+	}
 
 	auto names = collectGoodNames();
+	for (const auto file : kMandatoryWaitFiles) {
+		const auto name = QString::fromLatin1(file);
+		names.remove(name);
+		QFile::remove(_basePath + name);
+	}
 	_draftsMap.clear();
 	_draftCursorsMap.clear();
 	_draftsNotReadMap.clear();
@@ -3999,9 +4022,126 @@ void Account::writePrefsDelayed() {
 	_writePrefsTimer.callOnce(kDelayedWriteTimeout);
 }
 
-bool Account::writeDownloadRetryPreference(const QByteArray &value) {
-	writePrefGeneric(kDownloadRetryPref, value);
-	return writePrefs(true);
+void Account::startMandatoryWaits(MandatoryWaitScope scope, quint64 account) {
+	auto &waits = _mandatoryWaits[int(scope)];
+	if (waits.account() != account && account) {
+		waits.start(account, crl::now());
+		pollMandatoryWaits();
+	}
+}
+
+crl::time Account::mandatoryWaitUntil(
+		MandatoryWaitScope scope, quint64 account, quint64 subject, bool holdForStorage) const {
+	const auto &waits = _mandatoryWaits[int(scope)];
+	return (waits.account() == account) ? waits.until(subject, crl::now(), holdForStorage) : 0;
+}
+
+bool Account::hasMandatoryWaits(MandatoryWaitScope scope, quint64 account) const {
+	const auto &waits = _mandatoryWaits[int(scope)];
+	return waits.account() == account && waits.active();
+}
+
+void Account::rememberMandatoryWait(
+		MandatoryWaitScope scope, quint64 account, quint64 subject, crl::time until) {
+	startMandatoryWaits(scope, account);
+	if (!account || !_mandatoryWaits[int(scope)].remember(subject, until, crl::now())) {
+		return;
+	}
+	if (scope == MandatoryWaitScope::Download) {
+		_downloadWaitChanges.fire({});
+	}
+	pollMandatoryWaits();
+}
+
+rpl::producer<> Account::downloadWaitChanges() const {
+	return _downloadWaitChanges.events();
+}
+
+void Account::pollMandatoryWaits() {
+	const auto now = crl::now();
+	const auto wall = QDateTime::currentMSecsSinceEpoch();
+	auto next = std::optional<qint64>();
+	auto downloadChanged = false;
+	for (auto i = 0; i != int(_mandatoryWaits.size()); ++i) {
+		auto &waits = _mandatoryWaits[i];
+		if (!waits.account()) {
+			continue;
+		}
+		const auto scope = MandatoryWaitScope(i);
+		const auto changed = waits.poll(now, wall, [&] {
+			return readMandatoryWaits(scope);
+		}, [&](QByteArrayView bytes) {
+			return writeMandatoryWaits(scope, bytes);
+		});
+		if (scope == MandatoryWaitScope::Download) {
+			downloadChanged = changed;
+		}
+		if (const auto when = waits.next(); when && (!next || *when < *next)) {
+			next = when;
+		}
+	}
+	_mandatoryWaitTimer.cancel();
+	if (next) {
+		_mandatoryWaitTimer.callOnce(std::clamp(
+			*next - crl::now(), qint64(1), kDownloadRetryTimerMaximum));
+	}
+	if (downloadChanged) {
+		_downloadWaitChanges.fire({});
+	}
+}
+
+MandatoryWaitSnapshot Account::readMandatoryWaits(MandatoryWaitScope scope) {
+	using Status = MandatoryWaitSnapshot::Status;
+	const auto path = _basePath + QString::fromLatin1(kMandatoryWaitFiles[int(scope)]);
+	if (!_localKey || !QFileInfo(_basePath).isDir() || !SafePersistentDownloadPath(path)) {
+		return { .status = Status::Unavailable };
+	}
+	if (PersistentDownloadPathMissing(path)) {
+		const auto legacy = readPrefGeneric(kLegacyWaitPreferences[int(scope)]);
+		return { .bytes = legacy.value_or(QByteArray()), .migrate = legacy.has_value() };
+	}
+	auto file = QFile(path);
+	if (!file.open(QIODevice::ReadOnly | QIODevice::ExistingOnly)) {
+		return { .status = Status::Unavailable };
+	}
+	const auto encrypted = file.read(kMandatoryWaitFileLimit + 1);
+	if (file.error() != QFileDevice::NoError) {
+		return { .status = Status::Unavailable };
+	}
+	auto data = EncryptedDescriptor();
+	if (encrypted.size() > kMandatoryWaitFileLimit || !DecryptLocal(data, encrypted, _localKey)) {
+		return { .status = Status::Invalid };
+	}
+	auto type = quint32(0);
+	data.stream >> type;
+	if (data.stream.status() != QDataStream::Ok || type != quint32(scope)) {
+		return { .status = Status::Invalid };
+	}
+	return { .bytes = data.buffer.readAll() };
+}
+
+bool Account::writeMandatoryWaits(MandatoryWaitScope scope, QByteArrayView bytes) {
+	const auto path = _basePath + QString::fromLatin1(kMandatoryWaitFiles[int(scope)]);
+	if (!_localKey || !QFileInfo(_basePath).isDir()) {
+		return false;
+	}
+	auto data = EncryptedDescriptor(sizeof(quint32) + bytes.size());
+	data.stream << quint32(scope);
+	if (data.stream.writeRawData(bytes.constData(), bytes.size()) != bytes.size()
+		|| !ReplacePendingDownloadRegistry(path, PrepareEncrypted(data, _localKey))) {
+		return false;
+	}
+	clearPref(kLegacyWaitPreferences[int(scope)]);
+	return true;
+}
+
+std::shared_ptr<bool> Account::reserveSmartSelectScan() {
+	if (!_smartSelectScan.expired()) {
+		return nullptr;
+	}
+	auto lease = std::make_shared<bool>(true);
+	_smartSelectScan = lease;
+	return lease;
 }
 
 bool Account::writePrefs(bool checked) {

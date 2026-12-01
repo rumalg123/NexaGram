@@ -208,7 +208,6 @@ private:
 	std::weak_ptr<BulkKickLease> _bulkKickLease;
 	std::shared_ptr<BulkKickLease> _bulkKickPendingLease;
 	base::Timer _bulkKickTimeout;
-	crl::time _bulkKickWaitUntil = 0;
 
 	struct Kicked {
 		rpl::variable<bool> value = false;

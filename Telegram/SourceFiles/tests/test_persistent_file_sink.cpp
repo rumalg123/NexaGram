@@ -49,6 +49,8 @@ using namespace Qt::StringLiterals;
 using Sink = Storage::PersistentFileSink;
 using Result = Sink::Result;
 constexpr auto kPart = Storage::kPersistentDownloadPartSize;
+int ChecksPassed = 0;
+int FixturesSkipped = 0;
 #ifdef Q_OS_WIN
 constexpr auto kOwnedCleanup = Result::Ok;
 #else
@@ -60,6 +62,13 @@ void Check(bool condition, const char *what) {
 		std::fprintf(stderr, "Persistent file sink test failed: %s\n", what);
 		std::exit(EXIT_FAILURE);
 	}
+	++ChecksPassed;
+}
+
+int ReportChecks() {
+	std::printf("persistent-file-sink: %d checks passed, 0 failed, %d fixtures skipped\n",
+		ChecksPassed, FixturesSkipped);
+	return EXIT_SUCCESS;
 }
 
 Sink::Job Job(const QTemporaryDir &dir, QString name, qint64 size) {
@@ -552,6 +561,7 @@ void TestLinkedDirectory(const QTemporaryDir &dir) {
 			SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
 		const auto error = GetLastError();
 		if (error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_INVALID_PARAMETER) {
+			++FixturesSkipped;
 			std::fprintf(stderr, "Skipping directory symlink fixture, Windows error %lu\n", error);
 			return;
 		}
@@ -971,7 +981,8 @@ void TestManagedAdmissionPolicy() {
 		&& !Storage::SmallDownload(-1), "conservative size classes");
 	Check(Storage::DownloadDcLimit(0, 5) == 5 && Storage::DownloadDcLimit(9, 5) == 9
 		&& Storage::DownloadDcLimit(1, 2) == 1 && Storage::DownloadDcLimit(1.5, 2) == 2
-		&& Storage::DownloadDcLimit(65, 2) == 2
+		&& Storage::DownloadDcLimit(65, 2) == 65
+		&& Storage::DownloadDcLimit(double(std::numeric_limits<int>::max()) + 1, 2) == 2
 		&& Storage::DownloadDcLimit(std::numeric_limits<double>::quiet_NaN(), 3) == 3,
 		"validated DC refresh retains last good value");
 	Check(Storage::DownloadUsesDc(2, 4, 2) && Storage::DownloadUsesDc(2, 4, 4)
@@ -1871,25 +1882,231 @@ void TestManagedRetryPersistence() {
 	const auto account = quint64(17);
 	const auto now = qint64(1800000000000);
 	const auto deadlines = DownloadRetryDeadlines{
-		{ 10, now + 60000 }, { 11, now - 1 }, { 12, now + kDownloadRetryMaximum + 1 },
+		{ 10, now + 60000 }, { 11, now - 1 },
 	};
-	const auto encoded = EncodeDownloadRetryDeadlines(account, deadlines);
-	Check(DecodeDownloadRetryDeadlines(encoded, account, now) == DownloadRetryDeadlines{ { 10, now + 60000 } },
-		"account snapshots restore live wall-clock deadlines only");
-	Check(DecodeDownloadRetryDeadlines(
-			EncodeDownloadRetryDeadlines(account, { { 10, now + 60000 } }), account, now + 60000).empty()
-		&& DecodeDownloadRetryDeadlines(encoded.chopped(1), account, now).empty()
-		&& DecodeDownloadRetryDeadlines(encoded + QByteArray(1, 'x'), account, now).empty()
-		&& DecodeDownloadRetryDeadlines(encoded, account + 1, now).empty(),
-		"expiry, truncation, trailing data and another account cannot create waits");
+	const auto encoded = EncodeDownloadRetryDeadlines(account, deadlines, now);
+	for (const auto clock : { now, now - 9000000, now + 9000000 }) {
+		Check(DecodeDownloadRetryDeadlines(encoded, account, clock) == DownloadRetryDeadlines{ { 10, 60000 } },
+			"restart preserves observed remaining time across wall-clock changes");
+	}
+	const auto restored = DecodeDownloadRetryDeadlines(encoded, account, now + 9000000).value();
+	const auto freshClock = qint64(2000);
+	const auto until = freshClock + restored.at(10);
+	auto bandwidth = DownloadBandwidth();
+	const auto save = bandwidth.createJob(0, freshClock);
+	const auto managed = bandwidth.reserve(save, freshClock);
+	const auto native = bandwidth.playback(freshClock);
+	Check(managed && native, "create managed and native payload gates");
+	managed->deferUntil(until);
+	native->deferUntil(until);
+	Check(managed->transmit(until - 1) == 1 && native->transmit(until - 1) == 1
+		&& managed->transmit(until) == 0 && native->transmit(until) == 0,
+		"both worker dispatch paths honor the restored document wait");
+	Check(DecodeDownloadRetryDeadlines(EncodeDownloadRetryDeadlines(account, deadlines, now + 60000),
+			account, now) == DownloadRetryDeadlines()
+		&& !DecodeDownloadRetryDeadlines(encoded.chopped(1), account, now)
+		&& !DecodeDownloadRetryDeadlines(encoded + QByteArray(1, 'x'), account, now)
+		&& DecodeDownloadRetryDeadlines(encoded, account + 1, now) == DownloadRetryDeadlines(),
+		"expired records clear, corruption is distinguishable and account waits stay isolated");
 	auto invalid = encoded;
-	invalid[3] = char(2);
-	Check(DecodeDownloadRetryDeadlines(invalid, account, now).empty(), "unsupported pref format");
+	invalid[3] = char(3);
+	Check(!DecodeDownloadRetryDeadlines(invalid, account, now), "unsupported pref format");
+	auto inventory = DownloadRetryDeadlines();
+	for (auto document = quint64(1); document <= kDownloadRetryCount; ++document) {
+		Check(RememberDownloadWait(inventory, document, now + 60000, now), "fill bounded wait inventory");
+	}
+	Check(RememberDownloadWait(inventory, 1000, now + 90000, now)
+		&& !RememberDownloadWait(inventory, 1001, now + 80000, now)
+		&& inventory.size() == kDownloadRetryCount + 1 && inventory.at(0) == now + 90000,
+		"overflow retains old records and the longest new wait");
+	Check(DecodeDownloadRetryDeadlines(EncodeDownloadRetryDeadlines(account, inventory, now),
+			account, now).value().at(0) == 90000,
+		"overflow embargo survives restart");
 	Check(DownloadCdnHashMatches(13, 13, true)
 		&& !DownloadCdnHashMatches(14, 13, true)
 		&& !DownloadCdnHashMatches(13, 13, false)
 		&& !DownloadCdnHashMatches(0, 0, true),
 		"CDN acceptance requires both the exact authenticated range and matching digest");
+}
+
+void TestMixedDownloadOccupancy() {
+	using namespace Storage;
+	constexpr auto small = 1024;
+	constexpr auto large = kLargeDownloadBoundary;
+	for (const auto incumbent : { 17, 22 }) {
+		const auto other = (incumbent == 17) ? 22 : 17;
+		auto candidate = DownloadFileOccupancy(other, small, 2, 4);
+		if (incumbent == 17) {
+			candidate.add(incumbent, small, 2, 0);
+		} else {
+			candidate.reserve(incumbent, small, 2, 0);
+		}
+		candidate.add(incumbent, small, 2, 0);
+		candidate.add(35, large, 2, 4);
+		candidate.add(45, small, 7, 8);
+		Check(!candidate.fits(1) && candidate.fits(2),
+			"native-first and managed-first consume one original DC slot per document");
+		candidate.add(45, small, 5, 4);
+		candidate.add(46, small, 4, 0);
+		Check(!candidate.fits(2) && candidate.fits(3), "a migrated retry must also fit its routed DC");
+		candidate.reserve(other, small, 2, 4);
+		Check(!candidate.fits(2), "own reservation cannot claim a saturated route ahead of active files");
+		candidate.add(other, 0, 2, 4);
+		Check(candidate.fits(1), "an existing shared document can drain after a limit reduction");
+	}
+	const auto unrelatedAccount = DownloadFileOccupancy(22, small, 2, 4);
+	Check(unrelatedAccount.fits(1), "an independent account has independent occupancy");
+	Check(DownloadUsesDc(2, 4, 2) && DownloadUsesDc(2, 4, 4)
+		&& !DownloadUsesDc(2, 4, 3), "redirect retains original and routed DCs");
+	Check(!SmallDownload(0) && !SmallDownload(kLargeDownloadBoundary)
+		&& SmallDownload(kLargeDownloadBoundary - 1), "unknown and exact boundary use the large class");
+}
+
+void TestMandatoryWaitRecovery() {
+	using namespace Storage;
+	using Status = MandatoryWaitSnapshot::Status;
+	constexpr auto account = quint64(17);
+	constexpr auto document = quint64(201);
+	constexpr auto wall = qint64(1800000000000);
+	auto durable = QByteArray();
+	auto writes = 0;
+	auto storageAvailable = true;
+	auto allowWrite = false;
+	auto waits = MandatoryWaits();
+	const auto read = [&] {
+		return storageAvailable ? MandatoryWaitSnapshot{ .bytes = durable }
+			: MandatoryWaitSnapshot{ .status = Status::Unavailable };
+	};
+	const auto write = [&](const QByteArray &bytes) {
+		++writes;
+		if (allowWrite) {
+			durable = bytes;
+		}
+		return allowWrite;
+	};
+	waits.start(account, 100);
+	Check(!waits.poll(100, wall, read, write) && !waits.next(), "fresh profile starts eligible");
+	Check(waits.remember(document, 60000, 100), "observe mandatory RPC duration");
+	Check(!waits.poll(100, wall, read, write) && writes == 1 && durable.isEmpty()
+		&& waits.until(document, 100) == 60000 && waits.until(document + 1, 100) == 0,
+		"first refused write leaves the known wait and its document scope in memory");
+	Check(waits.next() == 1100 && !waits.poll(1099, wall, read, write) && writes == 1,
+		"storage retry has a deadline and makes no intervening write");
+	Check(!waits.poll(1100, wall, read, write) && waits.next() == 3100 && writes == 2
+		&& waits.until(document, 1100) == 60000, "repeated failure backs off with no shorter wait");
+	auto newSession = [&]() -> const MandatoryWaits & { return waits; };
+	Check(newSession().until(document, 1200) == 60000
+		&& !waits.remember(document, 2000, 1200),
+		"new session and alternate source use the account's same document deadline");
+	allowWrite = true;
+	Check(!waits.poll(3100, wall + 9000000, read, write) && writes == 3
+		&& waits.next() == 60000, "successful retry commits and stops the backoff");
+	Check(DecodeDownloadRetryDeadlines(durable, account, wall - 9000000).value().at(document) == 56900,
+		"retry serializes remaining monotonic time at the successful attempt");
+
+	auto restored = MandatoryWaits();
+	restored.start(account, 4000);
+	storageAvailable = false;
+	Check(restored.poll(4000, wall, read, write) && restored.next() == 5000
+		&& restored.until(document + 1, 4000) == 4000 + kMandatoryWaitReadGrace
+		&& !restored.until(document + 1, 4000, false),
+		"unavailable storage gets a short recovery fence scoped to this ledger");
+	Check(restored.remember(document + 1, 50000, 4200)
+		&& !restored.poll(4200, wall, read, write) && writes == 3,
+		"recorded wait does not overwrite an unread snapshot");
+	storageAvailable = true;
+	Check(restored.poll(5000, wall + 9000000, read, write) && writes == 4
+		&& restored.until(document, 5000) == 61900
+		&& restored.until(document + 1, 5000) == 50000
+		&& restored.until(document + 2, 5000) == 0,
+		"recovered storage merges live and saved waits without guessing a duration");
+
+	auto otherAccount = MandatoryWaits();
+	otherAccount.start(account + 1, 5000);
+	Check(!otherAccount.poll(5000, wall, read, write) && !otherAccount.active(),
+		"authenticated owner mismatch cannot impose another account's waits");
+	auto corrupt = MandatoryWaits();
+	corrupt.start(account, 5000);
+	const auto malformed = [&] { return MandatoryWaitSnapshot{ .bytes = durable.chopped(1) }; };
+	Check(!corrupt.poll(5000, wall, malformed, write) && !corrupt.active() && !corrupt.next(),
+		"corrupt snapshot with no surviving evidence does not invent an account embargo");
+	const auto unavailable = [] { return MandatoryWaitSnapshot{ .status = Status::Unavailable }; };
+	corrupt.start(account, 5000);
+	Check(corrupt.poll(5000, wall, unavailable, write)
+		&& !corrupt.poll(6000, wall, unavailable, write)
+		&& corrupt.poll(10000, wall, unavailable, write) && !corrupt.until(document, 10000)
+		&& corrupt.next() > 10000,
+		"unreadable storage does not renew the grace fence or stop bounded retries");
+	allowWrite = false;
+	Check(restored.poll(62000, wall, read, write) && !restored.until(document, 62000)
+		&& restored.next() == 63000, "expired waits unblock in memory even if cleanup write fails");
+	for (auto now = qint64(63000); now < 400000; now = *restored.next()) {
+		Check(!restored.poll(now, wall, read, write) && restored.next() > now
+			&& *restored.next() - now <= kMandatoryWaitRetryLimit,
+			"storage retry remains bounded and schedules no Telegram work");
+	}
+}
+
+void TestLegacyMandatoryWaitMigration() {
+	using namespace Storage;
+	constexpr auto account = quint64(17);
+	constexpr auto wall = qint64(1800000000000);
+	auto legacy = QByteArray();
+	{
+		auto output = QDataStream(&legacy, QIODevice::WriteOnly);
+		output.setVersion(QDataStream::Qt_5_0);
+		output << quint32(1) << quint32(3) << account
+			<< quint64(10) << (wall + 42000) << quint64(11) << (wall - 1)
+			<< quint64(12) << (wall + kDownloadRetryMaximum + 1);
+	}
+	auto migrated = QByteArray();
+	auto waits = MandatoryWaits();
+	waits.start(account, 1000);
+	Check(waits.poll(1000, wall, [&] {
+		return MandatoryWaitSnapshot{ .bytes = legacy, .migrate = true };
+	}, [&](const QByteArray &bytes) {
+		migrated = bytes;
+		return true;
+	}) && waits.until(10, 1000) == 43000 && !waits.until(11, 1000) && !waits.until(12, 1000),
+		"migrate the plausible future legacy deadline without guessing expired or out-of-range waits");
+	Check(DecodeDownloadRetryDeadlines(migrated, account, wall + 600000).value().at(10) == 42000,
+		"migrated valid deadline is independent of later wall-clock changes");
+}
+
+void TestMandatoryWaitDiskRecovery(const QTemporaryDir &dir) {
+	using namespace Storage;
+	const auto path = dir.filePath(u"request-wait-fixture.bin"_s);
+	const auto read = [] { return MandatoryWaitSnapshot(); };
+	const auto write = [&](const QByteArray &bytes) {
+		return ReplacePendingDownloadRegistry(path, bytes);
+	};
+	auto waits = MandatoryWaits();
+	waits.start(17, 100);
+	Check(!waits.poll(100, 100, read, write), "open empty cooldown fixture");
+	Check(QDir().mkdir(path) && waits.remember(42, 8000, 100), "occupy checked write destination");
+	Check(!waits.poll(100, 100, read, write) && QFileInfo(path).isDir()
+		&& waits.until(42, 100) == 8000 && waits.next() == 1100,
+		"actual atomic write refusal leaves target and live wait intact");
+	Check(QDir().rmdir(path) && !waits.poll(1100, 100, read, write)
+		&& DecodeDownloadRetryDeadlines(Read(path), 17, 100).value().at(42) == 6900,
+		"actual atomic write retry publishes the outstanding duration");
+}
+
+void TestRevokedManagedPublication(const QTemporaryDir &dir) {
+	auto job = Job(dir, u"revoked-publication.bin"_s, 3);
+	job.checkpointKey = QByteArray(32, 'a');
+	auto sink = Sink(job);
+	Check(sink.open(false) == Result::Ok && sink.write(0, "end") == Result::Ok
+		&& sink.preparePublish() == Result::Ok, "prepare an authenticated complete stage");
+	const auto revoked = std::atomic<bool>(true);
+	Check(sink.publish(true, &revoked) != Result::Ok
+		&& !QFileInfo::exists(job.destination) && Read(sink.checkpointPath()).size() > 32,
+		"worker refuses final publication after live authorization is revoked");
+	const auto identity = sink.identity();
+	Check(sink.suspend() == Result::Ok, "retain checkpoint data for normal recovery");
+	auto recovered = Sink(job);
+	Check(recovered.open(true, identity) == Result::Ok && recovered.committedSize() == 3,
+		"source revocation preserves the authenticated stage");
 }
 
 void TestManagedStoragePolicy() {
@@ -2104,8 +2321,7 @@ int main(int argc, char **argv) {
 		TestManagedReplayRecovery();
 		TestManagedPlaybackRecovery();
 		TestManagedRetryPersistence();
-		qInfo("Managed download recovery fixtures passed.");
-		return EXIT_SUCCESS;
+		return ReportChecks();
 	}
 	if (args.size() == 4 && args[1] == u"--write-and-exit"_s) {
 		WriteAndExit(args[2], args[3]);
@@ -2124,6 +2340,21 @@ int main(int argc, char **argv) {
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
+	if (args.size() == 2 && args[1] == u"--s2-requests-only"_s) {
+		TestMandatoryWaitRecovery();
+		TestLegacyMandatoryWaitMigration();
+		TestMandatoryWaitDiskRecovery(dir);
+		TestMixedDownloadOccupancy();
+		TestManagedRetryPersistence();
+		TestManagedAdmissionPolicy();
+		TestManagedDispatchPolicy();
+		TestManagedBandwidthReservations();
+		TestManagedReplayRecovery();
+		TestManagedPlaybackRecovery();
+		TestRequestGeneration();
+		TestRevokedManagedPublication(dir);
+		return ReportChecks();
+	}
 	TestUnregisteredDownloadArtifacts(dir);
 #ifdef Q_OS_WIN
 	TestCheckpointReplacement(dir);
@@ -2135,8 +2366,7 @@ int main(int argc, char **argv) {
 		TestOwnership(dir);
 		TestDestination(dir);
 		TestPublicationExit(dir);
-		qInfo("Download filesystem integrity fixtures passed.");
-		return EXIT_SUCCESS;
+		return ReportChecks();
 	}
 	TestDownloadRecoveryLanes();
 	TestManagedStoragePolicy();
@@ -2146,8 +2376,7 @@ int main(int argc, char **argv) {
 		TestFaults(dir);
 		TestRecovery(dir);
 		TestPublicationExit(dir);
-		qInfo("Managed download storage fixtures passed.");
-		return EXIT_SUCCESS;
+		return ReportChecks();
 	}
 	TestRoundTrip(dir);
 	TestFaults(dir);
@@ -2170,6 +2399,8 @@ int main(int argc, char **argv) {
 	TestQueueOperations(dir);
 	TestQueueTransactions(dir);
 	TestManagedAdmissionPolicy();
+	TestMixedDownloadOccupancy();
+	TestRevokedManagedPublication(dir);
 	TestManagedDownloadPresentation();
 	TestManagedDispatchPolicy();
 	TestManagedBandwidthBucket();
@@ -2178,6 +2409,9 @@ int main(int argc, char **argv) {
 	TestManagedReplayRecovery();
 	TestManagedPlaybackRecovery();
 	TestManagedRetryPersistence();
+	TestMandatoryWaitRecovery();
+	TestLegacyMandatoryWaitMigration();
+	TestMandatoryWaitDiskRecovery(dir);
 	TestCreationRecovery(dir);
 	TestPublicationRecovery(dir);
 	TestPublicationExit(dir);
@@ -2188,6 +2422,5 @@ int main(int argc, char **argv) {
 	TestDownloadPresentation();
 	TestDownloadPreferences();
 	TestDownloadOverridesAndPolicy();
-	qInfo("Persistent file sink tests passed.");
-	return EXIT_SUCCESS;
+	return ReportChecks();
 }

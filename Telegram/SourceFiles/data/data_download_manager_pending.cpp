@@ -18,6 +18,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/file_utilities.h"
 #include "core/file_location.h"
 #include "data/data_channel.h"
+#include "data/data_changes.h"
+#include "data/data_chat.h"
 #include "data/data_document.h"
 #include "data/data_file_origin.h"
 #include "data/data_media_types.h"
@@ -312,9 +314,62 @@ bool DownloadManager::managedSourceCurrent(
 		return false;
 	}
 	const auto source = SourceId(*job);
-	const auto document = PendingSourceDocument(session->data().message(source), *job);
+	const auto item = session->data().message(source);
+	if (!item) {
+		return false;
+	}
+	const auto peer = item->history()->peer;
+	if (const auto channel = peer->asChannel()) {
+		if (channel->isForbidden() || (!channel->amIn() && !channel->isPublic())) {
+			return false;
+		}
+	} else if (const auto chat = peer->asChat()) {
+		if (!chat->amIn()) {
+			return false;
+		}
+	}
+	const auto document = PendingSourceDocument(item, *job);
 	return document && document->id == documentId && document->size == size
 		&& document->persistentSourceAllowed(source);
+}
+
+bool DownloadManager::watchManagedSource(
+		not_null<Main::Session*> session,
+		const QUuid &id,
+		Fn<void()> revoked,
+		rpl::lifetime &lifetime) {
+	const auto job = findPending(session, id);
+	if (!job || !job->queue) {
+		return false;
+	}
+	const auto origin = SourceId(*job);
+	const auto item = session->data().message(origin);
+	if (!item || !managedSourceCurrent(session, id, job->document, job->file.size)) {
+		return false;
+	}
+	const auto check = [=, document = job->document, size = job->file.size] {
+		if (!managedSourceCurrent(session, id, document, size)) {
+			revoked();
+		}
+	};
+	const auto peer = item->history()->peer;
+	if (const auto channel = peer->asChannel()) {
+		channel->flagsValue() | rpl::skip(1) | rpl::on_next(check, lifetime);
+	} else if (const auto chat = peer->asChat()) {
+		chat->flagsValue() | rpl::skip(1) | rpl::on_next(check, lifetime);
+	}
+	using Flag = MessageUpdate::Flag;
+	session->changes().messageUpdates(Flag::Edited | Flag::Destroyed
+	) | rpl::on_next([=](const MessageUpdate &update) {
+		if (update.item->fullId() == origin) {
+			if (update.flags & Flag::Destroyed) {
+				revoked();
+			} else {
+				check();
+			}
+		}
+	}, lifetime);
+	return true;
 }
 
 bool DownloadManager::savePending(
@@ -1922,6 +1977,17 @@ void DownloadManager::publishRecoveredPending(
 		not_null<Main::Session*> session,
 		const Job &job) {
 	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
+	if (job.queue && !managedSourceCurrent(session, job.file.id, job.document, job.file.size)) {
+		runtime.inspectedBytes = job.file.size;
+		runtime.managedNeedsSource = true;
+		runtime.issue = Storage::DownloadIssue::SourceLookup;
+		pendingLoaderUpdated(true);
+		if (!runtime.queueStartupHeld && !runtime.managedBlocked) {
+			runtime.resolve = runtime.start = true;
+			resolvePending();
+		}
+		return;
+	}
 	if (job.queue && !reserveManagedStorage(session, job, runtime, true)) {
 		runtime.storageReinspect = true;
 		scanPending();
@@ -1932,16 +1998,25 @@ void DownloadManager::publishRecoveredPending(
 	Assert(reserved);
 	const auto weak = base::make_weak(session.get());
 	const auto stop = std::make_shared<std::atomic<bool>>(false);
+	const auto authorization = std::make_shared<rpl::lifetime>();
+	if (job.queue && !watchManagedSource(session, job.file.id, [=] {
+		stop->store(true);
+	}, *authorization)) {
+		stop->store(true);
+	}
 	runtime.stopPublication = stop;
 	runtime.resolve = runtime.start = false;
 	Storage::TracePendingDownload(job.file.id, "retrying committed publication");
 	pendingLoaderUpdated(true);
 	auto done = crl::guard(this, [=](Sink::Result result) {
+		authorization->destroy();
 		_pendingScanVolumes.release(volume);
 		const auto session = weak.get();
 		const auto current = session ? findPending(session, job.file.id) : nullptr;
-		if (current && current->state == State::Finalizing) {
-			auto &runtime = sessionData(session).pendingRuntime[job.file.id];
+		const auto runtimeEntry = current ? &sessionData(session).pendingRuntime : nullptr;
+		if (current && current->state == State::Finalizing && runtimeEntry->contains(job.file.id)
+			&& runtimeEntry->find(job.file.id)->second.stopPublication == stop) {
+			auto &runtime = runtimeEntry->find(job.file.id)->second;
 			runtime.stopPublication.reset();
 			releaseManagedStorage(session, job.file.id, runtime);
 			runtime.inspectionFailed = (result != Sink::Result::Ok);
@@ -2585,7 +2660,7 @@ void DownloadManager::scheduleManagedDownloads() {
 			continue;
 		}
 		const auto document = PendingSourceDocument(item, job);
-		if (!document || document->size != job.file.size || !document->persistentSourceAllowed(origin)) {
+		if (!document || !managedSourceCurrent(session, id.job, job.document, job.file.size)) {
 			runtime.managedNeedsSource = true;
 			runtime.managedEligibleSince = 0;
 			wakeManagedDownloads();
@@ -2685,7 +2760,8 @@ void DownloadManager::resolvePending() {
 			const auto i = data.pendingRuntime.find(job.file.id);
 			const auto managed = job.queue.has_value();
 			if (i == end(data.pendingRuntime) || !i->second.inspected
-				|| (managed && (!Storage::PendingDownloadQueueEligible(job) || i->second.queueStartupHeld
+				|| (managed && ((!Storage::PendingDownloadQueueEligible(job) && job.state != State::Finalizing)
+					|| i->second.queueStartupHeld
 					|| !Core::App().downloadSettings().advancedQueueMode()
 					|| _managedSourceLookups >= Storage::kManagedDownloadPreparationLimit))
 				|| (!managed && _pendingResolveBusy) || i->second.releasingSource
@@ -2756,7 +2832,8 @@ void DownloadManager::resolvePending() {
 					return;
 				}
 				const auto current = *found;
-				if (current.queue && (!Storage::PendingDownloadQueueEligible(current)
+				if (current.queue && ((!Storage::PendingDownloadQueueEligible(current)
+					&& current.state != State::Finalizing)
 					|| !Core::App().downloadSettings().advancedQueueMode())) {
 					finish();
 					return;
@@ -2765,7 +2842,8 @@ void DownloadManager::resolvePending() {
 					const auto item = session->data().message(origin);
 					const auto document = PendingSourceDocument(item, job);
 					if (!document || document->id != job.document || document->size != job.file.size
-						|| !document->persistentSourceAllowed(origin)) {
+						|| !document->persistentSourceAllowed(origin)
+						|| (current.queue && !managedSourceCurrent(session, job.file.id, job.document, job.file.size))) {
 						unavailable = true;
 					} else if (!reference->isEmpty()) {
 						Test::DownloadJobEvent(session, job.file.id, "source_valid");
@@ -2775,6 +2853,10 @@ void DownloadManager::resolvePending() {
 							auto &runtime = sessionData(session).pendingRuntime[job.file.id];
 							runtime.managedNeedsSource = false;
 							runtime.managedRetryAt = 0;
+							if (current.state == State::Finalizing) {
+								runtime.inspected = false;
+								scanPending();
+							}
 							finish();
 							return;
 						}
