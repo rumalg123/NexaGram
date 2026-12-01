@@ -1734,7 +1734,7 @@ void Widget::setupDownloadBar() {
 				}
 				if (first && first->isHistoryEntry()) {
 					controller()->showMessage(first);
-				} else if (first) {
+				} else if (first || Core::App().downloadManager().pendingSummary().batch.pending) {
 					controller()->showSection(
 						Info::Downloads::Make(
 							controller()->session().user()));

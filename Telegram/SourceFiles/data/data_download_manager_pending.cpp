@@ -300,7 +300,7 @@ void DownloadManager::SessionData::indexPending() {
 	for (auto i = size_t(0); i != pending.jobs.size(); ++i) {
 		const auto &job = pending.jobs[i];
 		pendingIndexes.insert(job.file.id, i);
-		pendingDocuments.insert(job.document);
+		pendingDocuments.insert(job.document, i);
 		pendingDestinations.insert(
 			Storage::PendingDownloadDestinationKey(job.file.destination), job.file.id);
 	}
@@ -506,7 +506,9 @@ void DownloadManager::loadPending(
 		data.indexPending();
 		flushPendingViews();
 		Storage::TracePendingDownload({}, "pending jobs discovered", int(ids->size()));
-		showPendingPage(strong, std::move(ids), 0);
+		if (data.pendingRowsRequested) {
+			showPendingPage(strong, std::move(ids), 0);
+		}
 		scanPending();
 		wakeManagedDownloads();
 	});
@@ -640,6 +642,8 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 	} else if (!savePending(session, std::move(changed))) {
 		return { QueueResult::WriteFailed };
 	}
+	auto rows = std::make_shared<std::vector<QUuid>>();
+	rows->reserve(ids.size());
 	for (auto index = size_t(0); index != ids.size(); ++index) {
 		const auto &id = ids[index];
 		const auto job = findPending(session, id.job);
@@ -651,7 +655,10 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 		});
 		Test::RegisterDownloadJob(session, id.job, job->document, int(job->state), "queue_registered");
 		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(job->queue->disposition), job->queue->order);
-		showPendingRow(session, *job);
+		rows->push_back(id.job);
+	}
+	if (sessionData(session).pendingRowsRequested) {
+		showPendingPage(base::make_weak(session), std::move(rows), 0);
 	}
 	pendingLoaderUpdated(true);
 	return { QueueResult::Applied, std::move(ids) };
@@ -659,8 +666,11 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 
 Storage::PendingDownloadId DownloadManager::managedDownloadFor(uint64 account, uint64 document) const {
 	if (const auto session = pendingSession(account)) {
-		for (const auto &job : sessionData(session).pending.jobs) {
-			if (job.queue && job.document == document) {
+		const auto &data = sessionData(session);
+		const auto index = data.pendingDocuments.constFind(document);
+		if (index != data.pendingDocuments.cend()) {
+			const auto &job = data.pending.jobs[*index];
+			if (job.queue) {
 				return { account, job.file.id };
 			}
 		}
@@ -1173,6 +1183,23 @@ bool DownloadManager::updatePending(
 	return saved;
 }
 
+void DownloadManager::requestPendingRows(uint64 account) {
+	const auto session = pendingSession(account);
+	if (!session || _pendingQuitting) {
+		return;
+	}
+	auto &data = sessionData(session);
+	if (!std::exchange(data.pendingRowsRequested, true) && !data.pending.jobs.empty()) {
+		auto ids = std::make_shared<std::vector<QUuid>>();
+		const auto jobs = Storage::OrderedPendingDownloads(data.pending.jobs);
+		ids->reserve(jobs.size());
+		for (const auto job : jobs) {
+			ids->push_back(job->file.id);
+		}
+		showPendingPage(base::make_weak(session), std::move(ids), 0);
+	}
+}
+
 void DownloadManager::showPendingPage(
 		base::weak_ptr<Main::Session> owner,
 		std::shared_ptr<std::vector<QUuid>> ids,
@@ -1182,26 +1209,33 @@ void DownloadManager::showPendingPage(
 		return;
 	}
 	const auto till = std::min(index + 32, ids->size());
+	auto added = false;
 	for (; index != till; ++index) {
 		if (const auto job = findPending(session, (*ids)[index])) {
-			showPendingRow(session, *job);
+			added = showPendingRow(session, *job, false) || added;
 		}
+	}
+	if (added) {
+		_loadingListChanges.fire({});
+		pendingLoaderUpdated(true);
 	}
 	if (index != ids->size()) {
 		crl::on_main(this, [=] { showPendingPage(owner, ids, index); });
 	}
 }
 
-void DownloadManager::showPendingRow(
+bool DownloadManager::showPendingRow(
 		not_null<Main::Session*> session,
-		const Job &record) {
+		const Job &record,
+		bool notify) {
 	const auto job = record;
-	if (!job.queue && job.state == State::Cancelling) {
-		return;
+	auto &data = sessionData(session);
+	if (!data.pendingRowsRequested || (!job.queue && job.state == State::Cancelling)) {
+		return false;
 	}
-	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
+	auto &runtime = data.pendingRuntime[job.file.id];
 	if (runtime.row) {
-		return;
+		return false;
 	}
 	const auto name = QFileInfo(job.file.destination).fileName();
 	const auto document = session->data().document(
@@ -1219,12 +1253,15 @@ void DownloadManager::showPendingRow(
 		job.file.size);
 	const auto row = generateExternalItem(document);
 	runtime.row = row;
-	sessionData(session).pendingRowIds.insert(row, job.file.id);
+	data.pendingRowIds.insert(row.get(), job.file.id);
 	const auto id = Storage::PendingDownloadId{ session->uniqueId(), job.file.id };
 	addLoadingExternal({ .item = row, .document = document }, {}, 0,
-		[=] { actOnPending(id, Storage::DownloadAction::Cancel); }, id, job.started);
+		[=] { actOnPending(id, Storage::DownloadAction::Cancel); }, id, job.started, notify);
 	Test::DownloadJobEvent(session.get(), job.file.id, "pending_row_shown");
-	pendingLoaderUpdated(true);
+	if (notify) {
+		pendingLoaderUpdated(true);
+	}
+	return true;
 }
 
 void DownloadManager::hidePendingRow(
@@ -1483,6 +1520,9 @@ rpl::producer<uint64> DownloadManager::pendingCleanupDeferred() const {
 void DownloadManager::pendingLoaderUpdated(
 		bool transition,
 		Storage::PendingDownloadId id) {
+	if (_pendingQuitting) {
+		return;
+	}
 	_pendingViewsDirty = _pendingViewsDirty || transition;
 	if (transition) {
 		wakeManagedDownloads();
@@ -1560,6 +1600,9 @@ void DownloadManager::flushPendingViews() {
 			}
 			summary.batch.add(view ? view->written : runtime.inspectedBytes, job.file.size, status);
 			const auto transferring = status == Status::Downloading;
+			if (transferring) {
+				summary.transferringBytes.add(view ? view->written : 0, job.file.size);
+			}
 			summary.transferring += transferring;
 			summary.waiting += status == Status::Queued || Storage::MatchesDownloadFilter(status, Filter::Blocked);
 			summary.waitingForDc += status == Status::WaitingCapacity;
@@ -1583,6 +1626,9 @@ void DownloadManager::flushPendingViews() {
 		_pendingSummary.batch.completed += summary.batch.completed;
 		_pendingSummary.batch.cancelled += summary.batch.cancelled;
 		_pendingSummary.batch.pending += summary.batch.pending;
+		_pendingSummary.batch.cancelling += summary.batch.cancelling;
+		_pendingSummary.transferringBytes.add(
+			summary.transferringBytes.written, summary.transferringBytes.total);
 		_pendingSummary.batch.failed += summary.batch.failed;
 		_pendingSummary.transferring += summary.transferring;
 		_pendingSummary.managed = _pendingSummary.managed || summary.managed;
@@ -3255,6 +3301,7 @@ bool DownloadManager::persistentQuitPending() {
 		return _pendingQuitWorkers > 0;
 	}
 	_pendingQuitting = true;
+	_pendingViewTimer.cancel();
 	_managedRetryTimer.cancel();
 	_storageTimer.cancel();
 	_bandwidthTimer.cancel();

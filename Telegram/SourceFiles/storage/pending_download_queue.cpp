@@ -56,6 +56,16 @@ std::optional<QByteArray> ReadRegistryFile(const QString &path) {
 		: std::nullopt;
 }
 
+std::optional<QUuid> DecodeMarker(quint64 account, const QByteArray &plain) {
+	auto magic = quint32();
+	auto version = quint32();
+	auto owner = quint64();
+	auto store = QUuid();
+	return (Unpack(plain, magic, version, owner, store) && magic == kMarker
+		&& version == kSchemaVersion && owner == account && !store.isNull())
+		? std::make_optional(store) : std::nullopt;
+}
+
 QString DatabasePath(const QString &path, const QUuid &id) {
 	return path + u"."_s + id.toString(QUuid::WithoutBraces) + u".sqlite"_s;
 }
@@ -127,7 +137,11 @@ bool ReadMeta(
 	auto query = QSqlQuery(db);
 	if (!query.exec(u"PRAGMA user_version"_s) || !query.next()
 		|| query.value(0).toUInt() != kSchemaVersion
-		|| !query.exec(u"SELECT value FROM metadata WHERE key=1"_s) || !query.next()) {
+		|| !query.prepare(u"SELECT value FROM metadata WHERE key=1 AND length(value)<=?"_s)) {
+		return false;
+	}
+	query.bindValue(0, kMaxRecordBytes);
+	if (!query.exec() || !query.next()) {
 		return false;
 	}
 	const auto encrypted = query.value(0).toByteArray();
@@ -325,14 +339,8 @@ std::optional<PendingDownloadRegistry> LoadPendingDownloadQueue(
 		return std::nullopt;
 	}
 	const auto plain = codec.open(*bytes);
-	auto magic = quint32();
-	auto version = quint32();
-	auto owner = quint64();
-	auto store = QUuid();
-	if (Unpack(plain, magic, version, owner, store) && magic == kMarker) {
-		return (version == kSchemaVersion && owner == account && !store.isNull())
-			? ReadDatabase(path, account, codec, store)
-			: std::nullopt;
+	if (const auto store = DecodeMarker(account, plain)) {
+		return ReadDatabase(path, account, codec, *store);
 	}
 	return ParsePendingDownloads(account, plain);
 }
@@ -346,10 +354,11 @@ bool StorePendingDownloadQueue(
 	const auto create = previous.store.isNull();
 	next.store = create ? QUuid::createUuid() : previous.store;
 	next.transaction = QUuid::createUuid();
-	if (!create) {
-		return CommitDatabase(path, account, codec, previous, next, false);
-	}
 	const auto legacy = ReadRegistryFile(path);
+	if (!create) {
+		return legacy && DecodeMarker(account, codec.open(*legacy)) == previous.store
+			&& CommitDatabase(path, account, codec, previous, next, false);
+	}
 	if (legacy) {
 		const auto decoded = ParsePendingDownloads(account, codec.open(*legacy));
 		if (!decoded || decoded->jobs != previous.jobs) {

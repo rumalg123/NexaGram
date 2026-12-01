@@ -159,6 +159,7 @@ void Provider::refreshViewer() {
 	}
 	_started = true;
 	auto &manager = Core::App().downloadManager();
+	manager.requestPendingRows(_controller->session().uniqueId());
 	rpl::single(rpl::empty) | rpl::then(
 		manager.loadingListChanges() | rpl::to_empty
 	) | rpl::on_next([=, &manager] {

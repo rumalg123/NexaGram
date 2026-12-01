@@ -233,6 +233,7 @@ struct DownloadBatchProgress {
 	qint64 completed = 0;
 	qint64 cancelled = 0;
 	qint64 pending = 0;
+	qint64 cancelling = 0;
 	qint64 failed = 0;
 
 	DownloadBatchProgress() = default;
@@ -244,7 +245,9 @@ struct DownloadBatchProgress {
 
 	void add(qint64 ready, qint64 size, DownloadStatus status) {
 		++pending;
-		if (status != DownloadStatus::Cancelling) {
+		if (status == DownloadStatus::Cancelling) {
+			++cancelling;
+		} else {
 			failed += MatchesDownloadFilter(status, DownloadFilter::Failed);
 			bytes.add(ready, size);
 		}
@@ -252,6 +255,10 @@ struct DownloadBatchProgress {
 
 	[[nodiscard]] int percent() const {
 		return std::min(bytes.percent(), pending ? 99 : 100);
+	}
+
+	[[nodiscard]] qint64 remainingFiles() const {
+		return pending - cancelling;
 	}
 
 	[[nodiscard]] bool successful() const {

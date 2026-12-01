@@ -6001,6 +6001,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_batch_bytes" = "Downloaded: {size} · {result_count}";
 "lng_downloads_batch_remaining" = "Remaining to download: {size}";
 "lng_downloads_batch_success" = "Batch complete";
+"lng_downloads_batch_cancelling" = "Cleaning up cancelled downloads: {result_count}";
 "lng_downloads_batch_cancelled" = "Cancelled in this batch: {result_count}";
 "lng_downloads_batch_failed" = "Unresolved failures: {result_count}";
 "lng_downloads_account_activity" = "This account: {result_count} transferring · {total} waiting";

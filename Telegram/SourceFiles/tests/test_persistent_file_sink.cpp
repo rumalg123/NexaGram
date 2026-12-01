@@ -29,6 +29,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QProcess>
 #include <QtCore/QSaveFile>
 #include <QtCore/QTemporaryDir>
+#include <QtSql/QSqlDatabase>
+#include <QtSql/QSqlQuery>
 
 #include <algorithm>
 #include <array>
@@ -1392,6 +1394,10 @@ void TestS9QueueStore() {
 	Put(path, broken);
 	Check(!Storage::LoadPendingDownloadQueue(path, account, codec),
 		"broken activation fails closed and is never replaced by stale backup");
+	auto candidate = *now;
+	candidate.jobs.push_back(other);
+	Check(!Storage::StorePendingDownloadQueue(path, account, codec, *now, candidate)
+		&& Read(path) == broken, "cannot acknowledge writes to an inactive generation");
 
 	for (const auto count : { 0, 1, 63, 64, 65, 100, 150, 500, 1000, 10000 }) {
 		const auto file = temporary.filePath(u"count-%1.bin"_s.arg(count));
@@ -1417,12 +1423,254 @@ void TestS9QueueStore() {
 		timer.restart();
 		auto increment = *recovered;
 		increment.jobs.push_back(QueueFixtureJob(temporary.path(), count + 1));
-		Check(Storage::StorePendingDownloadQueue(file, account, codec, *recovered, increment),
-			"incremental admission into existing database");
+		auto seals = 0;
+		auto trace = codec;
+		trace.seal = [&, seal = codec.seal](const QByteArray &value) {
+			++seals;
+			return seal(value);
+		};
+		Check(Storage::StorePendingDownloadQueue(file, account, trace, *recovered, increment)
+			&& seals == 2, "incremental admission encrypts only the new record and metadata");
 		const auto incrementMs = timer.elapsed();
 		std::printf("s9-queue jobs=%d first_commit_ms=%lld reload_ms=%lld one_add_ms=%lld\n",
 			count, writeMs, readMs, incrementMs);
 	}
+
+	const auto corrupt = temporary.filePath(u"record-corrupt.bin"_s);
+	auto registry = Registry{ .jobs = { QueueFixtureJob(temporary.path(), 1) } };
+	Check(Storage::StorePendingDownloadQueue(corrupt, account, codec, {}, registry),
+		"create disposable record corruption fixture");
+	const auto dbName = u"s9-corruption-fixture"_s;
+	{
+		auto db = QSqlDatabase::addDatabase(u"QSQLITE"_s, dbName);
+		db.setDatabaseName(corrupt + u"."_s + registry.store.toString(QUuid::WithoutBraces)
+			+ u".sqlite"_s);
+		Check(db.open(), "open isolated fixture database");
+		auto query = QSqlQuery(db);
+		Check(query.exec(u"UPDATE jobs SET value=zeroblob(20000)"_s), "inject oversized record");
+	}
+	QSqlDatabase::removeDatabase(dbName);
+	Check(!Storage::LoadPendingDownloadQueue(corrupt, account, codec),
+		"oversized record fails validation before allocation or decode");
+}
+
+void ExitFromS9QueueTransaction(const QString &path, const QString &phase) {
+	constexpr auto account = quint64(42);
+	auto codec = QueueFixtureCodec();
+	const auto current = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(current.has_value(), "child opens S9 registry");
+	auto next = *current;
+	const auto directory = QFileInfo(path).absolutePath();
+	next.jobs.push_back(QueueFixtureJob(directory, 901));
+	next.jobs.push_back(QueueFixtureJob(directory, 902));
+	if (phase == u"before-commit"_s || phase == u"before-activation"_s) {
+		codec.seal = [=, count = 0](const QByteArray &value) mutable {
+			const auto exit = phase == u"before-commit"_s ? (++count == 2) : (value.size() == 32);
+			if (exit) {
+				std::_Exit(kAbruptExitCode);
+			}
+			return QueueFixtureCodec().seal(value);
+		};
+	}
+	Check(Storage::StorePendingDownloadQueue(path, account, codec, *current, next),
+		"child commits two queue records before exiting");
+	std::_Exit(kAbruptExitCode);
+}
+
+void TestS9QueueRestartWorkflow() {
+	using Registry = Storage::PendingDownloadRegistry;
+	using QueueResult = Storage::DownloadQueueResult;
+	using State = Storage::PendingDownloadState;
+	using Disposition = Storage::DownloadQueueDisposition;
+	using Priority = Storage::DownloadQueuePriority;
+	using Outcome = Storage::DownloadAdmissionOutcome;
+	using Status = Storage::DownloadStatus;
+	constexpr auto owner = quint64(42);
+	auto directory = QTemporaryDir();
+	Check(directory.isValid(), "isolated S9 workflow directory");
+	const auto path = directory.filePath(u"workflow.bin"_s);
+	const auto codec = QueueFixtureCodec();
+	auto state = Registry{ .queueFormat = true };
+	auto timer = QElapsedTimer();
+	timer.start();
+	for (auto i = 1; i <= 150; ++i) {
+		auto next = state;
+		const auto job = QueueFixtureJob(directory.path(), i);
+		Check(Storage::AppendPendingDownloadQueue(next.jobs, { job }) == QueueResult::Applied
+			&& Storage::StorePendingDownloadQueue(path, owner, codec, state, next),
+			"single-file durable admission");
+		state = std::move(next);
+	}
+	std::printf("s9-workflow individual_admission_jobs=150 elapsed_ms=%lld\n", timer.elapsed());
+	auto outcomes = std::vector<std::pair<int, Outcome>>();
+	auto added = Storage::PendingDownloadList();
+	for (auto i = 0; i != 100; ++i) {
+		using enum Outcome;
+		const auto outcome = (i == 0) ? AlreadyQueued : (i == 1) ? Unavailable
+			: (i == 2) ? Ineligible : Queued;
+		outcomes.emplace_back(i, outcome);
+		if (outcome == Queued) {
+			added.push_back(QueueFixtureJob(directory.path(), 200 + i));
+		}
+	}
+	const auto counted = Storage::CountDownloadAdmissions(outcomes);
+	auto bulk = state;
+	Check(counted[int(Outcome::Queued)] == 97 && counted[int(Outcome::AlreadyQueued)] == 1
+		&& counted[int(Outcome::Unavailable)] == 1 && counted[int(Outcome::Ineligible)] == 1
+		&& outcomes.size() == 100, "bulk result reconciles with entire original selection");
+	Check(Storage::AppendPendingDownloadQueue(bulk.jobs, std::move(added)) == QueueResult::Applied
+		&& Storage::StorePendingDownloadQueue(path, owner, codec, state, bulk)
+		&& bulk.jobs.size() == 247, "mixed inventory admits only 97 new managed jobs");
+
+	const auto exitChild = [&](const QString &registry, const QString &phase) {
+		auto child = QProcess();
+		child.start(QCoreApplication::applicationFilePath(), {
+			u"--s9-queue-child"_s, registry, phase,
+		});
+		Check(child.waitForFinished() && child.exitStatus() == QProcess::NormalExit
+			&& child.exitCode() == kAbruptExitCode, "subprocess exits at requested durability boundary");
+	};
+	auto legacy = Registry{ .jobs = { QueueFixtureJob(directory.path(), 701) }, .queueFormat = true };
+	legacy.jobs.front().queue->order = 1;
+	const auto migrating = directory.filePath(u"migration.bin"_s);
+	Put(migrating, codec.seal(Storage::SerializePendingDownloads(owner, legacy.jobs, true)));
+	exitChild(migrating, u"before-activation"_s);
+	auto recovered = Storage::LoadPendingDownloadQueue(migrating, owner, codec);
+	Check(recovered && recovered->jobs == legacy.jobs && recovered->store.isNull(),
+		"process exit between database commit and registry activation preserves legacy");
+
+	exitChild(path, u"before-commit"_s);
+	recovered = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(recovered && recovered->transaction == bulk.transaction && recovered->jobs.size() == 247,
+		"uncommitted record insertion rolls back after process exit");
+	exitChild(path, u"after-commit"_s);
+	recovered = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(recovered && recovered->transaction != bulk.transaction && recovered->jobs.size() == 249,
+		"process exit after commit preserves admissions unseen by UI");
+	state = std::move(*recovered);
+
+	auto changes = state;
+	auto ordered = Storage::OrderedPendingDownloads(changes.jobs);
+	const auto ids = [&] {
+		auto result = std::vector<QUuid>();
+		for (const auto job : ordered) {
+			result.push_back(job->file.id);
+		}
+		return result;
+	}();
+	auto moved = ids;
+	Check(Storage::MoveDownloadToTargetRank(moved, ids.front(), ids[8])
+		&& Storage::ReorderPendingDownloadQueue(changes.jobs, Priority::Normal, moved),
+		"large supported queue uses authoritative ordering helper");
+	auto &partial = changes.jobs.front();
+	const auto partialId = partial.file.id;
+	partial.queue->deferred = false;
+	partial.state = State::Downloading;
+	{
+		auto sink = Sink(partial.file);
+		const auto bytes = QByteArray(kPart, 'p');
+		Check(sink.open(false) == Result::Ok && sink.write(0, bytes) == Result::Ok
+			&& sink.checkpoint() == Result::Ok && sink.write(kPart, bytes) == Result::Ok,
+			"partial data contains one verified chunk and one uncheckpointed chunk");
+		partial.stagingIdentity = sink.identity();
+	}
+	partial.queue->bytesPerSecond = Storage::kMinDownloadQueueRate;
+	Check(Storage::SetPendingDownloadDisposition(changes.jobs[1], Disposition::Paused)
+		&& Storage::SetPendingDownloadDisposition(changes.jobs[2], Disposition::Held),
+		"pause and manual hold durable intent are distinct");
+	const auto pausedId = changes.jobs[1].file.id;
+	const auto heldId = changes.jobs[2].file.id;
+	Check(Storage::StorePendingDownloadQueue(path, owner, codec, state, changes),
+		"persist active, paused, held and reordered jobs");
+	recovered = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(recovered && Storage::OrderedPendingDownloads(recovered->jobs).front()->file.id == moved.front(),
+		"reordered rank remains stable after restart");
+	const auto find = [](const Registry &registry, const QUuid &id) -> const Storage::PendingDownload& {
+		const auto i = std::find_if(registry.jobs.begin(), registry.jobs.end(),
+			[&](const auto &job) { return job.file.id == id; });
+		Check(i != registry.jobs.end(), "committed stable identity recovered");
+		return *i;
+	};
+	Check(Storage::PendingDownloadManuallyPaused(find(*recovered, pausedId))
+		&& !Storage::PendingDownloadQueueEligible(find(*recovered, heldId))
+		&& find(*recovered, partialId).queue->bytesPerSecond == Storage::kMinDownloadQueueRate,
+		"restart retains paused, held and per-file rate settings");
+	const auto original = find(*recovered, partialId);
+	auto restored = Sink(original.file);
+	Check(restored.open(true, original.stagingIdentity) == Result::Ok
+		&& restored.committedSize() == kPart, "restart uses only verified checkpoint data");
+	auto pending = Storage::DownloadBatchProgress(recovered->batch);
+	pending.add(restored.writtenSize(), original.file.size, Status::Paused);
+	Check(pending.bytes.written == kPart && pending.percent() == 25,
+		"verified recovered bytes contribute immediately to batch accounting");
+
+	auto budget = Storage::DownloadBandwidthBucket(2 * Storage::kMinDownloadQueueRate);
+	auto fileRate = Storage::DownloadBandwidthBucket(original.queue->bytesPerSecond);
+	Check(fileRate.wait(Storage::kBandwidthChunk, 1) > budget.wait(Storage::kBandwidthChunk, 1),
+		"per-file bandwidth can be stricter than app bandwidth");
+	Check(Storage::DownloadDcLimit(2, 8) == 2 && !Storage::ManagedFileSlotAvailable(8, 8, 0),
+		"recovered inventory does not increase DC or app-wide admission ceilings");
+
+	auto cancelling = *recovered;
+	cancelling.jobs.front().state = State::Cancelling;
+	const auto cancelled = cancelling.jobs.front().file.id;
+	Check(Storage::StorePendingDownloadQueue(path, owner, codec, *recovered, cancelling),
+		"cancellation tombstone is durable before cleanup");
+	recovered = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(recovered && find(*recovered, cancelled).state == State::Cancelling,
+		"startup never makes a cancelled job runnable");
+	auto finished = *recovered;
+	auto failed = codec;
+	failed.seal = [seal = codec.seal](const QByteArray &value) {
+		return (value.size() < 100) ? QByteArray() : seal(value);
+	};
+	auto incomplete = finished;
+	incomplete.batch.finish(incomplete.jobs[1].file.size);
+	incomplete.jobs.erase(incomplete.jobs.begin() + 1);
+	Check(!Storage::StorePendingDownloadQueue(path, owner, failed, *recovered, incomplete),
+		"failed completion ledger rolls back removal");
+	const auto afterFailure = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(afterFailure && afterFailure->jobs.size() == recovered->jobs.size()
+		&& afterFailure->batch == recovered->batch, "failed completion cannot lose or double-count a job");
+	for (const auto &job : finished.jobs) {
+		if (job.state == State::Cancelling) {
+			++finished.batch.cancelled;
+		} else {
+			finished.batch.finish(job.file.size);
+		}
+	}
+	finished.jobs.clear();
+	Check(Storage::StorePendingDownloadQueue(path, owner, codec, *recovered, finished),
+		"synthetic batch terminal counts committed atomically");
+	recovered = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(recovered && recovered->jobs.empty(), "terminal inventory reloads");
+	const auto complete = Storage::DownloadBatchProgress(recovered->batch);
+	Check(complete.completed == 248
+		&& complete.cancelled == 1 && complete.percent() == 100 && !complete.successful(),
+		"mixed batch totals survive restart and are not shown as all successful");
+
+	const auto solo = QueueFixtureJob(directory.path(), 1100);
+	auto reset = Registry{ .jobs = { solo }, .queueFormat = true };
+	Check(Storage::StorePendingDownloadQueue(path, owner, codec, *recovered, reset),
+		"next batch begins after previous work settles");
+	auto actual = Sink(solo.file);
+	Check(actual.open(false) == Result::Ok, "open disposable final publication fixture");
+	for (auto offset = qint64(0); offset < solo.file.size; offset += kPart) {
+		Check(actual.write(offset, QByteArray(kPart, 'z')) == Result::Ok,
+			"complete a real verified part");
+	}
+	Check(actual.publish() == Result::Ok && QFileInfo(solo.file.destination).size() == solo.file.size,
+		"complete a real final-file publication");
+	auto success = reset;
+	success.batch.finish(solo.file.size);
+	success.jobs.clear();
+	Check(Storage::StorePendingDownloadQueue(path, owner, codec, reset, success),
+		"persist a successful final retirement");
+	const auto afterSuccess = Storage::LoadPendingDownloadQueue(path, owner, codec);
+	Check(afterSuccess && afterSuccess->jobs.empty(), "successful batch recovers with no pending rows");
+	const auto done = Storage::DownloadBatchProgress(afterSuccess->batch);
+	Check(done.successful() && done.percent() == 100 && done.cancelled == 0,
+		"new successful batch survives restart at 100 percent");
 }
 
 void TestS9DownloadStorageProjection() {
@@ -2796,6 +3044,13 @@ void TestSharedDirectoryCleanupRefusal(const QTemporaryDir &dir) {
 int main(int argc, char **argv) {
 	const auto app = QCoreApplication(argc, argv);
 	const auto args = QCoreApplication::arguments();
+	if (args.size() == 4 && args[1] == u"--s9-queue-child"_s) {
+		ExitFromS9QueueTransaction(args[2], args[3]);
+	}
+	if (args.size() == 2 && args[1] == u"--s9-restart-only"_s) {
+		TestS9QueueRestartWorkflow();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s9-admission-only"_s) {
 		TestS9DownloadAdmission();
 		return ReportChecks();
@@ -2911,6 +3166,7 @@ int main(int argc, char **argv) {
 	TestS9DownloadPresentation();
 	TestS9QueueStore();
 	TestS9DownloadStorageProjection();
+	TestS9QueueRestartWorkflow();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

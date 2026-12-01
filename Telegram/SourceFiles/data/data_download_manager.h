@@ -119,6 +119,7 @@ struct PendingDownloadView {
 
 struct PendingDownloadSummary {
 	Storage::DownloadBatchProgress batch;
+	Storage::DownloadByteTotals transferringBytes;
 	int transferring = 0;
 	int waiting = 0;
 	int waitingForDc = 0;
@@ -248,6 +249,7 @@ public:
 	[[nodiscard]] bool pendingBatchActive(uint64 account) const;
 	[[nodiscard]] bool hasActivePendingDownloads() const;
 	[[nodiscard]] bool hasPendingDownloads() const;
+	void requestPendingRows(uint64 account);
 	enum class PendingDestination { Available, Checking, Reserved, Unavailable };
 	[[nodiscard]] PendingDestination pendingDestination(const QString &path) const;
 	void loadPending(not_null<Main::Session*> session, bool restoredFromStorage);
@@ -290,7 +292,8 @@ public:
 		int64 total,
 		Fn<void()> cancel,
 		Storage::PendingDownloadId pending = {},
-		DownloadDate started = 0);
+		DownloadDate started = 0,
+		bool notify = true);
 	void updateLoadingExternal(
 		not_null<const HistoryItem*> item,
 		int64 ready,
@@ -379,7 +382,7 @@ private:
 		Storage::DownloadBandwidthMeter managedNetwork;
 		Storage::PendingDownloadRegistry pending;
 		QHash<QUuid, size_t> pendingIndexes;
-		QSet<uint64> pendingDocuments;
+		QHash<uint64, size_t> pendingDocuments;
 		QHash<QString, QUuid> pendingDestinations;
 		QHash<const HistoryItem*, QUuid> pendingRowIds;
 		void indexPending();
@@ -390,6 +393,7 @@ private:
 		bool pendingReady = false;
 		bool pendingReadStarted = false;
 		bool pendingReading = false;
+		bool pendingRowsRequested = false;
 		std::vector<DownloadedId> downloaded;
 		std::vector<DownloadingId> downloading;
 		int resolveNeeded = 0;
@@ -441,7 +445,8 @@ private:
 	void pendingSourceRemoved(SessionData &data, std::vector<DownloadingId>::iterator i);
 	void showPendingPage(base::weak_ptr<Main::Session> owner,
 		std::shared_ptr<std::vector<QUuid>> ids, size_t index);
-	void showPendingRow(not_null<Main::Session*> session, const Storage::PendingDownload &job);
+	bool showPendingRow(not_null<Main::Session*> session,
+		const Storage::PendingDownload &job, bool notify = true);
 	void hidePendingRow(not_null<Main::Session*> session, const QUuid &id);
 	[[nodiscard]] bool savePending(
 		not_null<Main::Session*> session, Storage::PendingDownloadList changed,

@@ -464,7 +464,8 @@ void DownloadManager::addLoadingExternal(
 		int64 total,
 		Fn<void()> cancel,
 		Storage::PendingDownloadId pending,
-		DownloadDate started) {
+		DownloadDate started,
+		bool notify) {
 	Expects(object.item != nullptr);
 	Expects(object.document != nullptr);
 	Expects(cancel != nullptr);
@@ -485,7 +486,9 @@ void DownloadManager::addLoadingExternal(
 		.ready = _loadingProgress.current().ready,
 		.total = _loadingProgress.current().total + total,
 	};
-	_loadingListChanges.fire({});
+	if (notify) {
+		_loadingListChanges.fire({});
+	}
 	_clearLoadingTimer.cancel();
 }
 
@@ -1550,20 +1553,14 @@ rpl::producer<Ui::DownloadBarProgress> MakeDownloadBarProgress() {
 		auto lifetime = rpl::lifetime();
 		auto &manager = Core::App().downloadManager();
 		const auto update = [=, &manager] {
-			auto bytes = Storage::DownloadByteTotals();
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
-			if (showPending) {
-				bytes = manager.pendingSummary().batch.bytes;
-			}
+			const auto summary = manager.pendingSummary();
+			auto bytes = showPending ? summary.batch.bytes : summary.transferringBytes;
 			for (const auto entry : manager.loadingList()) {
 				if (entry->hiddenByView) {
 					continue;
 				}
-				if (const auto pending = manager.pendingView(entry->pending)) {
-					if (!showPending && pending->transfer.status == Storage::DownloadStatus::Downloading) {
-						bytes.add(pending->transfer.written, pending->total);
-					}
-				} else {
+				if (!manager.pendingView(entry->pending)) {
 					bytes.add(entry->ready, entry->total);
 				}
 			}
@@ -1664,12 +1661,16 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 				content.transferring += !id->done && (!pending || transferring);
 			}
 			const auto summary = manager.pendingSummary();
-			if (showPending && summary.batch.pending && !ordinary) {
-				content.pending = int(summary.batch.pending);
-				content.done = int(summary.batch.completed);
-				content.count = content.pending + content.done;
-				content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
-					lt_result_count, Lang::FormatCountDecimal(summary.batch.pending));
+			if (!ordinary) {
+				if (showPending && summary.batch.remainingFiles()) {
+					content.pending = int(summary.batch.remainingFiles());
+					content.done = int(summary.batch.completed);
+					content.count = content.pending + content.done;
+					content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
+						lt_result_count, Lang::FormatCountDecimal(content.pending));
+				} else if (!showPending && summary.transferring) {
+					content.pending = content.transferring = content.count = summary.transferring;
+				}
 			}
 			if (content.count == 1 && !single) {
 				content.singleName = TextWithEntities::Simple(tr::lng_downloads_pending_tray(tr::now));

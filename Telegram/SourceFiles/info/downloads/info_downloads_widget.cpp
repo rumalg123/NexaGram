@@ -235,7 +235,7 @@ private:
 		_bytes = batch.bytes;
 		const auto count = [](qint64 number) { return Lang::FormatCountDecimal(number); };
 		auto scope = CountLabel(tr::lng_downloads_pending_scope(
-			tr::now, lt_user, _controller->session().user()->name()), batch.pending);
+			tr::now, lt_user, _controller->session().user()->name()), batch.remainingFiles());
 		if (_bytes.total) {
 			scope += u"\n"_q + tr::lng_downloads_batch_bytes(tr::now,
 				lt_size, Ui::FormatDownloadText(_bytes.written, _bytes.total),
@@ -246,6 +246,10 @@ private:
 		}
 		if (batch.successful()) {
 			scope += u"\n"_q + tr::lng_downloads_batch_success(tr::now);
+		}
+		if (batch.cancelling) {
+			scope += u"\n"_q + tr::lng_downloads_batch_cancelling(tr::now,
+				lt_result_count, count(batch.cancelling));
 		}
 		if (batch.cancelled) {
 			scope += u"\n"_q + tr::lng_downloads_batch_cancelled(tr::now,

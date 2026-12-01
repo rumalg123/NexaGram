@@ -43,6 +43,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 #include <QtCore/QStringList>
+#include <QtCore/QHash>
 
 #include <limits>
 
@@ -662,9 +663,13 @@ void AddDownloadFilesAction(
 	auto docs = Documents();
 	auto photos = Photos();
 	auto ids = Selection();
+	auto seen = base::flat_set<FullMsgId>();
 	auto native = true;
 	for (const auto &selectedItem : selectedItems) {
 		const auto &id = selectedItem.msgId;
+		if (!seen.emplace(id).second) {
+			continue;
+		}
 		ids.push_back(id);
 		const auto item = window->session().data().message(id);
 		native = Collected(item, docs, photos) && native;
@@ -696,8 +701,12 @@ void AddDownloadFilesAction(
 	auto docs = Documents();
 	auto photos = Photos();
 	auto ids = Selection();
+	auto seen = base::flat_set<FullMsgId>();
 	auto native = true;
 	for (const auto &item : items) {
+		if (!seen.emplace(item->fullId()).second) {
+			continue;
+		}
 		ids.push_back(item->fullId());
 		native = Collected(item, docs, photos) && native;
 	}

@@ -469,6 +469,9 @@ void PersistentFileLoader::suspendPersistent(bool manual, Fn<void()> finished) {
 			return;
 		}
 		Storage::TracePendingDownload(_persistent->id, "suspend checkpoint", int(result));
+		if (quitting && result != Sink::Result::Ok) {
+			Test::DownloadDiagnosticsEvent("storage_shutdown_checkpoint", int(result));
+		}
 		_persistent->ready = (result == Sink::Result::Ok) ? size : committed;
 		_persistent->committed = committed;
 		_persistent->issue = DownloadIssueFromSink(result);
