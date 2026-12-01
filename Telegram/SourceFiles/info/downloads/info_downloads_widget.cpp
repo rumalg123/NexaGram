@@ -436,7 +436,7 @@ private:
 					resume();
 				}
 			}),
-			.confirmText = tr::lng_downloads_authorize_startup(),
+			.confirmText = tr::lng_continue(),
 			.confirmOnEnter = false,
 		});
 		_resumeReview = base::make_weak(box.get());
