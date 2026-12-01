@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/downloads/info_downloads_widget.h"
 
+#include "base/weak_qptr.h"
 #include "core/application.h"
 #include "core/core_download_settings.h"
 #include "data/data_download_manager.h"
@@ -430,7 +431,7 @@ private:
 					const auto resume = crl::guard(this, [=] {
 						dispatch(Action::Resume, ids, selected, true);
 					});
-					_resumeReview = nullptr;
+					_resumeReview.reset();
 					close();
 					resume();
 				}
@@ -531,7 +532,7 @@ private:
 	object_ptr<Ui::RoundButton> _second;
 	object_ptr<Ui::RoundButton> _settings;
 	base::unique_qptr<Ui::PopupMenu> _menu;
-	base::weak_ptr<Ui::GenericBox> _resumeReview;
+	base::weak_qptr<Ui::GenericBox> _resumeReview;
 	std::vector<Id> _selected;
 	Storage::DownloadByteTotals _bytes;
 	QString _scopeText;
