@@ -1248,7 +1248,9 @@ void DocumentData::save(
 		}
 	}
 	if (const auto error = Data::PendingDownloadDestinationError(toFile); !error.isEmpty()) {
-		Ui::show(Ui::MakeInformBox(error));
+		if (!autoLoading) {
+			Ui::show(Ui::MakeInformBox(error));
+		}
 		return;
 	}
 	if (const auto media = activeMediaView(); media && media->loaded(true)) {

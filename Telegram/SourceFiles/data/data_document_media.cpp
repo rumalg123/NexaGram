@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/mime_type.h"
 #include "data/data_document.h"
 #include "data/data_document_resolver.h"
+#include "data/data_download_manager.h"
 #include "data/data_file_origin.h"
 #include "data/data_session.h"
 #include "ffmpeg/ffmpeg_frame_generator.h"
@@ -317,6 +318,9 @@ void DocumentMedia::automaticLoad(
 	}
 	const auto toCache = _owner->saveToCache();
 	if (!toCache && _owner->forbidsFileSave()) {
+		return;
+	} else if (!toCache && Core::App().downloadManager().hasPendingDocument(
+			_owner->session().uniqueId(), _owner->id)) {
 		return;
 	} else if (!toCache && !Core::App().canSaveFileWithoutAskingForPath()) {
 		// We need a filename, but we're supposed to ask user for it.
