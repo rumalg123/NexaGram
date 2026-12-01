@@ -33,6 +33,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
+#include "styles/style_info.h"
 #include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 #include "styles/style_overview.h"
@@ -53,12 +54,12 @@ public:
 	, _controller(controller)
 	, _inner(inner)
 	, _account(controller->session().uniqueId())
-	, _scope(this, st::boxLabel)
-	, _summary(this, st::boxLabel)
-	, _filter(this, rpl::single(QString()), st::defaultTableSmallButton)
-	, _first(this, rpl::single(QString()), st::defaultTableSmallButton)
-	, _second(this, rpl::single(QString()), st::defaultTableSmallButton)
-	, _settings(this, tr::lng_downloads_queue_settings(), st::defaultTableSmallButton) {
+	, _scope(this, st::infoDownloadsScope)
+	, _summary(this, st::infoDownloadsSummary)
+	, _filter(this, rpl::single(QString()), st::infoDownloadsAction)
+	, _first(this, rpl::single(QString()), st::infoDownloadsAction)
+	, _second(this, rpl::single(QString()), st::infoDownloadsAction)
+	, _settings(this, tr::lng_downloads_queue_settings(), st::infoDownloadsAction) {
 		for (const auto button : { _filter.data(), _first.data(), _second.data(), _settings.data() }) {
 			button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 			button->setFocusPolicy(Qt::TabFocus);
@@ -111,12 +112,20 @@ public:
 					tr::lng_downloads_cleanup_deferred(tr::now));
 			}
 		}, lifetime());
+		style::PaletteChanged() | rpl::on_next([=] {
+			for (const auto button : { _filter.data(), _first.data(), _second.data(), _settings.data() }) {
+				updateButtonPalette(button);
+			}
+			_scope->update();
+			_summary->update();
+			update();
+		}, lifetime());
 		refresh(true);
 	}
 
 protected:
 	int resizeGetHeight(int width) override {
-		const auto gap = style::ConvertScale(6);
+		const auto gap = st::infoDownloadsToolbarSkip;
 		const auto space = std::max(width - 4 * gap, 3);
 		const auto third = space / 3;
 		auto top = gap;
@@ -142,10 +151,10 @@ protected:
 	void paintEvent(QPaintEvent *event) override {
 		auto p = QPainter(this);
 		p.fillRect(event->rect(), st::windowBg);
-		p.fillRect(0, 0, width(), st::lineWidth, st::linksBorderFg);
+		p.fillRect(0, 0, width(), st::lineWidth, st::sliderBgInactive);
 		if (_bytes.total > 0) {
 			const auto fill = int(width() * (_bytes.written / float64(_bytes.total)));
-			p.fillRect(style::rtlrect(0, 0, fill, st::lineWidth, width()), st::windowBgActive);
+			p.fillRect(style::rtlrect(0, 0, fill, st::lineWidth, width()), st::sliderBgActive);
 		}
 	}
 
@@ -183,6 +192,17 @@ private:
 		button->setToolTip(text);
 		button->setAccessibleName(text);
 		button->setDisabled(!enabled);
+		updateButtonPalette(button);
+	}
+
+	void updateButtonPalette(not_null<Ui::RoundButton*> button) {
+		const auto disabled = button->isDisabled();
+		button->setTextFgOverride(disabled
+			? std::make_optional(st::windowSubTextFg->c)
+			: std::nullopt);
+		button->setBrushOverride(disabled
+			? std::make_optional(st::lightButtonBg->b)
+			: std::nullopt);
 	}
 
 	void refresh(bool controls) {

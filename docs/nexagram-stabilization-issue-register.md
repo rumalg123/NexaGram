@@ -116,11 +116,21 @@ The [S4 updater report and checklist](nexagram-stabilization-s4-updater.md) desc
 
 The maintainer conditionally accepted S4 based on its source and standalone evidence. T13 remains partially verified. The restart and storage-failure limits, aggregate manifest expiry policy, and pending Windows portable, Windows protected, Linux and macOS integration checks remain open. Linux and macOS public distribution remain blocked.
 
-## NexaGram findings scheduled after S4
+## S5 native UI styling
+
+| Finding | Evidence and correction | Status and remaining work |
+| --- | --- | --- |
+| U01 Chat-status toolbar | Fixed height, Qt stylesheet metrics and English labels were present. The toolbar now uses generated Telegram button and label styles, localized names and counts, and a compact two-row layout when needed. Existing main-menu status shortcuts use the same localization infrastructure. | Fixed but partially verified. Native style and language generation and source-level width checks passed. Rendered focus, theme colors, DPI and translation expansion remain pending. |
+| U02 Chat-status badges | The original renderer used three fixed RGB fills, fixed white text and a 9 px font. The native unread-pill painter now provides typography and state colors. The overlay uses the styled avatar bounds and localized compact labels. | Fixed but partially verified. Verify live theme updates, placement around avatar decorations, RTL and compact-label legibility in the full client. Full-label access remains S6. |
+| Downloads management appearance | The management header now uses Info text hierarchy, native action sizing and the existing slider palette. The S3 progress guards still apply. | Fixed but partially verified for styling. Duplicate percentages, clipping and responsive row/header behavior remain deferred to S6. |
+| Bulk removal appearance | The existing destructive menu action and confirmation now use native attention styling. | Fixed but partially verified for styling. Broader interaction and feedback work remains deferred to S7. |
+
+The [S5 UI inventory, validation, and visual checklist](nexagram-stabilization-s5-native-ui.md) records the local baselines, checked styles, standalone results and required captures. Full application compilation and visual acceptance remain pending. The S1 through S4 gates still apply.
+
+## NexaGram findings scheduled after S5
 
 | Workstream | Findings and scope |
 | --- | --- |
-| S5 | U01 chat-status toolbar. U02 chat-status badges. NexaGram styling and typography. |
 | S6 | U01–U05 where applicable. Download text, sizing, DPI and localization. |
 | S7 | U05 keyboard and reorder behavior. U06 Smart Select and forwarding. U07 member filters and bulk removal. |
 | S8–S9 | Combined regression testing, then release candidate validation. |

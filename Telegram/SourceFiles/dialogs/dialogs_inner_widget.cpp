@@ -94,6 +94,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/screen_reader_mode.h"
 #include "ui/ui_utility.h"
 #include "ui/unread_badge.h"
+#include "ui/unread_badge_paint.h"
 #include "ui/vertical_list.h"
 #include "window/notifications_manager.h"
 #include "window/window_controller.h"
@@ -335,6 +336,16 @@ InnerWidget::InnerWidget(
 , _freezeTimer([=] { _shownList->unfreeze(); update(); }) {
 	setAttribute(Qt::WA_OpaquePaintEvent, true);
 	setAccessibleName(tr::lng_recent_chats(tr::now));
+	const auto refreshStatusBadgeLabels = [=] {
+		_statusBadgeLabels = {
+			tr::lng_dialogs_status_badge_deleted(tr::now),
+			tr::lng_dialogs_status_badge_unavailable(tr::now),
+			tr::lng_dialogs_status_badge_restricted(tr::now),
+		};
+		update();
+	};
+	refreshStatusBadgeLabels();
+	Lang::Updated() | rpl::on_next(refreshStatusBadgeLabels, lifetime());
 
 	_communityViewable.setRepaint([=] { update(); });
 
@@ -349,6 +360,7 @@ InnerWidget::InnerWidget(
 				sponsored->button = {};
 			}
 		}
+		update();
 	}, lifetime());
 
 	session().downloaderTaskFinished(
@@ -1209,42 +1221,37 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		const auto cacheKey = RowsCacheKey(row->entry());
 		const auto cacheSize = QSize(fullWidth, row->height()) * cacheRatio;
 		const auto paintStatusBadge = [&] {
-			if (context.narrow || fullWidth < 160) {
+			const auto &rowStyle = *context.st;
+			if (context.narrow || rowStyle.padding.left() + rowStyle.photoSize > fullWidth) {
 				return;
 			}
 			const auto peer = key.peer();
 			const auto status = PeerMatchesChatStatus(
-				peer, ChatStatusFilter::Deleted) ? u"DEL"_q
+				peer, ChatStatusFilter::Deleted) ? 0
 				: PeerMatchesChatStatus(
-					peer, ChatStatusFilter::Unavailable) ? u"UNV"_q
+					peer, ChatStatusFilter::Unavailable) ? 1
 				: PeerMatchesChatStatus(
-					peer, ChatStatusFilter::Restricted) ? u"RES"_q
-				: QString();
-			if (status.isEmpty()) {
+					peer, ChatStatusFilter::Restricted) ? 2
+				: -1;
+			if (status < 0) {
 				return;
 			}
-			const auto background = (status == u"DEL"_q)
-				? QColor(96, 102, 112)
-				: (status == u"UNV"_q)
-				? QColor(172, 89, 45)
-				: QColor(133, 99, 175);
-			const auto badge = QRect(
-				st::defaultDialogRow.padding.left()
-					+ st::defaultDialogRow.photoSize - 24,
-				row->height() - 24,
-				34,
-				16);
+			auto badge = Ui::UnreadBadgeStyle();
+			badge.active = context.active;
+			badge.selected = context.selected;
+			badge.muted = true;
+			badge.align = style::al_center;
+			const auto label = badge.font->elided(_statusBadgeLabels[status],
+				std::max(rowStyle.photoSize - 2 * badge.padding, 0));
+			if (label.isEmpty()) {
+				return;
+			}
+			const auto avatar = style::rtlrect(
+				rowStyle.padding.left(), rowStyle.padding.top(),
+				rowStyle.photoSize, rowStyle.photoSize, fullWidth);
 			p.save();
-			p.setRenderHint(QPainter::Antialiasing, true);
-			p.setBrush(background);
-			p.setPen(Qt::NoPen);
-			p.drawRoundedRect(badge, 5, 5);
-			auto font = p.font();
-			font.setPixelSize(9);
-			font.setBold(true);
-			p.setFont(font);
-			p.setPen(Qt::white);
-			p.drawText(badge, Qt::AlignCenter, status);
+			Ui::PaintUnreadBadge(p, label, avatar.x() + avatar.width() / 2,
+				avatar.y() + st::dialogsStatusBadgeInset, badge);
 			p.restore();
 		};
 		const auto cacheSelected = _menuRow.key

@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/chat_filters_tabs_strip.h"
 #include "ui/widgets/elastic_scroll.h"
+#include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/fade_wrap.h"
@@ -110,14 +111,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_window.h"
 
 #include <QtCore/QMimeData>
+#include <QtGui/QFocusEvent>
 #include <QtGui/QTextBlock>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
-#include <QtGui/QPalette>
-#include <QtWidgets/QHBoxLayout>
-#include <QtWidgets/QLabel>
-#include <QtWidgets/QToolButton>
-#include <QtWidgets/QVBoxLayout>
 
 #include <unordered_set>
 
@@ -127,6 +124,87 @@ namespace {
 constexpr auto kSearchPerPage = 50;
 constexpr auto kStoriesExpandDuration = crl::time(200);
 constexpr auto kSearchRequestDelay = crl::time(900);
+constexpr auto kChatStatusFilters = std::array{
+	ChatStatusFilter::None,
+	ChatStatusFilter::Deleted,
+	ChatStatusFilter::Unavailable,
+	ChatStatusFilter::Restricted,
+};
+
+class ChatStatusButton final : public Ui::RoundButton {
+public:
+	explicit ChatStatusButton(QWidget *parent)
+	: Ui::RoundButton(parent, rpl::single(QString()), st::dialogsStatusButton) {
+		setObjectName(u"chatStatusFilterButton"_q);
+		setFocusPolicy(Qt::StrongFocus);
+	}
+
+	void setChecked(bool checked) {
+		if (_checked != checked) {
+			_checked = checked;
+			refreshColors();
+			accessibilityStateChanged({ .checked = true });
+		}
+	}
+
+	void refreshColors() {
+		const auto over = isOver() || isDown();
+		const auto disabled = isDisabled();
+		setBrushOverride(disabled
+			? std::make_optional(st::dialogsBg->b)
+			: !_checked
+			? std::nullopt
+			: std::make_optional((over
+				? st::activeButtonBgOver
+				: st::activeButtonBg)->b));
+		setTextFgOverride(disabled
+			? std::make_optional(st::windowSubTextFg->c)
+			: !_checked
+			? std::nullopt
+			: std::make_optional((over
+				? st::activeButtonFgOver
+				: st::activeButtonFg)->c));
+		setPenOverride((hasFocus() && !disabled)
+			? std::make_optional(QPen((_checked
+				? st::activeButtonFg
+				: st::windowActiveTextFg)->c, st::lineWidth))
+			: std::nullopt);
+		setRippleOverride(!disabled && (_checked || hasFocus())
+			? std::make_optional((_checked
+				? st::activeButtonBgRipple
+				: st::lightButtonBgRipple)->c)
+			: std::nullopt);
+	}
+
+	Ui::AccessibilityState accessibilityState() const override {
+		auto result = Ui::RoundButton::accessibilityState();
+		result.checkable = true;
+		result.checked = _checked;
+		return result;
+	}
+
+protected:
+	void onStateChanged(State was, StateChangeSource source) override {
+		Ui::RoundButton::onStateChanged(was, source);
+		if (_checked || isDisabled() || (was & StateFlag::Disabled)) {
+			refreshColors();
+		}
+	}
+
+	void focusInEvent(QFocusEvent *e) override {
+		Ui::RoundButton::focusInEvent(e);
+		refreshColors();
+	}
+
+	void focusOutEvent(QFocusEvent *e) override {
+		Ui::RoundButton::focusOutEvent(e);
+		refreshColors();
+	}
+
+private:
+	bool _checked = false;
+
+};
 
 base::options::toggle OptionForumHideChatsList({
 	.id = kOptionForumHideChatsList,
@@ -225,6 +303,127 @@ QImage CommunityAddChatNarrowButton::prepareRippleMask() const {
 
 } // namespace
 
+class ChatStatusToolbar final : public Ui::RpWidget {
+public:
+	ChatStatusToolbar(QWidget *parent, Fn<void(ChatStatusFilter)> chosen);
+	void setStatus(
+		const std::array<int, 4> &counts,
+		ChatStatusFilter status,
+		bool emptyQuery);
+
+protected:
+	int resizeGetHeight(int width) override;
+	void paintEvent(QPaintEvent *e) override;
+
+private:
+	std::array<ChatStatusButton*, kChatStatusFilters.size()> _buttons = {};
+	std::array<QString, kChatStatusFilters.size()> _texts;
+	const not_null<Ui::FlatLabel*> _summary;
+	QString _summaryText;
+
+};
+
+ChatStatusToolbar::ChatStatusToolbar(
+	QWidget *parent,
+	Fn<void(ChatStatusFilter)> chosen)
+: Ui::RpWidget(parent)
+, _summary(Ui::CreateChild<Ui::FlatLabel>(this, st::dialogsStatusSummary)) {
+	_summary->setObjectName(u"chatStatusSummary"_q);
+	for (auto i = 0; i != int(kChatStatusFilters.size()); ++i) {
+		const auto button = Ui::CreateChild<ChatStatusButton>(this);
+		const auto filter = kChatStatusFilters[i];
+		button->setClickedCallback([=] { chosen(filter); });
+		_buttons[i] = button;
+	}
+	resizeToWidth(0);
+	style::PaletteChanged() | rpl::on_next([=] {
+		for (const auto button : _buttons) {
+			button->refreshColors();
+		}
+		_summary->update();
+		update();
+	}, lifetime());
+}
+
+void ChatStatusToolbar::setStatus(
+		const std::array<int, 4> &counts,
+		ChatStatusFilter status,
+		bool emptyQuery) {
+	const auto labels = std::array{
+		tr::lng_dialogs_status_all(tr::now),
+		tr::lng_dialogs_status_deleted(tr::now),
+		tr::lng_dialogs_status_unavailable(tr::now),
+		tr::lng_dialogs_status_restricted(tr::now),
+	};
+	auto selected = counts[0];
+	for (auto i = 0; i != int(kChatStatusFilters.size()); ++i) {
+		const auto button = _buttons[i];
+		const auto matches = (kChatStatusFilters[i] == status);
+		button->setChecked(matches
+			&& (status != ChatStatusFilter::None || emptyQuery));
+		if (matches) {
+			selected = counts[i];
+		}
+		auto text = tr::lng_dialogs_status_button(
+			tr::now,
+			lt_status,
+			labels[i],
+			lt_result_count,
+			QString::number(counts[i]));
+		if (_texts[i] != text) {
+			_texts[i] = std::move(text);
+			button->setText(rpl::single(_texts[i]));
+			button->setToolTip(_texts[i]);
+		}
+		const auto description = tr::lng_dialogs_status_button_about(
+			tr::now,
+			lt_count,
+			counts[i]);
+		if (button->accessibleDescription() != description) {
+			button->setAccessibleDescription(description);
+			button->accessibilityDescriptionChanged();
+		}
+	}
+	auto summary = tr::lng_dialogs_status_summary(tr::now, lt_count, selected);
+	if (_summaryText != summary) {
+		_summaryText = std::move(summary);
+		_summary->setText(_summaryText);
+		_summary->setToolTip(_summaryText);
+		_summary->setAccessibleName(_summaryText);
+	}
+}
+
+int ChatStatusToolbar::resizeGetHeight(int width) {
+	const auto margin = st::dialogsStatusToolbarMargin;
+	const auto gap = st::dialogsStatusToolbarGap;
+	const auto available = std::max(width - margin.left() - margin.right(), 0);
+	const auto count = int(_buttons.size());
+	const auto columns = (available >= count * st::dialogsStatusButtonMinWidth
+		+ (count - 1) * gap) ? count : count / 2;
+	const auto buttonsWidth = std::max(available - (columns - 1) * gap, 0);
+	const auto rowHeight = st::dialogsStatusButton.height;
+	for (auto i = 0; i != count; ++i) {
+		const auto column = i % columns;
+		const auto left = (column * buttonsWidth) / columns;
+		const auto end = ((column + 1) * buttonsWidth) / columns;
+		const auto buttonWidth = std::max(end - left, 1);
+		const auto button = _buttons[i];
+		if (button->width() != buttonWidth) {
+			button->setFullWidth(buttonWidth);
+		}
+		button->moveToLeft(margin.left() + left + column * gap,
+			margin.top() + (i / columns) * (rowHeight + gap), width);
+	}
+	const auto summaryTop = margin.top() + (count / columns) * (rowHeight + gap);
+	_summary->resizeToWidth(available);
+	_summary->moveToLeft(margin.left(), summaryTop, width);
+	return summaryTop + st::dialogsStatusSummary.maxHeight + margin.bottom();
+}
+
+void ChatStatusToolbar::paintEvent(QPaintEvent *e) {
+	QPainter(this).fillRect(e->rect(), st::dialogsBg);
+}
+
 const char kOptionForumHideChatsList[] = "forum-hide-chats-list";
 
 Widget::Widget(
@@ -282,9 +481,6 @@ Widget::Widget(
 	_scroll->setOverscrollPullDistances(st::dialogsStoriesFull.height, 0);
 	_innerList = _scroll->setOwnedWidget(
 		object_ptr<Ui::VerticalLayout>(this));
-	_statusToolbar = Ui::CreateChild<Ui::RpWidget>(this);
-	_statusToolbar->setFixedHeight(58);
-	_statusToolbar->setAutoFillBackground(true);
 	_inner = _innerList->add(object_ptr<InnerWidget>(
 		_innerList,
 		controller,
@@ -293,44 +489,12 @@ Widget::Widget(
 			_childListShown.value(),
 			makeChildListShown)));
 	if (_layout == Layout::Main) {
-		auto layout = new QVBoxLayout(_statusToolbar);
-		layout->setContentsMargins(8, 3, 8, 3);
-		layout->setSpacing(1);
-		auto buttons = new QHBoxLayout();
-		buttons->setContentsMargins(0, 0, 0, 0);
-		buttons->setSpacing(2);
-		const auto filters = std::array{
-			ChatStatusFilter::None, ChatStatusFilter::Deleted,
-			ChatStatusFilter::Unavailable, ChatStatusFilter::Restricted,
-		};
-		for (auto i = 0; i != int(filters.size()); ++i) {
-			const auto button = new QToolButton(_statusToolbar);
-			button->setCheckable(true);
-			button->setObjectName(u"chatStatusFilterButton"_q);
-			button->setAutoRaise(true);
-			button->setToolButtonStyle(Qt::ToolButtonTextOnly);
-			button->setSizePolicy(
-				QSizePolicy::Expanding, QSizePolicy::Preferred);
-			const auto filter = filters[i];
-			QObject::connect(button, &QToolButton::clicked, this, [=] {
-				setChatStatusFilter(filter);
-			});
-			_statusButtons[i] = button;
-			buttons->addWidget(button);
-		}
-		layout->addLayout(buttons);
-		_statusSummary = new QLabel(_statusToolbar);
-		_statusSummary->setAlignment(Qt::AlignCenter);
-		_statusSummary->setObjectName(u"chatStatusSummary"_q);
-		_statusSummary->setAccessibleName(u"Local chat status count"_q);
-		layout->addWidget(_statusSummary);
-		updateChatStatusToolbarTheme();
-		style::PaletteChanged(
-		) | rpl::on_next([=] {
-			updateChatStatusToolbarTheme();
+		_statusToolbar = Ui::CreateChild<ChatStatusToolbar>(
+			this,
+			[=](ChatStatusFilter filter) { setChatStatusFilter(filter); });
+		Lang::Updated() | rpl::on_next([=] {
+			updateChatStatusToolbar();
 		}, lifetime());
-	} else {
-		_statusToolbar->hide();
 	}
 	controller->activeChatsFilter(
 	) | rpl::on_next([=](FilterId id) {
@@ -1653,46 +1817,6 @@ void Widget::setChatStatusFilter(ChatStatusFilter filter) {
 	_scroll->scrollToY(0);
 }
 
-void Widget::updateChatStatusToolbarTheme() {
-	if (!_statusToolbar || !_statusSummary) {
-		return;
-	}
-
-	// The filter bar lives outside the scrolling list and must use the same
-	// live palette as the surrounding Telegram dialogs, not Qt's OS style.
-	auto palette = _statusToolbar->palette();
-	palette.setColor(QPalette::Window, st::dialogsBg->c);
-	_statusToolbar->setPalette(palette);
-
-	const auto color = [](const auto &value) {
-		return value->c.name(QColor::HexRgb);
-	};
-	_statusToolbar->setStyleSheet(
-		QString::fromLatin1(
-			"QToolButton#chatStatusFilterButton {"
-			" border: none; border-radius: 6px; padding: 4px 3px;"
-			" background: transparent; color: %1;"
-			"}"
-			"QToolButton#chatStatusFilterButton:hover:!checked {"
-			" background: %2;"
-			"}"
-			"QToolButton#chatStatusFilterButton:checked {"
-			" background: %3; color: %4;"
-			"}"
-			"QToolButton#chatStatusFilterButton:focus {"
-			" border: 1px solid %3;"
-			"}"
-			"QLabel#chatStatusSummary {"
-			" background: transparent; color: %5;"
-			"}")
-		.arg(
-			color(st::dialogsNameFg),
-			color(st::dialogsBgOver),
-			color(st::windowBgActive),
-			color(st::windowFgActive),
-			color(st::windowSubTextFg)));
-}
-
 void Widget::scheduleChatStatusRecount() {
 	if (_layout != Layout::Main || _statusRecountScheduled) {
 		return;
@@ -1727,19 +1851,7 @@ void Widget::recountChatStatuses() {
 	}
 	append(owner->contactsNoChatsList());
 
-	const auto labels = std::array{
-		u"All"_q, u"Deleted"_q, u"Unavailable"_q, u"Restricted"_q,
-	};
 	_statusCounts = counts;
-	for (auto i = 0; i != int(_statusButtons.size()); ++i) {
-		const auto button = _statusButtons[i];
-		const auto text = u"%1 (%2)"_q.arg(labels[i]).arg(counts[i]);
-		if (button->text() != text) {
-			button->setText(text);
-			button->setAccessibleName(
-				u"%1: %2 locally loaded chats"_q.arg(labels[i]).arg(counts[i]));
-		}
-	}
 }
 
 void Widget::updateChatStatusToolbar() {
@@ -1758,26 +1870,14 @@ void Widget::updateChatStatusToolbar() {
 	if (!_statusCounts) {
 		recountChatStatuses();
 	}
-	const auto &counts = *_statusCounts;
 	const auto status = (_searchState.tab == ChatSearchTab::MyMessages
 		&& !_searchState.inChat)
 		? ParseChatStatusFilter(_searchState.query)
 		: ChatStatusFilter::None;
-	const auto filterValues = std::array{
-		ChatStatusFilter::None, ChatStatusFilter::Deleted,
-		ChatStatusFilter::Unavailable, ChatStatusFilter::Restricted,
-	};
-	for (auto i = 0; i != int(_statusButtons.size()); ++i) {
-		const auto button = _statusButtons[i];
-		button->setChecked(filterValues[i] == status
-			&& (status != ChatStatusFilter::None || _searchState.query.isEmpty()));
-	}
-	const auto selected = status == ChatStatusFilter::Deleted ? counts[1]
-		: status == ChatStatusFilter::Unavailable ? counts[2]
-		: status == ChatStatusFilter::Restricted ? counts[3] : counts[0];
-	_statusSummary->setText(
-		u"%1 loaded peers. Counts include archived chats and contacts."_q
-			.arg(selected));
+	_statusToolbar->setStatus(
+		*_statusCounts,
+		status,
+		_searchState.query.isEmpty());
 }
 
 void Widget::setupMainMenuToggle() {
@@ -5115,11 +5215,13 @@ void Widget::updateControlsGeometry() {
 		if (tabsSkip) {
 			_suggestions->setGeometry(0, scrollTop, scrollWidth, tabsSkip);
 		}
-		const auto toolbarHeight = (_statusToolbar
-			&& !_statusToolbar->isHidden()) ? _statusToolbar->height() : 0;
-		if (_statusToolbar) {
-			_statusToolbar->setGeometry(
-				0, scrollTop + tabsSkip, scrollWidth, toolbarHeight);
+		auto toolbarHeight = 0;
+		if (_statusToolbar && !_statusToolbar->isHidden()) {
+			if (_statusToolbar->width() != scrollWidth) {
+				_statusToolbar->resizeToWidth(scrollWidth);
+			}
+			_statusToolbar->move(0, scrollTop + tabsSkip);
+			toolbarHeight = _statusToolbar->height();
 		}
 		const auto scrollHeight = std::max(
 			0, int(height() - scrollTop - tabsSkip - toolbarHeight - bottomSkip));

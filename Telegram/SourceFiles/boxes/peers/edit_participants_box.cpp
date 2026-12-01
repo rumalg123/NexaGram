@@ -42,6 +42,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/labels.h"
+#include "ui/widgets/menu/menu_add_action_callback.h"
+#include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/menu/menu_multiline_action.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/vertical_list.h"
@@ -49,6 +51,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "facades.h"
 
 #include "styles/style_chat.h"
+#include "styles/style_layers.h"
 #include "styles/style_menu_icons.h"
 
 #include <QtCore/QStringList>
@@ -1453,7 +1456,12 @@ void ParticipantsBoxController::showBulkMenu() {
 					showBox(Ui::MakeInformBox(bulkSelectionPreview(Api::kBulkMemberLimit)));
 				}
 			});
-			add(tr::lng_filter_members_remove_selected(tr::now), [=] { confirmBulkRemoval(); });
+			Ui::Menu::CreateAddActionCallback(_bulkMenu)({
+				.text = tr::lng_filter_members_remove_selected(tr::now),
+				.handler = [=] { confirmBulkRemoval(); },
+				.icon = &st::menuIconRemoveAttention,
+				.isAttention = true,
+			});
 			add(tr::lng_bulk_member_exit(tr::now), [=] {
 				clearBulkSelection();
 				_selectingBulk = false;
@@ -1620,6 +1628,7 @@ void ParticipantsBoxController::confirmBulkRemoval() {
 			removeNextBulk();
 		}),
 		.confirmText = tr::lng_filter_members_remove_selected(),
+		.confirmStyle = &st::attentionBoxButton,
 	}));
 }
 

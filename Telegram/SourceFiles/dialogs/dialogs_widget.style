@@ -7,6 +7,29 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 using "dialogs/dialogs.style";
 
+dialogsStatusToolbarMargin: margins(8px, 4px, 8px, 4px);
+dialogsStatusToolbarGap: 4px;
+dialogsStatusButtonMinWidth: 84px;
+dialogsStatusButton: RoundButton(defaultLightButton) {
+	height: 28px;
+	fullRadius: true;
+	textTop: 6px;
+	textFg: dialogsNameFg;
+	textFgOver: dialogsNameFgOver;
+	textBg: dialogsBg;
+	textBgOver: dialogsBgOver;
+	style: TextStyle(semiboldTextStyle) {
+		font: font(12px semibold);
+	}
+}
+dialogsStatusSummary: FlatLabel(defaultSubTextLabel) {
+	align: align(center);
+	maxHeight: 16px;
+	style: TextStyle(defaultTextStyle) {
+		font: font(12px);
+	}
+}
+
 dialogsMenuToggleUnread: icon {
 	{ "dialogs/dialogs_menu_unread", dialogsMenuIconFg },
 	{ "dialogs/dialogs_menu_unread_dot", dialogsUnreadBg },

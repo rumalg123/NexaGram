@@ -78,6 +78,7 @@ infoForumTopicIcon: ForumTopicIcon {
 dialogsUnreadFont: font(12px bold);
 dialogsUnreadHeight: 19px;
 dialogsUnreadPadding: 5px;
+dialogsStatusBadgeInset: 2px;
 
 dialogsRipple: RippleAnimation(defaultRippleAnimation) {
 	color: dialogsRippleBg;

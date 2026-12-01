@@ -183,6 +183,22 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_status_online" = "online";
 "lng_status_connecting" = "connecting...";
 
+"lng_dialogs_status_all" = "All";
+"lng_dialogs_status_deleted" = "Deleted";
+"lng_dialogs_status_unavailable" = "Unavailable";
+"lng_dialogs_status_restricted" = "Restricted";
+"lng_dialogs_status_menu_deleted" = "Deleted accounts";
+"lng_dialogs_status_menu_unavailable" = "Unavailable chats";
+"lng_dialogs_status_menu_restricted" = "Restricted chats";
+"lng_dialogs_status_button" = "{status} ({result_count})";
+"lng_dialogs_status_button_about#one" = "{count} locally loaded chat";
+"lng_dialogs_status_button_about#other" = "{count} locally loaded chats";
+"lng_dialogs_status_summary#one" = "{count} loaded peer. Counts include archived chats and contacts.";
+"lng_dialogs_status_summary#other" = "{count} loaded peers. Counts include archived chats and contacts.";
+"lng_dialogs_status_badge_deleted" = "DEL";
+"lng_dialogs_status_badge_unavailable" = "UNV";
+"lng_dialogs_status_badge_restricted" = "RES";
+
 "lng_chat_status_unaccessible" = "group is inaccessible";
 "lng_chat_status_members#one" = "{count} member";
 "lng_chat_status_members#other" = "{count} members";

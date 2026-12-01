@@ -1382,3 +1382,22 @@ peerQrEmojiStripSkip: 34px;
 peerQrEmojiStripSize: 26px;
 peerQrEmojiStripPadding: 9px;
 peerQrEmojiStripBottom: 18px;
+
+infoDownloadsToolbarSkip: 6px;
+infoDownloadsScope: FlatLabel(defaultFlatLabel) {
+	textFg: windowBoldFg;
+	style: semiboldTextStyle;
+}
+infoDownloadsSummary: FlatLabel(defaultSubTextLabel) {
+	style: TextStyle(defaultTextStyle) {
+		font: font(12px);
+	}
+}
+infoDownloadsAction: RoundButton(defaultLightButton) {
+	height: 24px;
+	textTop: 4px;
+	fullRadius: true;
+	style: TextStyle(semiboldTextStyle) {
+		font: font(12px semibold);
+	}
+}

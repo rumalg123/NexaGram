@@ -21,8 +21,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <optional>
 
 class ChannelData;
-class QLabel;
-class QToolButton;
 
 namespace MTP {
 class Error;
@@ -83,6 +81,7 @@ namespace Dialogs {
 extern const char kOptionForumHideChatsList[];
 
 class BottomButton;
+class ChatStatusToolbar;
 struct RowDescriptor;
 class Row;
 class FakeRow;
@@ -223,7 +222,6 @@ private:
 	void setupConnectingWidget();
 	void setupMainMenuToggle();
 	void setChatStatusFilter(ChatStatusFilter filter);
-	void updateChatStatusToolbarTheme();
 	void scheduleChatStatusRecount();
 	void recountChatStatuses();
 	void updateChatStatusToolbar();
@@ -398,9 +396,7 @@ private:
 
 	object_ptr<Ui::ElasticScroll> _scroll;
 	Ui::VerticalLayout *_innerList = nullptr;
-	Ui::RpWidget *_statusToolbar = nullptr;
-	std::array<QToolButton*, 4> _statusButtons = {};
-	QLabel *_statusSummary = nullptr;
+	ChatStatusToolbar *_statusToolbar = nullptr;
 	std::optional<std::array<int, 4>> _statusCounts;
 	bool _statusRecountScheduled = false;
 	InnerWidget *_inner = nullptr;

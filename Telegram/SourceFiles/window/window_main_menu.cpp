@@ -734,19 +734,19 @@ void MainMenu::setupMenu() {
 			controller->content()->searchMessages(query, Dialogs::Key());
 		};
 		addAction(
-			rpl::single(u"Deleted accounts"_q),
+			tr::lng_dialogs_status_menu_deleted(),
 			{ &st::menuIconProfile }
 		)->setClickedCallback([=] {
 			openChatStatus(u"is:deleted"_q);
 		});
 		addAction(
-			rpl::single(u"Unavailable chats"_q),
+			tr::lng_dialogs_status_menu_unavailable(),
 			{ &st::menuIconGroups }
 		)->setClickedCallback([=] {
 			openChatStatus(u"is:unavailable"_q);
 		});
 		addAction(
-			rpl::single(u"Restricted chats"_q),
+			tr::lng_dialogs_status_menu_restricted(),
 			{ &st::menuIconLock }
 		)->setClickedCallback([=] {
 			openChatStatus(u"is:restricted"_q);

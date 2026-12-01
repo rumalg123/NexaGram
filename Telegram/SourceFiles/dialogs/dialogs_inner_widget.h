@@ -24,6 +24,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rp_widget.h"
 #include "ui/userpic_view.h"
 
+#include <array>
+
 namespace style {
 struct DialogRow;
 struct DialogRightButton;
@@ -668,6 +670,7 @@ private:
 
 	std::vector<std::unique_ptr<CollapsedRow>> _collapsedRows;
 	not_null<const style::DialogRow*> _st;
+	std::array<QString, 3> _statusBadgeLabels;
 	mutable std::unique_ptr<Ui::TopicJumpCache> _topicJumpCache;
 	base::flat_map<uint64, CachedRow> _cachedRows;
 	Ui::RowsScrollCache _rowsScrollCache{[this] {
