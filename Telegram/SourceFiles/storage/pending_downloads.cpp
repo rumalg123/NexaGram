@@ -35,6 +35,8 @@ constexpr auto kLegacyVersion = quint32(1);
 constexpr auto kAuthenticatedVersion = quint32(2);
 constexpr auto kBackupSourceVersion = quint32(3);
 constexpr auto kQueueVersion = quint32(4);
+constexpr auto kDestinationProofVersion = quint32(5);
+constexpr auto kDestinationProofSize = 32;
 constexpr auto kMaximumFileSize = qint64(4000) * 1024 * 1024;
 
 bool Valid(const PendingDownload &job) {
@@ -359,7 +361,12 @@ QByteArray SerializeRegistry(
 	const auto hasBackup = std::any_of(jobs.begin(), jobs.end(), [](const auto &job) {
 		return job.backupPeer != 0;
 	});
-	const auto version = (queueFormat || HasPendingDownloadQueue(jobs)) ? kQueueVersion
+	const auto destinationProof = record && !jobs.empty() && !jobs.front().destinationProof.isEmpty();
+	if (destinationProof && (!jobs.front().queue || jobs.front().destinationProof.size() != kDestinationProofSize)) {
+		return {};
+	}
+	const auto version = destinationProof ? kDestinationProofVersion
+		: (queueFormat || HasPendingDownloadQueue(jobs)) ? kQueueVersion
 		: hasBackup ? kBackupSourceVersion
 		: keyed ? kAuthenticatedVersion
 		: kLegacyVersion;
@@ -381,7 +388,7 @@ QByteArray SerializeRegistry(
 			stream << job.backupPeer << job.backupMessage << job.backupChannelAccess;
 		}
 	}
-	if (version == kQueueVersion) {
+	if (version >= kQueueVersion) {
 		const auto count = std::count_if(begin(jobs), end(jobs), [](const auto &job) {
 			return job.queue.has_value();
 		});
@@ -399,6 +406,9 @@ QByteArray SerializeRegistry(
 			stream << job.file.id << queue.order << quint8(queue.priority)
 				<< quint8(queue.disposition) << quint8(queue.deferred) << queue.bytesPerSecond;
 		}
+	}
+	if (destinationProof) {
+		stream << jobs.front().destinationProof;
 	}
 	return (stream.status() == QDataStream::Ok
 		&& bytes.size() <= kPendingDownloadRegistrySize)
@@ -421,8 +431,10 @@ std::optional<PendingDownloadRegistry> ParseRegistry(
 	auto count = quint32();
 	stream >> magic >> version >> owner >> count;
 	if (stream.status() != QDataStream::Ok || magic != kMagic
-		|| version < kLegacyVersion || version > kQueueVersion
-		|| owner != account || count > (record ? 1 : kLegacyPendingDownloadLimit)) {
+		|| version < kLegacyVersion
+		|| version > (record ? kDestinationProofVersion : kQueueVersion)
+		|| owner != account || count > (record ? 1 : kLegacyPendingDownloadLimit)
+		|| (version == kDestinationProofVersion && count != 1)) {
 		return std::nullopt;
 	}
 	auto jobs = PendingDownloadList();
@@ -466,7 +478,7 @@ std::optional<PendingDownloadRegistry> ParseRegistry(
 		ids.insert(job.file.id);
 		jobs.push_back(std::move(job));
 	}
-	if (version == kQueueVersion) {
+	if (version >= kQueueVersion) {
 		auto metadataCount = quint32();
 		stream >> metadataCount;
 		if (stream.status() != QDataStream::Ok || metadataCount > count) {
@@ -497,10 +509,20 @@ std::optional<PendingDownloadRegistry> ParseRegistry(
 			ranks.insert(queue.order);
 		}
 	}
+	if (version == kDestinationProofVersion) {
+		auto &job = jobs.front();
+		if (!job.queue || !FitsPersistentDownloadField(stream, kDestinationProofSize)) {
+			return std::nullopt;
+		}
+		stream >> job.destinationProof;
+		if (job.destinationProof.size() != kDestinationProofSize) {
+			return std::nullopt;
+		}
+	}
 	if (stream.status() != QDataStream::Ok || !stream.atEnd()) {
 		return std::nullopt;
 	}
-	return PendingDownloadRegistry{ std::move(jobs), version == kQueueVersion };
+	return PendingDownloadRegistry{ std::move(jobs), version >= kQueueVersion };
 }
 
 } // namespace

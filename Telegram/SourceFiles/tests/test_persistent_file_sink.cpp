@@ -1751,6 +1751,63 @@ void TestBulkResumeAfterStartup() {
 	}).size() == 1, "deduplicate the requested jobs and scope them by account");
 }
 
+void TestRestoredDownloadDestination() {
+	constexpr auto account = quint64(45);
+	auto folder = QTemporaryDir();
+	Check(folder.isValid(), "isolated destination proof directory");
+	auto parent = QDir(folder.path());
+	Check(parent.mkdir(u"destination"_s), "create approved destination");
+	const auto path = parent.filePath(u"destination"_s);
+	auto approved = QueueFixtureJob(path, 1);
+	const auto legacy = QueueFixtureJob(path, 2);
+	const auto original = Storage::DownloadStorageLocation(approved.file.destination);
+	approved.destinationProof = Storage::DownloadStorageDestinationProof(original);
+	Check(original.valid() && approved.destinationProof.size() == 32,
+		"record identity of the original volume and directory");
+
+	const auto registryPath = folder.filePath(u"destination-proof.bin"_s);
+	const auto codec = QueueFixtureCodec();
+	auto initial = Storage::PendingDownloadRegistry{
+		.jobs = { approved, legacy },
+		.queueFormat = true,
+	};
+	Check(Storage::StorePendingDownloadQueue(registryPath, account, codec, {}, initial),
+		"commit approved and legacy destination records together");
+	const auto recovered = Storage::LoadPendingDownloadQueue(registryPath, account, codec);
+	Check(recovered && recovered->jobs.size() == 2, "restore both record versions");
+	const auto jobs = Storage::OrderedPendingDownloads(recovered->jobs);
+	Check(jobs.front()->destinationProof == approved.destinationProof
+		&& jobs.back()->destinationProof.isEmpty(), "only the approved destination carries proof");
+	Check(!Storage::ManagedDownloadStartupHeld(*jobs.front(), true, true)
+		&& Storage::ManagedDownloadStartupHeld(*jobs.front(), false, true)
+		&& Storage::ManagedDownloadStartupHeld(*jobs.back(), true, true),
+		"opted-in startup admits approved unstarted jobs and keeps older jobs gated");
+	auto held = *jobs.front();
+	held.queue->disposition = Storage::DownloadQueueDisposition::Held;
+	Check(!Storage::PendingDownloadQueueEligible(held), "destination proof leaves Manual holds intact");
+
+	const auto fresh = Storage::ObserveDownloadStorage(approved.file.destination,
+		Sink(approved.file).stagingPath(), Sink::CheckpointPath(approved.file), {}, 0, false);
+	Check(fresh.issue == Storage::DownloadStorageIssue::None
+		&& Storage::DownloadStorageMatchesDestination(approved.destinationProof, fresh.location),
+		"same directory passes the fresh storage observation");
+	Check(parent.rename(u"destination"_s, u"old-destination"_s)
+		&& parent.mkdir(u"destination"_s), "recreate a different folder at the same path");
+	const auto replacement = Storage::DownloadStorageLocation(approved.file.destination);
+	Check(replacement.valid()
+		&& !Storage::DownloadStorageMatchesDestination(approved.destinationProof, replacement)
+		&& !Storage::DownloadStorageMatchesDestination(approved.destinationProof, {}),
+		"replacement folder and unavailable location do not match the saved proof");
+
+	auto damaged = Storage::SerializePendingDownloadRecord(account, approved);
+	damaged.chop(1);
+	Check(!Storage::ParsePendingDownloadRecord(account, damaged),
+		"reject a truncated destination proof");
+	approved.destinationProof.chop(1);
+	Check(Storage::SerializePendingDownloadRecord(account, approved).isEmpty(),
+		"reject an incorrectly sized destination proof before writing");
+}
+
 void TestS9DownloadStorageProjection() {
 	using Work = Storage::DownloadStorageWork;
 	using Issue = Storage::DownloadStorageIssue;
@@ -3133,6 +3190,7 @@ int main(int argc, char **argv) {
 	}
 	if (args.size() == 2 && args[1] == u"--bulk-resume-startup-only"_s) {
 		TestBulkResumeAfterStartup();
+		TestRestoredDownloadDestination();
 		return ReportChecks();
 	}
 	if (args.size() == 2 && args[1] == u"--s9-restart-only"_s) {
@@ -3256,6 +3314,7 @@ int main(int argc, char **argv) {
 	TestS9DownloadStorageProjection();
 	TestS9QueueRestartWorkflow();
 	TestBulkResumeAfterStartup();
+	TestRestoredDownloadDestination();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

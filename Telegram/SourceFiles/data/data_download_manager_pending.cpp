@@ -629,6 +629,7 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 			.disposition = request.now ? QueueDisposition::Ready : disposition,
 			.deferred = true,
 		};
+		job.destinationProof = Storage::DownloadStorageDestinationProof(location->second);
 		ids.push_back({ account, job.file.id });
 		locations.push_back(location->second);
 		added.push_back(std::move(job));
@@ -997,6 +998,10 @@ QueueResult DownloadManager::updateQueuedDownload(
 	if (update.disposition == QueueDisposition::Ready) {
 		if (std::exchange(runtime->second.queueStartupHeld, false)) {
 			Test::DownloadJobEvent(session, id.job, "queue_startup_authorized");
+			if (before.destinationProof.isEmpty()) {
+				runtime->second.storageWanted = true;
+				scheduleStorageChecks();
+			}
 		}
 		runtime->second.managedBlocked = false;
 		if (runtime->second.inspectionFailed) {
@@ -1361,7 +1366,8 @@ PendingDownloadView DownloadManager::makePendingView(
 		result.queueEditable = !terminal;
 		result.managedPermit = runtime.managedPermit;
 		result.startupHeld = runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job);
-		result.confirmStorage = runtime.queueStartupHeld && job.stagingIdentity.isEmpty();
+		result.confirmStorage = runtime.queueStartupHeld
+			&& Storage::ManagedDownloadNeedsDestinationConfirmation(job);
 		result.retryUntil = std::max(runtime.managedRetryAt,
 			session->downloader().managedRetryUntil(job.document));
 		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
@@ -2533,6 +2539,7 @@ void DownloadManager::checkManagedStorage() {
 			}
 			const auto &settings = Core::App().downloadSettings();
 			auto capacities = base::flat_map<QByteArray, qint64>();
+			auto verifiedDestinations = base::flat_map<uint64, Storage::PendingDownloadList>();
 			auto affected = std::vector<Storage::PendingDownloadId>();
 			const auto finished = crl::now();
 			for (const auto &probe : probes) {
@@ -2556,12 +2563,12 @@ void DownloadManager::checkManagedStorage() {
 					observation.issue = Issue::Checking;
 				}
 				if (observation.location.valid()) {
-					if (!runtime.storageAnchor.valid()) {
-						if (observation.issue == Issue::None) {
-							runtime.storageAnchor = observation.location;
-						}
-					} else if (runtime.storageAnchor != observation.location) {
+					if (!Storage::DownloadStorageMatchesDestination(
+							job->destinationProof, observation.location)
+						|| (runtime.storageAnchor.valid() && runtime.storageAnchor != observation.location)) {
 						observation.issue = Issue::Replaced;
+					} else if (observation.issue == Issue::None) {
+						runtime.storageAnchor = observation.location;
 					}
 				}
 				runtime.storage = observation;
@@ -2590,8 +2597,26 @@ void DownloadManager::checkManagedStorage() {
 					if (runtime.storageReinspect) {
 						runtime.inspected = runtime.inspectionFailed = runtime.storageReinspect = false;
 					}
+					if (job->destinationProof.isEmpty() && !runtime.queueStartupHeld
+						&& Storage::PendingDownloadQueueEligible(*job)) {
+						const auto [account, added] = verifiedDestinations.try_emplace(probe.id.account);
+						auto &data = sessionData(owner);
+						if (added) {
+							account->second = data.pending.jobs;
+						}
+						account->second[data.pendingIndexes.value(probe.id.job)].destinationProof
+							= Storage::DownloadStorageDestinationProof(observation.location);
+					}
 				}
 				affected.push_back(probe.id);
+			}
+			for (auto &[account, jobs] : verifiedDestinations) {
+				if (const auto owner = pendingSession(account)) {
+					const auto saved = savePending(owner, std::move(jobs));
+					if (!saved) {
+						Storage::TracePendingDownload({}, "destination proof not saved");
+					}
+				}
 			}
 			for (const auto &[volume, bytes] : capacities) {
 				auto &last = _storageCapacity[volume];
@@ -2857,6 +2882,9 @@ void DownloadManager::scheduleManagedDownloads() {
 		auto changed = data.pending.jobs;
 		const auto next = FindJob(changed, id.job);
 		next->queue->deferred = false;
+		if (next->destinationProof.isEmpty()) {
+			next->destinationProof = Storage::DownloadStorageDestinationProof(runtime.storageAnchor);
+		}
 		if (next->state == State::Downloading) {
 			next->state = State::Interrupted;
 		}

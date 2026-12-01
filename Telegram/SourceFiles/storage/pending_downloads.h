@@ -71,6 +71,7 @@ struct PendingDownload {
 	qint64 backupMessage = 0;
 	quint64 backupChannelAccess = 0;
 	std::optional<PendingDownloadQueue> queue;
+	QByteArray destinationProof;
 	bool operator==(const PendingDownload &) const = default;
 };
 
@@ -124,11 +125,17 @@ enum class BulkDownloadResume { Skip, Ready, ConfirmDestination };
 		|| (resume == BulkDownloadResume::ConfirmDestination && destinationsConfirmed);
 }
 
+[[nodiscard]] inline bool ManagedDownloadNeedsDestinationConfirmation(
+		const PendingDownload &job) {
+	return job.stagingIdentity.isEmpty() && job.destinationProof.isEmpty();
+}
+
 [[nodiscard]] inline bool ManagedDownloadStartupHeld(
 		const PendingDownload &job,
 		bool autoResume,
 		bool enabled) {
-	return job.queue && (!autoResume || !enabled || job.stagingIdentity.isEmpty());
+	return job.queue
+		&& (!autoResume || !enabled || ManagedDownloadNeedsDestinationConfirmation(job));
 }
 
 [[nodiscard]] bool PendingDownloadQueueEligible(const PendingDownload &job);

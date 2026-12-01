@@ -90,6 +90,10 @@ struct DownloadStorageProjection {
 
 
 [[nodiscard]] DownloadVolumeLocation DownloadStorageLocation(const QString &destination);
+[[nodiscard]] QByteArray DownloadStorageDestinationProof(const DownloadVolumeLocation &location);
+[[nodiscard]] bool DownloadStorageMatchesDestination(
+	const QByteArray &proof,
+	const DownloadVolumeLocation &location);
 [[nodiscard]] DownloadStorageObservation ObserveDownloadStorage(
 	const QString &destination,
 	const QString &stage,

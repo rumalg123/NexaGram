@@ -11,6 +11,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "storage/persistent_file_sink.h"
 
+#include <QtCore/QCryptographicHash>
+#include <QtCore/QDataStream>
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QScopeGuard>
@@ -246,6 +248,23 @@ bool IsDownloadVolumeMount(const QString &directory) {
 
 DownloadVolumeLocation DownloadStorageLocation(const QString &destination) {
 	return ReadStorage(destination, false).location;
+}
+
+QByteArray DownloadStorageDestinationProof(const DownloadVolumeLocation &location) {
+	if (!location.valid()) {
+		return {};
+	}
+	auto bytes = QByteArray();
+	auto stream = QDataStream(&bytes, QIODevice::WriteOnly);
+	stream.setVersion(QDataStream::Qt_5_1);
+	stream << location.volume << location.directory << location.device;
+	return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256);
+}
+
+bool DownloadStorageMatchesDestination(
+		const QByteArray &proof,
+		const DownloadVolumeLocation &location) {
+	return proof.isEmpty() || DownloadStorageDestinationProof(location) == proof;
 }
 
 DownloadStorageObservation ObserveDownloadStorage(
