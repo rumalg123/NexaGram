@@ -23,6 +23,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_menu_icons.h"
 
+#include <QtCore/QElapsedTimer>
+
 #include <limits>
 
 namespace HistoryView {
@@ -98,6 +100,9 @@ public:
 
 private:
 	void pageReceived(const MTPmessages_Messages &result);
+	[[nodiscard]] bool shouldMaterialize(const MTPMessage &message) const;
+	void processRegexPage();
+	void finishPage(MsgId oldest);
 	void pageFailed(const MTP::Error &error);
 	void resume();
 	void nextHistory();
@@ -115,6 +120,9 @@ private:
 	SmartMessageSelection _selection;
 	Fn<void(SmartMessageSelection)> _apply;
 	base::Timer _timer;
+	std::vector<MsgId> _regexPage;
+	size_t _regexNext = 0;
+	MsgId _pageOldest = 0;
 	mtpRequestId _requestId = 0;
 	MsgId _offset = 0;
 	crl::time _resumeAt = 0;
@@ -152,7 +160,7 @@ WholeChatScan::WholeChatScan(
 
 void WholeChatScan::requestPage() {
 	const auto &range = _selection.range();
-	if (!_apply || _requestId) {
+	if (!_apply || _requestId || !_regexPage.empty()) {
 		return;
 	} else if (!_scan || _peer->session().frozen()
 		|| (range && range->peer != _peer->id)) {
@@ -182,6 +190,7 @@ void WholeChatScan::requestPage() {
 void WholeChatScan::cancel() {
 	_apply = nullptr;
 	_timer.cancel();
+	_regexPage.clear();
 	if (const auto request = base::take(_requestId)) {
 		_api.request(request).cancel();
 	}
@@ -214,7 +223,7 @@ void WholeChatScan::pageReceived(const MTPmessages_Messages &result) {
 		return;
 	}
 	auto &owner = _peer->owner();
-	const auto &range = _selection.range();
+	const auto regex = _selection.filtersFilenameRegex();
 	auto oldest = _offset;
 	_selection.resetRegexBudget();
 	for (const auto &message : *page.messages) {
@@ -231,14 +240,84 @@ void WholeChatScan::pageReceived(const MTPmessages_Messages &result) {
 			continue;
 		}
 		auto item = owner.message(_peer, id);
-		if (!item && _selection.mayMatchUnloaded(message)) {
+		if (!item && shouldMaterialize(message)) {
 			item = owner.addNewMessage(id, message, {}, NewMessageType::Existing);
 		}
-		if (item && item->canBeSelected() && !_selection.add(item)) {
+		if (!item || !item->canBeSelected()) {
+			continue;
+		} else if (regex) {
+			_regexPage.push_back(id);
+		} else if (!_selection.add(item)) {
 			finish();
 			return;
 		}
 	}
+	if (_regexPage.empty()) {
+		finishPage(oldest);
+	} else {
+		_pageOldest = oldest;
+		_regexNext = 0;
+		_timer.callOnce(crl::time(1));
+	}
+}
+
+bool WholeChatScan::shouldMaterialize(const MTPMessage &message) const {
+	if (!_selection.mayMatchUnloaded(message)) {
+		return false;
+	} else if (!_selection.filtersFilename()) {
+		return true;
+	}
+	const auto &media = message.c_message().vmedia()->c_messageMediaDocument();
+	const auto document = media.vdocument();
+	if (!document || document->type() != mtpc_document
+		|| media.vttl_seconds() || media.valt_documents() || media.vvideo_cover()) {
+		return true;
+	}
+	const auto &data = document->c_document();
+	if (!data.vdate().v) {
+		return true;
+	}
+	const auto &attributes = data.vattributes().v;
+	for (auto i = attributes.crbegin(); i != attributes.crend(); ++i) {
+		if (i->type() == mtpc_documentAttributeFilename) {
+			return _selection.mayMatchRawFilename(qs(i->c_documentAttributeFilename().vfile_name()))
+				|| _peer->owner().documentLoaded(data.vid().v);
+		}
+	}
+	return true;
+}
+
+void WholeChatScan::processRegexPage() {
+	if (!_apply || !_scan || _peer->session().frozen()) {
+		fail();
+		return;
+	}
+	_selection.resumeRegexBudget();
+	auto timer = QElapsedTimer();
+	timer.start();
+	auto &owner = _peer->owner();
+	auto evaluated = 0;
+	while (_regexNext != _regexPage.size()) {
+		const auto id = _regexPage[_regexNext++];
+		const auto item = owner.message(_peer, id);
+		if (item && item->canBeSelected() && !_selection.add(item)) {
+			finish();
+			return;
+		}
+		if (_regexNext != _regexPage.size()
+			&& SmartSelectionRegexSliceDone(++evaluated, timer.elapsed())) {
+			_selection.pauseRegexBudget();
+			_selectMatches->setDisabled(_selection.items().empty());
+			_timer.callOnce(crl::time(1));
+			return;
+		}
+	}
+	_regexPage.clear();
+	finishPage(_pageOldest);
+}
+
+void WholeChatScan::finishPage(MsgId oldest) {
+	const auto &range = _selection.range();
 	if (oldest == _offset) {
 		fail();
 	} else if (oldest == 1 || (range && oldest <= range->ids.from)) {
@@ -264,6 +343,10 @@ void WholeChatScan::pageFailed(const MTP::Error &error) {
 }
 
 void WholeChatScan::resume() {
+	if (!_regexPage.empty()) {
+		processRegexPage();
+		return;
+	}
 	const auto remaining = _resumeAt - crl::now();
 	if (remaining <= 0) {
 		requestPage();

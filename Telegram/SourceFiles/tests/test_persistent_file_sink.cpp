@@ -14,12 +14,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_scheduling.h"
 #include "storage/download_storage.h"
 #include "media/streaming/media_streaming_download_attachment.h"
+#include "history/history_smart_selection_filename.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDataStream>
 #include <QtCore/QDebug>
 #include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMap>
 #include <QtCore/QProcess>
@@ -69,6 +71,160 @@ int ReportChecks() {
 	std::printf("persistent-file-sink: %d checks passed, 0 failed, %d fixtures skipped\n",
 		ChecksPassed, FixturesSkipped);
 	return EXIT_SUCCESS;
+}
+
+int ReportPerformanceSample(
+		const char *workload,
+		int size,
+		int population,
+		int operations,
+		auto run) {
+	constexpr auto kIterations = 31;
+	auto samples = std::array<qint64, kIterations>();
+	auto result = 0;
+	for (auto i = -3; i != kIterations; ++i) {
+		auto timer = QElapsedTimer();
+		timer.start();
+		result += run();
+		if (i >= 0) {
+			samples[i] = timer.nsecsElapsed();
+		}
+	}
+	std::sort(begin(samples), end(samples));
+	std::printf("%s size=%d population=%d operations=%d p50_ns=%lld p95_ns=%lld checksum=%d\n",
+		workload, size, population, operations,
+		static_cast<long long>(samples[15]), static_cast<long long>(samples[29]), result);
+	return result;
+}
+
+void BenchmarkS3() {
+	const auto keyword = HistoryView::SmartSelectionFilename({ u"report"_s });
+	for (const auto size : { 100, 1000, 10000, 100000 }) {
+		for (const auto stride : { 1, 2, 100, 0 }) {
+			auto names = std::vector<QString>();
+			names.reserve(size);
+			for (auto i = 0; i != size; ++i) {
+				names.push_back(stride && !(i % stride)
+					? u"Quarterly REPORT archive.tar.gz"_s
+					: u"A long archive filename without the search term.tar.gz"_s);
+			}
+			const auto before = ReportPerformanceSample("filename-model-first", size, stride, size, [&] {
+				auto matches = 0;
+				for (const auto &raw : names) {
+					const auto modelName = QString(raw);
+					matches += modelName.contains(u"report"_s, Qt::CaseInsensitive);
+				}
+				return matches;
+			});
+			const auto matches = stride ? (size + stride - 1) / stride : 0;
+			const auto after = ReportPerformanceSample("filename-raw-first", size, stride, matches, [&] {
+				auto result = 0;
+				for (const auto &raw : names) {
+					if (keyword.mayMatchRaw(raw)) {
+						const auto modelName = QString(raw);
+						result += keyword.matches(modelName);
+					}
+				}
+				return result;
+			});
+			Check(before == after, "filename benchmark selections agree");
+		}
+	}
+	for (const auto size : { 8, 64, 256 }) {
+		for (const auto active : { 1, 8 }) {
+			auto tasks = std::vector<int>(size);
+			std::iota(begin(tasks), begin(tasks) + active, 1);
+			const auto before = ReportPerformanceSample("occupancy-all-queued", size, active, size * 200, [&] {
+				auto result = 0;
+				for (auto check = 0; check != 200; ++check) {
+					for (const auto document : tasks) {
+						if (document) {
+							result += document;
+						}
+					}
+				}
+				return result;
+			});
+			const auto indexed = std::vector<int>(begin(tasks), begin(tasks) + active);
+			const auto after = ReportPerformanceSample("occupancy-active-payload", size, active, active * 200, [&] {
+				auto result = 0;
+				for (auto check = 0; check != 200; ++check) {
+					for (const auto document : indexed) {
+						result += document;
+					}
+				}
+				return result;
+			});
+			Check(before == after, "occupancy benchmark task visits agree");
+		}
+	}
+}
+
+void TestS3SmartSelection() {
+	using namespace HistoryView;
+	using namespace std::chrono_literals;
+	const auto words = QStringList{ u"report"_s, u"tar.gz"_s };
+	const auto filter = SmartSelectionFilename(words);
+	for (const auto &name : {
+		u"Quarterly REPORT archive.TAR.GZ"_s,
+		u"Quarterly RePoRt archive.zip"_s,
+		u"A very long archive without a match for the filter.tar.gz"_s,
+		u"backup-report-\u202Egpj.tar.gz"_s,
+		u"\u0627\u0633\u0645 \U0001f4c1.tar.gz"_s,
+		QString(),
+	}) {
+		const auto expected = !name.isEmpty()
+			&& std::all_of(words.cbegin(), words.cend(), [&](const QString &word) {
+				return name.contains(word, Qt::CaseInsensitive);
+			});
+		Check(filter.matches(name) == expected, "optimization preserves filename keyword semantics");
+		Check(!expected || filter.mayMatchRaw(name), "raw filter cannot reject a matching filename");
+	}
+	Check(!filter.mayMatchRaw(u"Quarterly RePoRt archive.zip"), "skip exact ASCII nonmatch");
+	Check(filter.mayMatchRaw(u"only\u202E.tar.gz"), "defer sanitized filename to the model");
+	Check(filter.mayMatchRaw(QStringView()), "defer missing metadata to the model");
+	const auto unicode = SmartSelectionFilename({ u"\u00e9"_s });
+	Check(unicode.matches(u"\u00c9dition.zip"_s), "Unicode folding uses the existing matcher");
+	Check(unicode.mayMatchRaw(u"unknown.zip"), "Unicode keywords use the model path");
+	const auto regex = SmartSelectionFilenameRegex(u"report.*\\.zip$"_s);
+	Check(regex.isValid() && regex.match(u"REPORT.ZIP"_s).hasMatch(), "existing regex behavior");
+	Check(!SmartSelectionFilenameRegex(u"("_s).isValid(), "invalid regex is rejected");
+	const auto costly = SmartSelectionFilenameRegex(u"(*NO_AUTO_POSSESS)(*NO_START_OPT)^(a+)+$"_s);
+	Check(costly.isValid() && !costly.match(QString(200, u'a') + u'!').hasMatch(),
+		"guarded expensive regex cannot produce a false match");
+	const auto time = SmartSelectionRegexBudget::Clock::time_point();
+	auto budget = SmartSelectionRegexBudget();
+	Check(!budget.spent(time), "regex budget starts with the first match");
+	budget.pause(time + 100ms);
+	budget.resume(time + 40s);
+	Check(!budget.spent(time + 40s + 49ms), "GUI yield does not consume regex budget");
+	Check(budget.spent(time + 40s + 50ms), "regex budget bounds total active time across slices");
+	Check(!SmartSelectionRegexSliceDone(7, 4), "regex slice can continue under both thresholds");
+	Check(SmartSelectionRegexSliceDone(8, 0), "regex slice yields on candidate count");
+	Check(SmartSelectionRegexSliceDone(1, 5), "regex slice yields on elapsed time");
+}
+
+void TestS3PayloadPresence() {
+	auto presence = Storage::DownloadPayloadPresence();
+	Check(!presence.active(), "new task does not compete");
+	presence.queued = true;
+	Check(!presence.active(), "queued or CDN control-only task does not compete");
+	++presence.requests;
+	Check(presence.active(), "first native or managed payload activates the task");
+	++presence.requests;
+	--presence.requests;
+	Check(presence.active(), "settling one chunk keeps the same competing task");
+	presence.queued = false;
+	Check(!presence.active(), "removing the task withdraws it from the queue scan");
+	presence.queued = true;
+	Check(presence.active(), "requeue restores existing payload ownership");
+	--presence.requests;
+	Check(!presence.active(), "last payload settlement removes the task");
+	++presence.requests;
+	Check(presence.active(), "redirected attempt activates the same task again");
+	--presence.requests;
+	presence.queued = false;
+	Check(!presence.active(), "cancellation and teardown leave no active task");
 }
 
 Sink::Job Job(const QTemporaryDir &dir, QString name, qint64 size) {
@@ -2317,6 +2473,15 @@ void TestSharedDirectoryCleanupRefusal(const QTemporaryDir &dir) {
 int main(int argc, char **argv) {
 	const auto app = QCoreApplication(argc, argv);
 	const auto args = QCoreApplication::arguments();
+	if (args.size() == 2 && args[1] == u"--s3-benchmark"_s) {
+		BenchmarkS3();
+		return ReportChecks();
+	}
+	if (args.size() == 2 && args[1] == u"--s3-performance-only"_s) {
+		TestS3SmartSelection();
+		TestS3PayloadPresence();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--m6-recovery-only"_s) {
 		TestManagedReplayRecovery();
 		TestManagedPlaybackRecovery();
@@ -2422,5 +2587,7 @@ int main(int argc, char **argv) {
 	TestDownloadPresentation();
 	TestDownloadPreferences();
 	TestDownloadOverridesAndPolicy();
+	TestS3SmartSelection();
+	TestS3PayloadPresence();
 	return ReportChecks();
 }

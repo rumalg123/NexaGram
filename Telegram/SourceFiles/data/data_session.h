@@ -731,6 +731,7 @@ public:
 		const ImageLocation &thumbnailLocation);
 
 	[[nodiscard]] not_null<DocumentData*> document(DocumentId id);
+	[[nodiscard]] const DocumentData *documentLoaded(DocumentId id) const;
 	not_null<DocumentData*> processDocument(
 		const MTPDocument &data,
 		const MTPVector<MTPDocument> *qualities = nullptr);

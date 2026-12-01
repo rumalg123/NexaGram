@@ -200,6 +200,7 @@ private:
 		auto managedPaused = 0;
 		auto hasManaged = false;
 		auto rate = int64(0);
+		const auto previousBytes = _bytes;
 		_bytes = {};
 		for (const auto &view : views) {
 			const auto status = view.transfer.status;
@@ -262,10 +263,18 @@ private:
 		} else if (rate > 0) {
 			summary += middle + TransferRateText(rate);
 		}
-		_scope->setText(scope);
-		_scope->setToolTip(scope);
-		_summary->setText(summary);
-		_summary->setToolTip(summary);
+		const auto scopeChanged = (_scopeText != scope);
+		const auto summaryChanged = (_summaryText != summary);
+		if (scopeChanged) {
+			_scopeText = std::move(scope);
+			_scope->setText(_scopeText);
+			_scope->setToolTip(_scopeText);
+		}
+		if (summaryChanged) {
+			_summaryText = std::move(summary);
+			_summary->setText(_summaryText);
+			_summary->setToolTip(_summaryText);
+		}
 		if (controls) {
 			setButton(_filter.data(), (_currentFilter == Filter::All)
 				? tr::lng_downloads_filter_menu(tr::now)
@@ -281,8 +290,13 @@ private:
 				setButton(_second.data(), CountLabel(tr::lng_downloads_resume_all(tr::now), resumes), resumes > 0);
 			}
 		}
-		resizeToWidth(width());
-		update();
+		const auto relayout = (controls || scopeChanged || summaryChanged);
+		if (relayout) {
+			resizeToWidth(width());
+		}
+		if (relayout || previousBytes.written != _bytes.written || previousBytes.total != _bytes.total) {
+			update();
+		}
 	}
 
 	void showFilters() {
@@ -443,6 +457,8 @@ private:
 	base::unique_qptr<Ui::PopupMenu> _menu;
 	std::vector<Id> _selected;
 	Storage::DownloadByteTotals _bytes;
+	QString _scopeText;
+	QString _summaryText;
 	Filter _currentFilter = Filter::All;
 	bool _hasSelection = false;
 	int _selectionCount = 0;

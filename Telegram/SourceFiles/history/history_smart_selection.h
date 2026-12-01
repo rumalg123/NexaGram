@@ -12,10 +12,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_media_types.h"
 #include "data/data_peer.h"
 #include "history/history_item.h"
+#include "history/history_smart_selection_filename.h"
 #include "lang/lang_keys.h"
 #include "ui/toast/toast.h"
 
-#include <QtCore/QElapsedTimer>
 #include <QtCore/QRegularExpression>
 #include <QtCore/QStringList>
 
@@ -48,12 +48,17 @@ public:
 	explicit SmartMessageSelection(QRegularExpression regex);
 
 	[[nodiscard]] bool mayMatchUnloaded(const MTPMessage &message) const;
+	[[nodiscard]] bool mayMatchRawFilename(QStringView name) const;
+	[[nodiscard]] bool filtersFilename() const;
+	[[nodiscard]] bool filtersFilenameRegex() const;
 	[[nodiscard]] bool add(not_null<HistoryItem*> item);
 	void limitTo(SmartSelectionRange range);
 	[[nodiscard]] bool includes(FullMsgId id) const;
 	[[nodiscard]] const std::optional<SmartSelectionRange> &range() const;
 	void remove(FullMsgId id);
 	void resetRegexBudget();
+	void pauseRegexBudget();
+	void resumeRegexBudget();
 	[[nodiscard]] bool finish(bool wholeChat = false) const;
 	[[nodiscard]] const MessageIdsList &items() const;
 
@@ -62,9 +67,9 @@ private:
 
 	SmartMessageFilter _filter;
 	const PeerData *_sender = nullptr;
-	QStringList _keywords;
+	SmartSelectionFilename _filename;
 	QRegularExpression _regex;
-	QElapsedTimer _regexTimer;
+	SmartSelectionRegexBudget _regexBudget;
 	MessageIdsList _items;
 	std::optional<SmartSelectionRange> _range;
 	bool _failed = false;
@@ -81,7 +86,7 @@ inline SmartMessageSelection::SmartMessageSelection(
 
 inline SmartMessageSelection::SmartMessageSelection(QStringList keywords)
 : _filter(SmartMessageFilter::Filename)
-, _keywords(std::move(keywords)) {
+, _filename(std::move(keywords)) {
 }
 
 inline SmartMessageSelection::SmartMessageSelection(QRegularExpression regex)
@@ -106,6 +111,18 @@ inline bool SmartMessageSelection::mayMatchUnloaded(
 		? mtpc_messageMediaPhoto
 		: mtpc_messageMediaDocument;
 	return media && (media->type() == type);
+}
+
+inline bool SmartMessageSelection::mayMatchRawFilename(QStringView name) const {
+	return _filename.mayMatchRaw(name);
+}
+
+inline bool SmartMessageSelection::filtersFilename() const {
+	return _filter == SmartMessageFilter::Filename;
+}
+
+inline bool SmartMessageSelection::filtersFilenameRegex() const {
+	return _filter == SmartMessageFilter::FilenameRegex;
 }
 
 inline bool SmartMessageSelection::add(not_null<HistoryItem*> item) {
@@ -142,7 +159,15 @@ inline void SmartMessageSelection::remove(FullMsgId id) {
 }
 
 inline void SmartMessageSelection::resetRegexBudget() {
-	_regexTimer.invalidate();
+	_regexBudget = {};
+}
+
+inline void SmartMessageSelection::pauseRegexBudget() {
+	_regexBudget.pause();
+}
+
+inline void SmartMessageSelection::resumeRegexBudget() {
+	_regexBudget.resume();
 }
 
 inline bool SmartMessageSelection::finish(bool wholeChat) const {
@@ -170,7 +195,6 @@ inline const MessageIdsList &SmartMessageSelection::items() const {
 }
 
 inline bool SmartMessageSelection::matches(not_null<HistoryItem*> item) {
-	constexpr auto kRegexScanBudgetMs = 150;
 	if (!item->isRegular() || item->isService()) {
 		return false;
 	}
@@ -191,21 +215,14 @@ inline bool SmartMessageSelection::matches(not_null<HistoryItem*> item) {
 		if (name.isEmpty()) {
 			return false;
 		} else if (_filter == SmartMessageFilter::Filename) {
-			return !_keywords.isEmpty()
-				&& ranges::all_of(_keywords, [&](const QString &word) {
-					return name.contains(word, Qt::CaseInsensitive);
-				});
+			return _filename.matches(name);
 		}
-		if (!_regexTimer.isValid()) {
-			_regexTimer.start();
-		}
-		if (_regexTimer.hasExpired(kRegexScanBudgetMs)) {
+		if (_regexBudget.spent()) {
 			_failed = true;
 			return false;
 		}
 		const auto match = _regex.match(name);
-		_failed = !match.isValid()
-			|| _regexTimer.hasExpired(kRegexScanBudgetMs);
+		_failed = !match.isValid() || _regexBudget.spent();
 		return !_failed && match.hasMatch();
 	}
 	switch (_filter) {

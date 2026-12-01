@@ -145,3 +145,82 @@ Copy one row per measured run and one workload table per pair.
 
 See the [final acceptance matrix](advanced-download-manager-m8-validation-windows.md)
 for safe profile and disposable-volume setup and cleanup.
+
+## S3 focused performance validation
+
+Use conditional S2 commit `7b7a212c81a195684b0bf4f3b63d567fc7dfabd3` for the application baseline and the reviewed S3 tree for the candidate. Use equivalent binaries, profiles, account tiers, files, network conditions and storage for the paired measurements. Full application builds and runtime checks are maintainer-owned.
+
+### Standalone commands and results
+
+Run from the configured Windows checkout.
+
+```powershell
+cmake --build out --config Debug --target test_persistent_file_sink test_bulk_member_policy
+$sink = '.\out\test_persistent_file_sink\Debug\test_persistent_file_sink.exe'
+& $sink --s1-integrity-only
+& $sink --m6-recovery-only
+& $sink --m7-storage-only
+& $sink --s2-requests-only
+& $sink --s3-performance-only
+& $sink
+& .\out\test_bulk_member_policy\Debug\test_bulk_member_policy.exe
+& $sink --s3-benchmark
+```
+
+| Windows x64 Debug run | Passed checks | Failed checks | Skipped fixtures | Exit |
+| --- | ---: | ---: | ---: | ---: |
+| S1 integrity | 97 | 0 | 0 | 0 |
+| M6 recovery | 159 | 0 | 0 | 0 |
+| M7 storage | 122 | 0 | 0 | 0 |
+| S2 requests | 253 | 0 | 0 | 0 |
+| S3 performance policy | 35 | 0 | 0 | 0 |
+| Full persistent-file-sink suite | 1,821 | 0 | 1 | 0 |
+| Bulk member policy | 21 | 0 | 0 | 0 |
+
+Both standalone targets built with exit `0`. The full fixture skipped the directory symlink on Windows with error 1314. The focused runs overlap the full suite. A selective MSBuild attempt for `history_smart_selection_box.cpp`, `download_manager_mtproto.cpp` and `data_session.cpp` reported MSVC `C1090` with PDB API error `12` and exit `1` for each file. `SelectClCompile` confirmed one translation unit per invocation. `ClCompile` used the existing Debug project with project references, extra PCH creation and module selection disabled. The compiler settings and existing PDB were retained. This attempt supplies no production compile result. The full application build and runtime checks are pending.
+
+### What the standalone benchmark measures
+
+The Windows 11 x64 test host used an AMD Ryzen 7 250, 8 cores and 16 logical processors, with about 31.3 GiB of RAM. The configured generator was Visual Studio 18 2026 with MSVC v143 `14.44.35207` and Qt 6.12.0. Debug used `/Od /Ob0 /RTC1`, with LTO off. Each workload uses three warmups and 31 timed samples. The benchmark reports p50 and p95 using `QElapsedTimer`, counts, and a result checksum for each implementation. Compare within the same Debug configuration. Use Release pairs for application throughput and responsiveness.
+
+The filename loop exercises the shared Qt filename matcher with 100 through 100,000 synthetic ASCII names and 100%, 50%, 1% and zero matches. Its baseline simulates a model lookup with a shallow `QString` copy and the existing case-insensitive `contains`. The candidate runs the production prefilter and invokes the regular matcher on survivors. The reported operation count represents simulated model accesses. It excludes application parsing, document-cache lookup, real model creation, history RPCs and actual GUI cancellation latency. Occupancy timings use synthetic task visits to isolate traversal cost. The production code also reads real request routes, builds deduplicated DC sets and checks ownership. The benchmark excludes those costs and the cost of mutating the index. The process peak and application memory consumption were left for paired application measurements.
+
+A baseline-only run preceded the production edits. In that run, 10,000 names with 1% matches took 42.21 ms p50 and 47.97 ms p95. Traversing 64 tasks with eight payload tasks took 18.5 µs p50 and 18.6 µs p95 per 200 checks. The following rows use the baseline and candidate from the same final run. All 22 checksum comparisons passed, with zero skipped and exit `0`.
+
+| Filename workload | Model accesses before → after | Before p50 / p95 (ms) | After p50 / p95 (ms) |
+| --- | ---: | ---: | ---: |
+| 100, 1% matches | 100 → 1 | 0.397 / 0.469 | 0.112 / 0.625 |
+| 1,000, 1% matches | 1,000 → 10 | 4.10 / 6.49 | 1.12 / 1.50 |
+| 10,000, 100% matches | 10,000 → 10,000 | 19.29 / 22.46 | 31.31 / 39.24 |
+| 10,000, 50% matches | 10,000 → 5,000 | 31.65 / 52.65 | 21.47 / 25.97 |
+| 10,000, 1% matches | 10,000 → 100 | 42.07 / 49.69 | 11.43 / 14.14 |
+| 100,000, 1% matches | 100,000 → 1,000 | 426.23 / 449.81 | 121.96 / 136.49 |
+| 100,000, zero matches | 100,000 → 0 | 427.39 / 506.11 | 118.80 / 126.47 |
+
+| Occupancy workload per 200 checks | Task visits before → after | Before p50 / p95 (µs) | After p50 / p95 (µs) |
+| --- | ---: | ---: | ---: |
+| 8 queued, 8 active | 1,600 → 1,600 | 4.1 / 4.1 | 3.8 / 3.8 |
+| 64 queued, 1 active | 12,800 → 200 | 17.6 / 17.6 | 1.8 / 1.9 |
+| 64 queued, 8 active | 12,800 → 1,600 | 18.3 / 18.3 | 3.7 / 3.8 |
+| 256 queued, 8 active | 51,200 → 1,600 | 70.1 / 97.1 | 4.6 / 5.6 |
+
+Every survivor in the filename benchmark still receives the authoritative model match. The all-match workload exposes its additional lookup cost. The production selection cap terminates a dense scan early. Short runs showed tail variability, including the 100-name sparse example. The 256-task case exercises traversal scaling and conveys no change to the production queue limits.
+
+### Source assessment
+
+- Smart Select still needs to visit every applicable history candidate. A definitive raw keyword miss can avoid constructing a history item and document. The prefilter keeps the model path for loaded and cached documents, Unicode filenames or keywords, absent or ambiguous metadata, and special document variants. The existing Qt matcher remains authoritative after materialization. PCRE match and depth limits and the 150 ms budget per scan page remain. Matching yields after up to eight candidates or a 5 ms checkpoint. A single match can overrun the slice before it returns. Preparation still processes the native page on the main thread. Near the selection cap it can materialize up to the remainder of that page before regex evaluation stops. Loaded-selection actions retain the synchronous matcher and its existing budget. No extra history request or worker thread is required.
+- Download occupancy traversal changes from `O(Q + R)` to `O(A + R_active)` for the payload-task section of the capacity checks. Here `Q` is queued tasks, `A` is queued tasks with outstanding document payload, and the request terms are the records inspected by each implementation. Managed permit scans remain. The index holds one pointer per active task plus a count and queue marker on each task. Mutations follow enqueue, removal and request settlement on the owning thread. CDN and DC changes still use current request state. The existing competing document identity, rate, authorization, DC limits and queue policies apply. Full-queue replay and wake paths retain their existing lifecycle coverage.
+- A progress-only Downloads refresh previously reset two `FlatLabel` blocks and requested layout and paint every time. `ManagementBar::refresh()` now resets only changed text and requests layout only when labels or controls need it. Changed byte totals still repaint the progress line. The existing progress cadence, model updates and state transitions are preserved. The deterministic maximum for an unchanged progress tick is two label updates, one explicit relayout and one explicit repaint request avoided. The two strings retained in the widget share their contents with existing tooltip copies. Provider scans and formatting still run.
+- The audit traced registry mutations, two-second or 8 MiB checkpoint batching, authenticated reads, grouped storage probes and the coalesced cooldown timer. A recovery scan still needs to verify the authenticated ranges. Cooldown snapshots are encoded only when a write is due, with time-based retries on failure. Existing durable operations, publication checks, recovery lanes and first-attempt cooldown persistence stay in place. No application-level timing evidence supported changing those paths.
+
+### Maintainer checks after application compilation
+
+| Paired scenario | What to record and verify |
+| --- | --- |
+| Smart Select on dense, sparse and zero-match controlled histories | Compare loaded, whole-chat and range results, including the same 100-result cap and ordering. Exercise Unicode, long names, compound extensions, cached document metadata, TTL documents, and mixed media and sender filters. Record task duration, candidates processed, materializations, history RPC count and peak working set. Keep fixtures synthetic where practical. |
+| Regex work and cancellation | Compare simple and expensive patterns, invalid input, budget exhaustion and both full and partial selections. Time input-to-cancel, confirm the next scan acquires its lease, delete or edit a buffered item, and switch chats or accounts. Include a migrated group. Inject a mocked wait and verify that reopening respects it. |
+| Mixed request occupancy, fairness, and playback | Run native-first and managed-first with one and several active downloads, a full supported account queue, two accounts, multiple DCs, and mixed size classes. Exercise changed limits, pause, cancel, CDN, migration, and playback of the same document. Compare occupancy, eligible wait time, first frame and stalls. Confirm account isolation and drain behavior. |
+| Download progress and recovery | Observe idle, stalled, concurrent and throttled transfers with the Downloads view open. Count label/layout/paint activity and verify byte progress and immediate critical feedback within the existing cadence. Keep source authorization and S1 file ownership checks in the regression matrix. |
+| Storage and cooldown costs | Compare registry writes, checkpoint flush and restore time using equivalent partials. Observe a blocked disposable destination, profile write retry and unchanged cooldown polls. Measure latency and operation counts while checking identical durable state and server wait enforcement. |
+
+Record before and after median and tail latency, distinguish synthetic checks from UI and network evidence, and keep the S1 and S2 pending cases open. Use mocked server errors, synthetic queues and disposable storage. Leave production flood limits untouched.

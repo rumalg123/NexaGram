@@ -79,9 +79,7 @@ inline void SmartSelectFilenameBox(
 			callback(std::move(selection));
 		};
 		if (regex) {
-			auto expression = QRegularExpression(
-				u"(*NO_JIT)(*LIMIT_MATCH=10000)(*LIMIT_DEPTH=256)"_q + query,
-				QRegularExpression::CaseInsensitiveOption);
+			auto expression = SmartSelectionFilenameRegex(query);
 			if (!expression.isValid()) {
 				field->showError();
 				Ui::Toast::Show(tr::lng_smart_select_regex_invalid(

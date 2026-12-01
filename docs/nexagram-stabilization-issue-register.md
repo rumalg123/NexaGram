@@ -93,11 +93,23 @@ The Windows x64 Debug standalone build and all six runs exited `0`. S1 integrity
 | Mock moderation preflight success, a flood response, permission loss, and an ambiguous timeout in separate batches. Stop a waiting batch and restart. | No removal occurs without preflight and confirmation. Existing guards reject owner, self and administrator targets. The stopped or interrupted batch stays stopped. The timeout keeps its uncertain result and does not repeat the mutation. |
 | During direct and shared saves, revoke access or enable content protection, remove the source, and attempt interrupted publication recovery. | New save payload and publication stop on processed revocation. Legitimate alternate-source recovery still requires authorization. Staged bytes and previously completed files survive. Observe playback independently. |
 
-## NexaGram findings scheduled after S2
+## S3 performance review
+
+S3 starts at the conditionally accepted S2 commit `7b7a212c81a195684b0bf4f3b63d567fc7dfabd3`. Full application compilation and manual verification remain pending. All S1 platform gates and S2 validation requirements still apply. Linux and macOS public distribution remain blocked.
+
+The maintainer conditionally accepted S3 based on standalone regression, benchmark equivalence and isolated performance evidence. T10 and T14 remain partially verified. The measured dense-match overhead, possible single-match slice overrun, main-thread page preparation and loaded-selection matching, and pending production compilation, playback, startup and recovery measurements remain open. Stable release approval remains pending.
+
+| Finding | Evidence and correction | Status and remaining work |
+| --- | --- | --- |
+| T10 Smart Select | `WholeChatScan::pageReceived()` previously constructed a model for each possible document before applying filename keywords. `shouldMaterialize()` now rejects definitive raw ASCII misses for ordinary uncached documents. Existing model matches and ambiguous metadata use the original filename semantics. `processRegexPage()` cooperatively evaluates IDs from the current page. It rechecks the loaded item before each match. | Fixed but partially verified. Standalone fixtures cover matching, regex guards, processing budgets and slice boundaries. Compare production selection results, deletion during a slice, cancellation, migrated history, account changes and mocked waits. Measure GUI latency and peak memory. |
+| T14 Download Manager | `nativeCapacity()` and `managedCapacity()` previously traversed every queued task in addition to current requests. The account's downloader now keeps an index of queued tasks with document payload in flight. Current routes, sizes and sharing state still come from the task and request. `ManagementBar::refresh()` skips text resets for unchanged labels and skips unchanged progress-only reflow. | Fixed but partially verified for these hot paths. Standalone fixtures cover the occupancy policy and task presence. Profile startup verification, volume probing, durable writes, provider formatting, playback and dispatch on the full client. The existing S1 and S2 policies and gates are unchanged. |
+
+The [S3 validation procedure and evidence](advanced-download-manager-performance-validation.md#s3-focused-performance-validation) records the Debug comparison, regression counts and maintainer checks. The synthetic benchmark provides timing for isolated loops. GUI responsiveness, native history materialization, process memory, live transfer throughput and recovery cost require application measurements.
+
+## NexaGram findings scheduled after S3
 
 | Workstream | Findings and scope |
 | --- | --- |
-| S3 | T10 Smart Select performance. T14 download recovery and resource performance. |
 | S4 | T13 durable updater trust and revocation persistence. |
 | S5 | U01 chat-status toolbar. U02 chat-status badges. NexaGram styling and typography. |
 | S6 | U01–U05 where applicable. Download text, sizing, DPI and localization. |

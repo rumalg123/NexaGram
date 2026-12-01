@@ -161,6 +161,10 @@ void DownloadManagerMtproto::enqueue(not_null<Task*> task, int priority) {
 	const auto dcId = task->dcId();
 	auto &queue = _queues[dcId];
 	queue.enqueue(task, priority);
+	auto &presence = task->_documentPayloadPresence;
+	const auto wasActive = presence.active();
+	presence.queued = true;
+	updateDocumentPayloadTasks(task, wasActive);
 	Test::DownloadTaskQueued(task.get(), priority);
 	if (!_resetGenerationTimer.isActive()) {
 		_resetGenerationTimer.callOnce(kResetDownloadPrioritiesTimeout);
@@ -172,8 +176,23 @@ void DownloadManagerMtproto::remove(not_null<Task*> task) {
 	const auto dcId = task->dcId();
 	auto &queue = _queues[dcId];
 	queue.remove(task);
+	auto &presence = task->_documentPayloadPresence;
+	const auto wasActive = presence.active();
+	presence.queued = false;
+	updateDocumentPayloadTasks(task, wasActive);
 	Test::DownloadTaskRemoved(task.get());
 	checkSendNext(dcId);
+}
+
+void DownloadManagerMtproto::updateDocumentPayloadTasks(
+		not_null<Task*> task,
+		bool wasActive) {
+	const auto active = task->_documentPayloadPresence.active();
+	if (active && !wasActive) {
+		_documentPayloadTasks.insert(task.get());
+	} else if (wasActive && !active) {
+		_documentPayloadTasks.remove(task.get());
+	}
 }
 
 void DownloadManagerMtproto::resetGeneration() {
@@ -380,17 +399,12 @@ bool DownloadManagerMtproto::nativeCapacity(const Task &task, MTP::DcId route) c
 	for (const auto &[id, job] : _managed) {
 		occupancy.reserve(job.document, job.size, job.logical, job.routed);
 	}
-	for (const auto &[original, queue] : _queues) {
-		for (const auto &entry : queue.tasks()) {
-			const auto loaded = entry.task->documentObjectId();
-			if (!loaded) {
-				continue;
-			}
-			const auto loadedSize = entry.task->downloadSize();
-			for (const auto &[request, data] : entry.task->_sentRequests) {
-				if (data.payload) {
-					occupancy.add(loaded, loadedSize, original, data.route);
-				}
+	for (const auto other : _documentPayloadTasks) {
+		const auto loaded = other->documentObjectId();
+		const auto loadedSize = other->downloadSize();
+		for (const auto &[request, data] : other->_sentRequests) {
+			if (data.payload) {
+				occupancy.add(loaded, loadedSize, other->dcId(), data.route);
 			}
 		}
 	}
@@ -413,27 +427,24 @@ bool DownloadManagerMtproto::managedCapacity(
 			occupancy.add(job.document, job.size, job.logical, job.routed);
 		}
 	}
-	for (const auto &[logical, queue] : _queues) {
-		for (const auto &entry : queue.tasks()) {
-			const auto task = entry.task.get();
-			const auto document = task->documentObjectId();
-			if (!document || (document != candidate.document
-				&& SmallDownload(task->downloadSize()) != SmallDownload(candidate.size))) {
+	for (const auto task : _documentPayloadTasks) {
+		const auto document = task->documentObjectId();
+		const auto size = task->downloadSize();
+		if (document != candidate.document && SmallDownload(size) != SmallDownload(candidate.size)) {
+			continue;
+		}
+		const auto logical = task->dcId();
+		for (const auto &[request, data] : task->_sentRequests) {
+			if (!data.payload || !occupancy.competes(document, size, logical, data.route)) {
 				continue;
 			}
-			const auto size = task->downloadSize();
-			for (const auto &[request, data] : task->_sentRequests) {
-				if (!data.payload || !occupancy.competes(document, size, logical, data.route)) {
-					continue;
-				}
-				if (!data.managedOnly()) {
+			if (!data.managedOnly()) {
+				occupancy.add(document, size, logical, data.route);
+			} else if (document != candidate.document) {
+				const auto managed = _managed.find(data.managed);
+				if ((managed != end(_managed) && managed->second.sequence < candidate.sequence)
+					|| (!replay && (!data.bandwidth || !data.bandwidth->canDrain()))) {
 					occupancy.add(document, size, logical, data.route);
-				} else if (document != candidate.document) {
-					const auto managed = _managed.find(data.managed);
-					if ((managed != end(_managed) && managed->second.sequence < candidate.sequence)
-						|| (!replay && (!data.bandwidth || !data.bandwidth->canDrain()))) {
-						occupancy.add(document, size, logical, data.route);
-					}
 				}
 			}
 		}
@@ -1781,6 +1792,11 @@ void DownloadMtprotoTask::placeSentRequest(
 	i->second.sent = crl::now();
 
 	Ensures(ok1 && ok2);
+	if (requestData.payload && documentObjectId()) {
+		const auto wasActive = _documentPayloadPresence.active();
+		++_documentPayloadPresence.requests;
+		_owner->updateDocumentPayloadTasks(this, wasActive);
+	}
 	if (_sentRequests.size() == 1) {
 		_owner->managedWorkChanged();
 	}
@@ -1845,6 +1861,12 @@ auto DownloadMtprotoTask::finishSentRequest(
 		result.sessionIndex,
 		-Storage::kDownloadPartSize);
 	_sentRequests.erase(it);
+	if (result.payload && documentObjectId()) {
+		Assert(_documentPayloadPresence.requests > 0);
+		const auto wasActive = _documentPayloadPresence.active();
+		--_documentPayloadPresence.requests;
+		_owner->updateDocumentPayloadTasks(this, wasActive);
+	}
 	const auto ok = _requestByOffset.remove(result.offset);
 	Test::DownloadRequestFinished(requestId,
 		(reason == FinishRequestReason::Success)

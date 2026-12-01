@@ -152,6 +152,7 @@ private:
 		const Managed &candidate, const QUuid &id, bool replay = false) const;
 	[[nodiscard]] bool nativeCapacity(const Task &task, MTP::DcId route) const;
 	void managedRouteChanged(const QUuid &id, MTP::DcId dc);
+	void updateDocumentPayloadTasks(not_null<Task*> task, bool wasActive);
 	void managedWorkChanged();
 	void refreshManagedRoutes();
 	void rememberManagedRetry(DocumentId document, crl::time deadline, bool mandatory = false);
@@ -181,6 +182,7 @@ private:
 	base::Timer _killSessionsTimer;
 
 	base::flat_map<MTP::DcId, Queue> _queues;
+	base::flat_set<Task*> _documentPayloadTasks;
 	base::flat_map<QUuid, Managed> _managed;
 	base::flat_map<DocumentId, crl::time> _managedRetryDeadlines;
 	base::Timer _managedRetryTimer;
@@ -379,6 +381,7 @@ private:
 	const Data::FileOrigin _origin;
 
 	base::flat_map<mtpRequestId, RequestData> _sentRequests;
+	DownloadPayloadPresence _documentPayloadPresence;
 	base::flat_map<int64, mtpRequestId> _requestByOffset;
 	std::vector<RequestData> _managedRetries;
 	MTP::DcId _migratedDc = 0;

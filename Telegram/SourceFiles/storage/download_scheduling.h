@@ -45,6 +45,15 @@ inline bool DownloadFileFits(const QSet<quint64> &files, quint64 document, int l
 	return files.contains(document) || files.size() < limit;
 }
 
+struct DownloadPayloadPresence {
+	bool queued = false;
+	int requests = 0;
+
+	[[nodiscard]] bool active() const {
+		return queued && requests != 0;
+	}
+};
+
 class DownloadFileOccupancy {
 public:
 	DownloadFileOccupancy(quint64 document, qint64 size, int logical, int route)
