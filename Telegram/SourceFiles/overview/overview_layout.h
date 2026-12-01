@@ -447,10 +447,11 @@ private:
 struct DocumentExternalLoading {
 	int64 ready = 0;
 	int64 total = 0;
+	QString filename;
 	QString status;
-	QString rate;
-	QString eta;
+	QString transfer;
 	QString context;
+	QString queue;
 	bool pause = false;
 	bool actionable = true;
 	bool cancellable = false;
@@ -460,6 +461,7 @@ struct DocumentFields {
 	not_null<DocumentData*> document;
 	TimeId dateOverride = 0;
 	bool forceFileLayout = false;
+	QString displayFilename;
 	Fn<std::optional<DocumentExternalLoading>()> externalLoading;
 	Fn<void()> externalCancel;
 	Fn<QString()> externalTooltip;
@@ -511,6 +513,8 @@ private:
 	-> std::optional<DocumentExternalLoading>;
 	[[nodiscard]] bool activeLoading() const;
 	[[nodiscard]] QRect externalDiscardRect() const;
+	[[nodiscard]] int pendingTransferTop() const;
+	const QString &downloadTitle(const QString &filename, int width) const;
 
 	not_null<DocumentData*> _data;
 	mutable std::shared_ptr<Data::DocumentMedia> _dataMedia;
@@ -526,13 +530,19 @@ private:
 	QPixmap _thumb;
 
 	Ui::Text::String _name;
+	Ui::Text::String _pendingStatus;
+	QString _pendingStatusText;
+	const QString _displayFilename;
+	mutable QString _downloadFilename;
+	mutable QString _elidedDownloadTitle;
+	mutable int _elidedDownloadWidth = -1;
 	QString _date, _ext;
 	int _datew = 0;
 	int _extw = 0;
 	int _thumbw = 0;
 
 	bool withThumb() const;
-	bool updateStatusText();
+	bool updateStatusText(const std::optional<DocumentExternalLoading> &external, bool loaded);
 
 };
 

@@ -62,6 +62,7 @@ struct ListContext {
 	BaseLayout *draggedItem = nullptr;
 	Ui::RowsScrollCache *scrollCache = nullptr;
 	const BaseLayout *hoveredItem = nullptr;
+	const Fn<bool(HistoryItem*)> *downloadReorderFilter = nullptr;
 	style::color bg;
 };
 

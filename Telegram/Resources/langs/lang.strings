@@ -191,6 +191,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_dialogs_status_menu_unavailable" = "Unavailable chats";
 "lng_dialogs_status_menu_restricted" = "Restricted chats";
 "lng_dialogs_status_button" = "{status} ({result_count})";
+"lng_dialogs_status_compact_button" = "{result_count} {status}";
+"lng_dialogs_status_description" = "Chat status: {status}";
 "lng_dialogs_status_button_about#one" = "{count} locally loaded chat";
 "lng_dialogs_status_button_about#other" = "{count} locally loaded chats";
 "lng_dialogs_status_summary#one" = "{count} loaded peer. Counts include archived chats and contacts.";
@@ -6026,6 +6028,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_queue_settings" = "Download settings";
 "lng_downloads_delete_account" = "Delete the downloaded files shown for this account? Existing queue jobs are kept.";
 "lng_downloads_open_file" = "Open File";
+"lng_downloads_show_details" = "Download details";
+"lng_downloads_progress_percent" = "{result_count}%";
 "lng_downloads_pause" = "Pause download";
 "lng_downloads_resume" = "Resume download";
 "lng_downloads_retry" = "Retry download";

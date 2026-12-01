@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/search_field_controller.h"
+#include "ui/controls/responsive_action_rows.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
 
@@ -49,7 +50,8 @@ public:
 	ManagementBar(
 			QWidget *parent,
 			not_null<Controller*> controller,
-			not_null<InnerWidget*> inner)
+			not_null<InnerWidget*> inner,
+			Fn<void(Ui::ScrollToRequest)> scrollTo)
 	: RpWidget(parent)
 	, _controller(controller)
 	, _inner(inner)
@@ -60,13 +62,20 @@ public:
 	, _first(this, rpl::single(QString()), st::infoDownloadsAction)
 	, _second(this, rpl::single(QString()), st::infoDownloadsAction)
 	, _settings(this, tr::lng_downloads_queue_settings(), st::infoDownloadsAction) {
+		_scope->setBreakEverywhere(true);
+		_summary->setBreakEverywhere(true);
 		for (const auto button : { _filter.data(), _first.data(), _second.data(), _settings.data() }) {
 			button->setTextTransform(Ui::RoundButtonTextTransform::NoTransform);
 			button->setFocusPolicy(Qt::TabFocus);
+			button->events() | rpl::on_next([=](not_null<QEvent*> event) {
+				if (event->type() == QEvent::FocusIn) {
+					const auto top = y() + button->y();
+					scrollTo({ top, top + button->height() });
+				}
+			}, button->lifetime());
 		}
 		_filter->setClickedCallback([=] { showFilters(); });
 		_settings->setClickedCallback([=] { _controller->parentController()->showSettings(::Settings::AdvancedId()); });
-		_settings->setAccessibleName(tr::lng_downloads_queue_settings(tr::now));
 		_first->setClickedCallback([=] {
 			if (_hasSelection) {
 				showSelectedActions();
@@ -105,6 +114,7 @@ public:
 		manager.pendingProgressChanged(
 		) | rpl::on_next([=] { refresh(false); }, lifetime());
 		Core::App().downloadSettings().changes() | rpl::on_next([=] { refresh(true); }, lifetime());
+		Lang::Updated() | rpl::on_next([=] { refresh(true); }, lifetime());
 		manager.pendingCleanupDeferred(
 		) | rpl::on_next([=](uint64 account) {
 			if (account == _account) {
@@ -126,26 +136,29 @@ public:
 protected:
 	int resizeGetHeight(int width) override {
 		const auto gap = st::infoDownloadsToolbarSkip;
-		const auto space = std::max(width - 4 * gap, 3);
-		const auto third = space / 3;
 		auto top = gap;
 		const auto available = std::max(width - 2 * gap, 0);
 		_scope->resizeToWidth(available);
 		_scope->moveToLeft(gap, top, width);
-		top += _scope->height();
+		top += _scope->height() + gap;
+		const auto &st = st::infoDownloadsAction;
+		const auto buttons = std::array{
+			_filter.data(), _first.data(), _second.data(), _settings.data(),
+		};
+		const auto rects = Ui::ResponsiveActionRows(
+			available, gap, st.height, _preferred);
+		for (auto i = 0; i != int(buttons.size()); ++i) {
+			const auto &rect = rects[i];
+			const auto buttonWidth = std::max(rect.width(), 1);
+			if (buttons[i]->width() != buttonWidth) {
+				buttons[i]->setFullWidth(buttonWidth);
+			}
+			buttons[i]->moveToLeft(gap + rect.x(), top + rect.y(), width);
+		}
+		top += rects.back().bottom() + 1 + gap;
 		_summary->resizeToWidth(available);
 		_summary->moveToLeft(gap, top, width);
-		top += _summary->height() + gap;
-		_filter->setFullWidth(third);
-		_first->setFullWidth(third);
-		_second->setFullWidth(space - 2 * third);
-		_filter->moveToLeft(gap, top, width);
-		_first->moveToLeft(2 * gap + third, top, width);
-		_second->moveToLeft(3 * gap + 2 * third, top, width);
-		top += _first->height() + gap;
-		_settings->setFullWidth(available);
-		_settings->moveToLeft(gap, top, width);
-		return top + _settings->height() + gap;
+		return top + _summary->height() + gap;
 	}
 
 	void paintEvent(QPaintEvent *event) override {
@@ -165,7 +178,7 @@ private:
 	using Id = Storage::PendingDownloadId;
 
 	static QString CountLabel(QString label, int count) {
-		return label + u" ("_q + QString::number(count) + u")"_q;
+		return label + u" ("_q + Lang::FormatCountDecimal(count) + u")"_q;
 	}
 
 	std::vector<Id> eligible(Action action, bool selected) const {
@@ -187,12 +200,18 @@ private:
 		return result;
 	}
 
-	void setButton(not_null<Ui::RoundButton*> button, QString text, bool enabled = true) {
-		button->setText(rpl::single(text));
-		button->setToolTip(text);
-		button->setAccessibleName(text);
+	bool setButton(int index, not_null<Ui::RoundButton*> button, QString text, bool enabled = true) {
+		const auto changed = (button->toolTip() != text);
+		if (changed) {
+			const auto &st = st::infoDownloadsAction;
+			_preferred[index] = st.style.font->width(text) + st.height;
+			button->setText(rpl::single(text));
+			button->setToolTip(text);
+			button->setAccessibleName(text);
+		}
 		button->setDisabled(!enabled);
 		updateButtonPalette(button);
+		return changed;
 	}
 
 	void updateButtonPalette(not_null<Ui::RoundButton*> button) {
@@ -295,22 +314,23 @@ private:
 			_summary->setText(_summaryText);
 			_summary->setToolTip(_summaryText);
 		}
+		auto relayout = scopeChanged || summaryChanged;
 		if (controls) {
-			setButton(_filter.data(), (_currentFilter == Filter::All)
+			relayout |= setButton(0, _filter.data(), (_currentFilter == Filter::All)
 				? tr::lng_downloads_filter_menu(tr::now)
 				: FilterText(_currentFilter));
 			if (_hasSelection) {
-				setButton(_first.data(), CountLabel(tr::lng_downloads_selection_actions(tr::now), _selectionCount),
+				relayout |= setButton(1, _first.data(), CountLabel(tr::lng_downloads_selection_actions(tr::now), _selectionCount),
 					!Core::App().downloadManager().pendingBatchActive(_account));
-				setButton(_second.data(), tr::lng_downloads_clear_selection(tr::now));
+				relayout |= setButton(2, _second.data(), tr::lng_downloads_clear_selection(tr::now));
 			} else {
 				const auto pauses = int(eligible(Action::Pause, false).size());
 				const auto resumes = int(eligible(Action::Resume, false).size());
-				setButton(_first.data(), CountLabel(tr::lng_downloads_pause_all(tr::now), pauses), pauses > 0);
-				setButton(_second.data(), CountLabel(tr::lng_downloads_resume_all(tr::now), resumes), resumes > 0);
+				relayout |= setButton(1, _first.data(), CountLabel(tr::lng_downloads_pause_all(tr::now), pauses), pauses > 0);
+				relayout |= setButton(2, _second.data(), CountLabel(tr::lng_downloads_resume_all(tr::now), resumes), resumes > 0);
 			}
+			relayout |= setButton(3, _settings.data(), tr::lng_downloads_queue_settings(tr::now));
 		}
-		const auto relayout = (controls || scopeChanged || summaryChanged);
 		if (relayout) {
 			resizeToWidth(width());
 		}
@@ -479,6 +499,7 @@ private:
 	Storage::DownloadByteTotals _bytes;
 	QString _scopeText;
 	QString _summaryText;
+	std::array<int, 4> _preferred = {};
 	Filter _currentFilter = Filter::All;
 	bool _hasSelection = false;
 	int _selectionCount = 0;
@@ -513,6 +534,7 @@ Widget::Widget(
 	QWidget *parent,
 	not_null<Controller*> controller)
 : ContentWidget(parent, controller) {
+	setScrollTopSkip(0);
 	_inner = setInnerWidget(object_ptr<InnerWidget>(
 		this,
 		controller));
@@ -521,36 +543,18 @@ Widget::Widget(
 	) | rpl::on_next([this](Ui::ScrollToRequest request) {
 		scrollTo(request);
 	}, _inner->lifetime());
-	_management = Ui::CreateChild<ManagementBar>(this, controller, _inner);
-	_management->resizeToWidth(width());
-	_management->heightValue(
-	) | rpl::on_next([=] { layoutManagementBar(); }, lifetime());
+	const auto management = Ui::CreateChild<ManagementBar>(
+		_inner, controller, _inner, [=](Ui::ScrollToRequest request) {
+			scrollTo(request);
+		});
+	_inner->setManagement(management);
 	const auto refresh = [=] {
-		_management->setVisible(Core::App().downloadSettings().activation().enabled
+		_inner->setManagementVisible(Core::App().downloadSettings().activation().enabled
 			|| !Core::App().downloadManager().pendingViews(controller->session().uniqueId()).empty());
-		layoutManagementBar();
 	};
 	Core::App().downloadManager().pendingViewsChanged(
 	) | rpl::on_next(refresh, lifetime());
 	refresh();
-}
-
-void Widget::layoutManagementBar() {
-	if (_management && !_management->isHidden()) {
-		_management->moveToLeft(0, 0, width());
-		setScrollTopSkip(_management->height());
-		_management->raise();
-	} else {
-		setScrollTopSkip(0);
-	}
-}
-
-void Widget::resizeEvent(QResizeEvent *e) {
-	if (_management) {
-		_management->resizeToWidth(width());
-		layoutManagementBar();
-	}
-	ContentWidget::resizeEvent(e);
 }
 
 bool Widget::showInternal(not_null<ContentMemento*> memento) {

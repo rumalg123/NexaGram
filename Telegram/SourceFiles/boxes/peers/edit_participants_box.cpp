@@ -1453,7 +1453,10 @@ void ParticipantsBoxController::showBulkMenu() {
 			add(tr::lng_bulk_member_clear(tr::now), [=] { clearBulkSelection(); });
 			add(tr::lng_bulk_member_review(tr::now), [=] {
 				if (!_bulkSelected.empty()) {
-					showBox(Ui::MakeInformBox(bulkSelectionPreview(Api::kBulkMemberLimit)));
+					showBox(Ui::MakeInformBox({
+						.text = bulkSelectionPreview(Api::kBulkMemberLimit),
+						.labelBreakEverywhere = true,
+					}));
 				}
 			});
 			Ui::Menu::CreateAddActionCallback(_bulkMenu)({
@@ -1629,6 +1632,7 @@ void ParticipantsBoxController::confirmBulkRemoval() {
 		}),
 		.confirmText = tr::lng_filter_members_remove_selected(),
 		.confirmStyle = &st::attentionBoxButton,
+		.labelBreakEverywhere = true,
 	}));
 }
 
@@ -1709,7 +1713,7 @@ void ParticipantsBoxController::finishBulkRemoval() {
 	const auto text = BulkSummaryText(counts);
 	showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(tr::lng_bulk_member_result());
-		box->addRow(object_ptr<Ui::FlatLabel>(box, text));
+		box->addRow(object_ptr<Ui::FlatLabel>(box, text))->setBreakEverywhere(true);
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 		box->addLeftButton(tr::lng_bulk_member_copy(), [=] {
 			TextUtilities::SetClipboardText(TextForMimeData::Simple(text));

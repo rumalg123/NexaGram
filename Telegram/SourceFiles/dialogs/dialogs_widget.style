@@ -9,7 +9,6 @@ using "dialogs/dialogs.style";
 
 dialogsStatusToolbarMargin: margins(8px, 4px, 8px, 4px);
 dialogsStatusToolbarGap: 4px;
-dialogsStatusButtonMinWidth: 84px;
 dialogsStatusButton: RoundButton(defaultLightButton) {
 	height: 28px;
 	fullRadius: true;
@@ -24,7 +23,6 @@ dialogsStatusButton: RoundButton(defaultLightButton) {
 }
 dialogsStatusSummary: FlatLabel(defaultSubTextLabel) {
 	align: align(center);
-	maxHeight: 16px;
 	style: TextStyle(defaultTextStyle) {
 		font: font(12px);
 	}

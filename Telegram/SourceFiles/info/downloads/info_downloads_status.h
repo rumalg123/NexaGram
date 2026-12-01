@@ -10,7 +10,23 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_presentation.h"
 #include "storage/download_storage.h"
 
+namespace Data {
+struct PendingDownloadView;
+} // namespace Data
+
 namespace Info::Downloads {
+
+struct PendingRowText {
+	QString status;
+	QString transfer;
+	QString context;
+	QString queue;
+};
+
+[[nodiscard]] PendingRowText PendingPresentation(
+	const Data::PendingDownloadView &view,
+	bool compact);
+[[nodiscard]] QString PendingDetails(const Data::PendingDownloadView &view);
 
 [[nodiscard]] QString StatusText(Storage::DownloadStatus status);
 [[nodiscard]] QString IssueText(Storage::DownloadIssue issue);

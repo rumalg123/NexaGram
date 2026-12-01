@@ -148,6 +148,7 @@ WholeChatScan::WholeChatScan(
 , _selection(std::move(selection))
 , _apply(std::move(apply))
 , _timer([=] { resume(); }) {
+	_progress->setBreakEverywhere(true);
 	if (const auto migrated = history->migrateFrom()) {
 		if (!_selection.range()) {
 			_migrated = migrated->peer.get();

@@ -118,6 +118,8 @@ The maintainer conditionally accepted S4 based on its source and standalone evid
 
 ## S5 native UI styling
 
+The maintainer conditionally accepted S5 in `3b12bf8d406ee25ea761719e3f1a6248ee116b9a`. The S5 checklist remains open for rendered visual and interaction validation.
+
 | Finding | Evidence and correction | Status and remaining work |
 | --- | --- | --- |
 | U01 Chat-status toolbar | Fixed height, Qt stylesheet metrics and English labels were present. The toolbar now uses generated Telegram button and label styles, localized names and counts, and a compact two-row layout when needed. Existing main-menu status shortcuts use the same localization infrastructure. | Fixed but partially verified. Native style and language generation and source-level width checks passed. Rendered focus, theme colors, DPI and translation expansion remain pending. |
@@ -127,11 +129,22 @@ The maintainer conditionally accepted S4 based on its source and standalone evid
 
 The [S5 UI inventory, validation, and visual checklist](nexagram-stabilization-s5-native-ui.md) records the local baselines, checked styles, standalone results and required captures. Full application compilation and visual acceptance remain pending. The S1 through S4 gates still apply.
 
-## NexaGram findings scheduled after S5
+## S6 responsive UI
+
+| Finding | Root cause and correction | Disposition |
+| --- | --- | --- |
+| U01 Chat-status toolbar | The S5 breakpoint used one shared fixed preferred width. The toolbar now packs rows using measured localized labels and counts. An oversized control has a localized compact caption and full text in its tooltip and accessible name. The summary wraps. | Fixed but partially verified. Check rendered focus, wrapping, and resize transitions. |
+| U02 Chat-status badges | S5 passed an absolute center to an unread-badge API whose center argument follows a different convention. The badge now uses an explicit measured rectangle within the actual styled avatar. The row menu and accessible name expose the full status. | Fixed but partially verified. Check narrow rows, RTL, and adjacent native decorations. |
+| U03 Downloads text and duplicate percentages | The provider and the generic painter each appended a percentage. The Downloads formatter now owns that text. Filename, state, transfer, and queue/context have separate positions. The existing row menu provides the complete information. | Fixed but partially verified. Qt middle elision passed the Unicode fixtures. Check actual pending and completed rows and the details dialog. |
+| U04 Downloads header | Three equal action columns ignored label widths, and the pinned header could consume the viewport. Measured actions wrap inside the native scrolling content. Statistics and account context wrap using the existing labels. | Fixed but partially verified. Check search, short-window scrolling, and keyboard focus reveal. |
+| U05 Downloads row geometry | The reorder icon, pointer test, and drag preview used different horizontal positions, and the row width lost the reorder padding twice. Downloads now reserve one mirrored gutter and use its bounds for paint and hit testing. The cancel button and context-menu fallback remain separate. | Geometry fixed but partially verified. Broader keyboard reordering and selection consistency remain S7. |
+
+The [S6 implementation report and visual matrix](nexagram-stabilization-s6-responsive-ui.md) record the standalone evidence and remaining integration checks. S1 through S5 verification gates remain in force.
+
+## NexaGram findings scheduled after S6
 
 | Workstream | Findings and scope |
 | --- | --- |
-| S6 | U01–U05 where applicable. Download text, sizing, DPI and localization. |
 | S7 | U05 keyboard and reorder behavior. U06 Smart Select and forwarding. U07 member filters and bulk removal. |
 | S8–S9 | Combined regression testing, then release candidate validation. |
 

@@ -82,6 +82,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/effects/ripple_animation.h"
 #include "ui/text/text_utilities.h"
 #include "ui/widgets/fields/input_field.h"
+#include "ui/controls/responsive_action_rows.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/chat_filters_tabs_strip.h"
 #include "ui/widgets/elastic_scroll.h"
@@ -306,7 +307,7 @@ QImage CommunityAddChatNarrowButton::prepareRippleMask() const {
 class ChatStatusToolbar final : public Ui::RpWidget {
 public:
 	ChatStatusToolbar(QWidget *parent, Fn<void(ChatStatusFilter)> chosen);
-	void setStatus(
+	[[nodiscard]] bool setStatus(
 		const std::array<int, 4> &counts,
 		ChatStatusFilter status,
 		bool emptyQuery);
@@ -318,6 +319,9 @@ protected:
 private:
 	std::array<ChatStatusButton*, kChatStatusFilters.size()> _buttons = {};
 	std::array<QString, kChatStatusFilters.size()> _texts;
+	std::array<QString, kChatStatusFilters.size()> _compact;
+	std::array<QString, kChatStatusFilters.size()> _displayed;
+	std::array<int, kChatStatusFilters.size()> _preferred = {};
 	const not_null<Ui::FlatLabel*> _summary;
 	QString _summaryText;
 
@@ -329,6 +333,7 @@ ChatStatusToolbar::ChatStatusToolbar(
 : Ui::RpWidget(parent)
 , _summary(Ui::CreateChild<Ui::FlatLabel>(this, st::dialogsStatusSummary)) {
 	_summary->setObjectName(u"chatStatusSummary"_q);
+	_summary->setBreakEverywhere(true);
 	for (auto i = 0; i != int(kChatStatusFilters.size()); ++i) {
 		const auto button = Ui::CreateChild<ChatStatusButton>(this);
 		const auto filter = kChatStatusFilters[i];
@@ -345,7 +350,7 @@ ChatStatusToolbar::ChatStatusToolbar(
 	}, lifetime());
 }
 
-void ChatStatusToolbar::setStatus(
+bool ChatStatusToolbar::setStatus(
 		const std::array<int, 4> &counts,
 		ChatStatusFilter status,
 		bool emptyQuery) {
@@ -355,7 +360,14 @@ void ChatStatusToolbar::setStatus(
 		tr::lng_dialogs_status_unavailable(tr::now),
 		tr::lng_dialogs_status_restricted(tr::now),
 	};
+	const auto compact = std::array{
+		labels[0],
+		tr::lng_dialogs_status_badge_deleted(tr::now),
+		tr::lng_dialogs_status_badge_unavailable(tr::now),
+		tr::lng_dialogs_status_badge_restricted(tr::now),
+	};
 	auto selected = counts[0];
+	auto relayout = false;
 	for (auto i = 0; i != int(kChatStatusFilters.size()); ++i) {
 		const auto button = _buttons[i];
 		const auto matches = (kChatStatusFilters[i] == status);
@@ -364,16 +376,27 @@ void ChatStatusToolbar::setStatus(
 		if (matches) {
 			selected = counts[i];
 		}
+		const auto count = Lang::FormatCountDecimal(counts[i]);
+		auto shortText = tr::lng_dialogs_status_compact_button(
+			tr::now, lt_result_count, count, lt_status, compact[i]);
+		if (_compact[i] != shortText) {
+			_compact[i] = std::move(shortText);
+			relayout = true;
+		}
 		auto text = tr::lng_dialogs_status_button(
 			tr::now,
 			lt_status,
 			labels[i],
 			lt_result_count,
-			QString::number(counts[i]));
+			count);
 		if (_texts[i] != text) {
 			_texts[i] = std::move(text);
-			button->setText(rpl::single(_texts[i]));
+			const auto &st = st::dialogsStatusButton;
+			_preferred[i] = st.style.font->width(_texts[i]) + st.height;
 			button->setToolTip(_texts[i]);
+			button->setAccessibleName(_texts[i]);
+			button->accessibilityNameChanged();
+			relayout = true;
 		}
 		const auto description = tr::lng_dialogs_status_button_about(
 			tr::now,
@@ -390,34 +413,43 @@ void ChatStatusToolbar::setStatus(
 		_summary->setText(_summaryText);
 		_summary->setToolTip(_summaryText);
 		_summary->setAccessibleName(_summaryText);
+		relayout = true;
 	}
+	const auto oldHeight = height();
+	if (relayout) {
+		resizeToWidth(width());
+	}
+	return height() != oldHeight;
 }
 
 int ChatStatusToolbar::resizeGetHeight(int width) {
 	const auto margin = st::dialogsStatusToolbarMargin;
 	const auto gap = st::dialogsStatusToolbarGap;
 	const auto available = std::max(width - margin.left() - margin.right(), 0);
-	const auto count = int(_buttons.size());
-	const auto columns = (available >= count * st::dialogsStatusButtonMinWidth
-		+ (count - 1) * gap) ? count : count / 2;
-	const auto buttonsWidth = std::max(available - (columns - 1) * gap, 0);
-	const auto rowHeight = st::dialogsStatusButton.height;
-	for (auto i = 0; i != count; ++i) {
-		const auto column = i % columns;
-		const auto left = (column * buttonsWidth) / columns;
-		const auto end = ((column + 1) * buttonsWidth) / columns;
-		const auto buttonWidth = std::max(end - left, 1);
+	const auto &st = st::dialogsStatusButton;
+	const auto rects = Ui::ResponsiveActionRows(
+		available, gap, st.height, _preferred);
+	for (auto i = 0; i != int(_buttons.size()); ++i) {
+		const auto &rect = rects[i];
+		const auto buttonWidth = std::max(rect.width(), 1);
 		const auto button = _buttons[i];
+		const auto useCompact = (buttonWidth < _preferred[i]
+			- st.style.font->height);
+		const auto &shown = useCompact ? _compact[i] : _texts[i];
+		if (_displayed[i] != shown) {
+			_displayed[i] = shown;
+			button->setText(rpl::single(shown));
+		}
 		if (button->width() != buttonWidth) {
 			button->setFullWidth(buttonWidth);
 		}
-		button->moveToLeft(margin.left() + left + column * gap,
-			margin.top() + (i / columns) * (rowHeight + gap), width);
+		button->moveToLeft(
+			margin.left() + rect.x(), margin.top() + rect.y(), width);
 	}
-	const auto summaryTop = margin.top() + (count / columns) * (rowHeight + gap);
+	const auto summaryTop = margin.top() + rects.back().bottom() + 1 + gap;
 	_summary->resizeToWidth(available);
 	_summary->moveToLeft(margin.left(), summaryTop, width);
-	return summaryTop + st::dialogsStatusSummary.maxHeight + margin.bottom();
+	return summaryTop + _summary->height() + margin.bottom();
 }
 
 void ChatStatusToolbar::paintEvent(QPaintEvent *e) {
@@ -1874,10 +1906,13 @@ void Widget::updateChatStatusToolbar() {
 		&& !_searchState.inChat)
 		? ParseChatStatusFilter(_searchState.query)
 		: ChatStatusFilter::None;
-	_statusToolbar->setStatus(
+	const auto heightChanged = _statusToolbar->setStatus(
 		*_statusCounts,
 		status,
 		_searchState.query.isEmpty());
+	if (heightChanged && _statusToolbar->width() && !_statusToolbar->isHidden()) {
+		updateControlsGeometry();
+	}
 }
 
 void Widget::setupMainMenuToggle() {

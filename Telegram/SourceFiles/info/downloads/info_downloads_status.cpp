@@ -7,10 +7,95 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "info/downloads/info_downloads_status.h"
 
+#include "info/downloads/info_downloads_actions.h"
 #include "lang/lang_keys.h"
 #include "ui/text/format_values.h"
 
+#include <QtCore/QStringList>
+
 namespace Info::Downloads {
+
+PendingRowText PendingPresentation(
+		const Data::PendingDownloadView &view,
+		bool compact) {
+	using Status = Storage::DownloadStatus;
+	const auto middle = u" · "_q;
+	const auto &progress = view.transfer;
+	auto result = PendingRowText();
+	result.status = StatusText(progress.status);
+	if (view.confirmStorage && progress.status == Status::StartupHeld) {
+		result.status = tr::lng_downloads_storage_confirm(tr::now);
+	}
+	if (progress.status == Status::WaitingRetry) {
+		const auto remaining = view.retryUntil - crl::now();
+		if (remaining > 0) {
+			result.status = tr::lng_downloads_retry_countdown(tr::now,
+				lt_duration, Ui::FormatDurationText((remaining + 999) / 1000));
+		}
+	}
+	const auto issue = PendingIssueText(progress, view.storageIssue, compact);
+	if (!issue.isEmpty()) {
+		result.status = (progress.status == Status::WaitingStorage)
+			? issue
+			: issue + middle + result.status;
+	}
+	if (view.total > 0) {
+		auto bytes = Storage::DownloadByteTotals();
+		bytes.add(progress.written, view.total);
+		result.transfer = Ui::FormatDownloadText(bytes.written, bytes.total)
+			+ middle + tr::lng_downloads_progress_percent(tr::now,
+				lt_result_count, Lang::FormatCountDecimal(bytes.percent()));
+	} else {
+		result.transfer = Ui::FormatSizeText(progress.written);
+	}
+	if (issue.isEmpty() && progress.bytesPerSecond > 0) {
+		result.transfer += middle + (view.queue
+			? BandwidthLimitText(progress.bytesPerSecond)
+			: TransferRateText(progress.bytesPerSecond));
+		if (const auto seconds = Storage::DownloadEta(
+				progress.written, view.total, progress.bytesPerSecond)) {
+			result.transfer += middle + tr::lng_downloads_transfer_eta(
+				tr::now, lt_duration, Ui::FormatDurationText(*seconds));
+		}
+	}
+	result.context = view.accountName;
+	if (!view.sourceName.isEmpty()) {
+		result.context += middle + view.sourceName;
+	}
+	if (view.queue) {
+		using Priority = Storage::DownloadQueuePriority;
+		const auto priority = view.queue->priority;
+		result.queue = (priority == Priority::High)
+			? tr::lng_downloads_priority_high(tr::now)
+			: (priority == Priority::Low)
+			? tr::lng_downloads_priority_low(tr::now)
+			: tr::lng_downloads_priority_normal(tr::now);
+		if (!view.managedPermit && view.queueEditable) {
+			result.queue += middle + tr::lng_downloads_queue_position(tr::now,
+				lt_position, Lang::FormatCountDecimal(view.queue->order));
+		}
+		if (view.queue->bytesPerSecond) {
+			result.queue += middle + tr::lng_downloads_bandwidth_row_limit(tr::now,
+				lt_rate, BandwidthLimitText(view.queue->bytesPerSecond));
+		}
+	}
+	return result;
+}
+
+QString PendingDetails(const Data::PendingDownloadView &view) {
+	const auto text = PendingPresentation(view, false);
+	auto lines = QStringList{ view.filename, text.status, text.transfer };
+	if (!text.queue.isEmpty()) {
+		lines.push_back(text.queue);
+	}
+	lines.push_back(text.context);
+	lines.push_back(tr::lng_downloads_committed_progress(
+		tr::now, lt_size, Ui::FormatSizeText(view.transfer.committed)));
+	if (!view.destination.isEmpty()) {
+		lines.push_back(view.destination);
+	}
+	return lines.join(u'\n');
+}
 
 QString StatusText(Storage::DownloadStatus status) {
 	using Status = Storage::DownloadStatus;

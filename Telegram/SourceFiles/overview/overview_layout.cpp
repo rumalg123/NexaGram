@@ -1438,6 +1438,7 @@ Document::Document(
 , _generic(::Layout::DocumentGenericPreview::Create(_data))
 , _externalLoading(std::move(fields.externalLoading))
 , _forceFileLayout(fields.forceFileLayout)
+, _displayFilename(std::move(fields.displayFilename))
 , _date(langDateTime(base::unixtime::parse(fields.dateOverride
 	? fields.dateOverride
 	: parent->date())))
@@ -1510,7 +1511,8 @@ void Document::initDimensions() {
 	} else {
 		_minh = _st.filePadding.top() + _st.fileThumbSize + _st.filePadding.bottom() + st::lineWidth;
 		if (_externalDiscard) {
-			_minh += st::normalFont->height;
+			_minh = std::max(_minh, pendingTransferTop()
+				+ 2 * st::normalFont->height + _st.filePadding.bottom());
 		}
 	}
 }
@@ -1523,13 +1525,19 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 	const auto cornerDownload = downloadInCorner();
 	const auto external = externalLoading();
 	const auto pending = external && !external->status.isEmpty();
+	const auto loading = external.has_value() || _data->loading();
+	const auto clipThumbnail = _forceFileLayout && _width < _st.fileThumbSize;
+	if (clipThumbnail) {
+		p.save();
+		p.setClipRect(QRect(0, 0, _width, height()), Qt::IntersectClip);
+	}
 
 	auto peerId = parent()->from() ? parent()->from()->id : PeerId(0);
 	auto user = parent()->history()->session().data().peerLoaded(parent()->from() ? parent()->from()->id : PeerId(0));
 	if (!pending && (!blockExist(peerId.value) || (!GetEnhancedBool("blocked_user_spoiler_mode") && user && !user->isBlocked()))) {
 		_dataMedia->automaticLoad(parent()->fullId(), parent());
 	}
-	const auto loaded = dataLoaded();
+	const auto loaded = !external && _dataMedia->loaded();
 	const auto displayLoading = (external && !pending)
 		|| _data->displayLoading();
 
@@ -1539,7 +1547,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 			_radial->start(dataProgress());
 		}
 	}
-	const auto showPause = updateStatusText();
+	const auto showPause = updateStatusText(external, loaded);
 	const auto radial = isRadialAnimation();
 
 	int32 nameleft = 0, nametop = 0, nameright = 0, statustop = 0, datetop = -1;
@@ -1626,7 +1634,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 		nameleft = _st.fileThumbSize + _st.filePadding.right();
 		nametop = st::linksBorder + _st.fileNameTop;
 		statustop = st::linksBorder + _st.fileStatusTop;
-		datetop = st::linksBorder + _st.fileDateTop;
+		datetop = pending ? pendingTransferTop() : st::linksBorder + _st.fileDateTop;
 		if (pending && external->cancellable) {
 			const auto discard = externalDiscardRect();
 			nameright = discard.width();
@@ -1655,7 +1663,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 					st::roundRadiusSmall);
 			}
 
-			if (radial || pending || (!loaded && !activeLoading())) {
+			if (radial || pending || (!loaded && !loading)) {
 				QRect inner(rthumb.x() + (rthumb.width() - _st.songThumbSize) / 2, rthumb.y() + (rthumb.height() - _st.songThumbSize) / 2, _st.songThumbSize, _st.songThumbSize);
 				if (clip.intersects(inner)) {
 					auto radialOpacity = (radial && loaded && !_data->uploading()) ? _radial->opacity() : 1;
@@ -1665,7 +1673,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 							? st::msgDateImgBgSelected
 							: _generic.selected);
 					} else {
-						auto over = ClickHandler::showAsActive(activeLoading()
+					auto over = ClickHandler::showAsActive(loading
 							? _cancell
 							: _savel);
 						p.setBrush(anim::brush(
@@ -1685,7 +1693,7 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 						if (pending && external->pause) {
 							return &(selected ? _st.voicePauseSelected : _st.voicePause);
 						}
-						if (loaded || (activeLoading() && !pending)) {
+						if (loaded || (!pending && loading)) {
 							return &(selected ? st::historyFileThumbCancelSelected : st::historyFileThumbCancel);
 						}
 						return &(selected ? st::historyFileThumbDownloadSelected : st::historyFileThumbDownload);
@@ -1702,50 +1710,48 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 		}
 	}
 
-	const auto availwidth = _width - nameleft - nameright;
-	const auto namewidth = std::min(availwidth, _name.maxWidth());
+	const auto availwidth = std::max(_width - nameleft - nameright, 0);
+	const auto namewidth = _forceFileLayout
+		? availwidth
+		: std::min(availwidth, _name.maxWidth());
 	if (clip.intersects(style::rtlrect(nameleft, nametop, namewidth, st::semiboldFont->height, _width))) {
 		p.setPen(st::historyFileNameInFg);
-		_name.drawLeftElided(p, nameleft, nametop, namewidth, _width);
+		if (_forceFileLayout) {
+			const auto filename = (external && !external->filename.isEmpty())
+				? external->filename
+				: _displayFilename;
+			p.setFont(st::semiboldFont);
+			p.drawTextLeft(nameleft, nametop, _width, downloadTitle(filename, namewidth));
+		} else {
+			_name.drawLeftElided(p, nameleft, nametop, namewidth, _width);
+		}
 	}
 
-	auto status = _status.text();
-	auto transfer = QString();
-	if (pending) {
-		const auto middle = u" · "_q;
-		const auto percent = external->total > 0
-			? (qint64(100) * external->ready / external->total)
-			: 0;
-		status = external->status + middle + QString::number(percent)
-			+ u"%"_q + middle + status;
-		transfer = external->rate;
-		if (!external->eta.isEmpty()) {
-			const auto combined = transfer + middle + external->eta;
-			if (st::normalFont->width(combined) <= availwidth) {
-				transfer = combined;
-			} else {
-				status = transfer + middle + status;
-				transfer = external->eta;
+	p.setFont(st::normalFont);
+	p.setPen((isSong && selected) ? st::mediaInFgSelected : st::mediaInFg);
+	const auto statusHeight = st::normalFont->height * (pending ? 2 : 1);
+	if (clip.intersects(style::rtlrect(nameleft, statustop, availwidth, statusHeight, _width))) {
+		if (pending) {
+			if (_pendingStatusText != external->status) {
+				_pendingStatusText = external->status;
+				_pendingStatus.setText(st::defaultTextStyle, _pendingStatusText);
 			}
+			_pendingStatus.drawLeftElided(p, nameleft, statustop, availwidth,
+				_width, 2, style::al_left, 0, -1, 0, true);
+		} else {
+			p.drawTextLeft(nameleft, statustop, _width,
+				st::normalFont->elided(_status.text(), availwidth));
 		}
 	}
-	if (clip.intersects(style::rtlrect(nameleft, statustop, availwidth, st::normalFont->height, _width))) {
-		p.setFont(st::normalFont);
-		p.setPen((isSong && selected) ? st::mediaInFgSelected : st::mediaInFg);
-		p.drawTextLeft(nameleft, statustop, _width, st::normalFont->elided(status, availwidth));
-	}
-	if (pending && datetop >= 0) {
-		p.setFont(st::normalFont);
-		p.setPen(st::mediaInFg);
-		auto contextTop = datetop;
-		if (!transfer.isEmpty()) {
-			p.drawTextLeft(nameleft, datetop, _width,
-				st::normalFont->elided(transfer, availwidth));
-			contextTop += st::normalFont->height;
-		}
-		p.drawTextLeft(nameleft, contextTop, _width,
-			st::normalFont->elided(external->context, availwidth));
-		if (availwidth > 0 && external->total > 0) {
+	if (pending && datetop >= 0 && availwidth > 0) {
+		p.drawTextLeft(nameleft, datetop, _width,
+			st::normalFont->elided(external->transfer, availwidth));
+		const auto context = external->queue.isEmpty()
+			? external->context
+			: external->queue + u" ? "_q + external->context;
+		p.drawTextLeft(nameleft, datetop + st::normalFont->height, _width,
+			st::normalFont->elided(context, availwidth));
+		if (external->total > 0) {
 			const auto bar = style::rtlrect(
 				nameleft, datetop - 2 * st::lineWidth, availwidth, st::lineWidth, _width);
 			const auto ready = int(availwidth * std::clamp(
@@ -1772,6 +1778,9 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 		? _st.songPadding.top()
 		: (st::linksBorder + _st.filePadding.top())) + checkDelta;
 	paintCheckbox(p, { checkLeft, checkTop }, selected, context);
+	if (clipThumbnail) {
+		p.restore();
+	}
 }
 
 bool Document::elementsAnimating() const {
@@ -1923,15 +1932,16 @@ TextState Document::cornerDownloadTextState(
 TextState Document::getState(
 		QPoint point,
 		StateRequest request) const {
+	if (_forceFileLayout && !QRect(0, 0, _width, height()).contains(point)) {
+		return {};
+	}
 	ensureDataMediaCreated();
 	const auto loaded = dataLoaded();
 
 	if (songLayout()) {
 		const auto nameleft = _st.songPadding.left() + _st.songThumbSize + _st.songPadding.right();
 		const auto nameright = _st.songPadding.left();
-		const auto namewidth = std::min(
-			_width - nameleft - nameright,
-			_name.maxWidth());
+		const auto namewidth = std::min(_width - nameleft - nameright, _name.maxWidth());
 		const auto nametop = _st.songNameTop;
 
 		if (const auto state = cornerDownloadTextState(point, request); state.link) {
@@ -1964,11 +1974,7 @@ TextState Document::getState(
 		}
 	} else {
 		const auto nameleft = _st.fileThumbSize + _st.filePadding.right();
-		const auto nameright = 0;
 		const auto nametop = st::linksBorder + _st.fileNameTop;
-		const auto namewidth = std::min(
-			_width - nameleft - nameright,
-			_name.maxWidth());
 		const auto datetop = st::linksBorder + _st.fileDateTop;
 
 		const auto rthumb = style::rtlrect(
@@ -1989,6 +1995,10 @@ TextState Document::getState(
 			}
 			return {};
 		}
+		const auto available = std::max(_width - nameleft, 0);
+		const auto namewidth = _forceFileLayout
+			? st::semiboldFont->width(downloadTitle(_displayFilename, available))
+			: std::min(available, _name.maxWidth());
 		if (rthumb.contains(point)) {
 			const auto link = (activeLoading() || _data->uploading())
 				? _cancell
@@ -2081,10 +2091,31 @@ auto Document::externalLoading() const
 }
 
 QRect Document::externalDiscardRect() const {
-	const auto size = _st.fileThumbSize;
-	return (_width >= 4 * size)
-		? style::rtlrect(_width - size, st::linksBorder + _st.filePadding.top(), size, size, _width)
+	const auto size = st::overviewDownloadsActionWidth;
+	const auto textStart = _st.fileThumbSize + _st.filePadding.right();
+	return (_width - textStart - size >= 3 * st::normalFont->height)
+		? style::rtlrect(_width - size,
+			st::linksBorder + _st.filePadding.top()
+				+ (_st.fileThumbSize - size) / 2,
+			size, size, _width)
 		: QRect();
+}
+
+int Document::pendingTransferTop() const {
+	return st::linksBorder + std::max(_st.fileDateTop,
+		_st.fileStatusTop + 2 * st::normalFont->height + 2 * st::lineWidth);
+}
+
+const QString &Document::downloadTitle(const QString &filename, int width) const {
+	if (_elidedDownloadWidth != width || _downloadFilename != filename) {
+		_downloadFilename = filename;
+		_elidedDownloadWidth = width;
+		_elidedDownloadTitle = st::semiboldFont->elided(
+			filename.isEmpty() ? _name.toString() : filename,
+			width,
+			Qt::ElideMiddle);
+	}
+	return _elidedDownloadTitle;
 }
 
 bool Document::activeLoading() const {
@@ -2127,11 +2158,12 @@ bool Document::withThumb() const {
 		&& (_data->hasThumbnail() || _data->isSvgImage());
 }
 
-bool Document::updateStatusText() {
+bool Document::updateStatusText(
+		const std::optional<DocumentExternalLoading> &external,
+		bool loaded) {
 	auto showPause = false;
 	auto statusSize = int64();
 	auto realDuration = TimeId();
-	const auto external = externalLoading();
 	if (external) {
 		statusSize = external->ready;
 	} else if (_data->status == FileDownloadFailed
@@ -2141,7 +2173,7 @@ bool Document::updateStatusText() {
 		statusSize = _data->uploadingData->offset;
 	} else if (_data->loading()) {
 		statusSize = _data->loadOffset();
-	} else if (dataLoaded()) {
+	} else if (loaded) {
 		statusSize = Ui::FileStatusSizeLoaded;
 	} else {
 		statusSize = Ui::FileStatusSizeReady;

@@ -26,7 +26,7 @@ public:
 
 	void setTop(int top);
 	[[nodiscard]] int top() const;
-	void setCanReorder(bool);
+	void setCanReorder(bool value, bool downloadRows);
 	void setMinGridSize(int value);
 	void setMaxGridColumns(int value);
 	void resizeToWidth(int newWidth);
@@ -35,6 +35,7 @@ public:
 	[[nodiscard]] int bottom() const;
 	[[nodiscard]] bool isOneColumn() const;
 	[[nodiscard]] int oneColumnRightPadding() const;
+	[[nodiscard]] QRect downloadReorderHandle(const QRect &row, int outerWidth) const;
 
 	bool removeItem(not_null<const HistoryItem*> item);
 	void reorderItems(int oldPosition, int newPosition);
@@ -95,6 +96,8 @@ private:
 	int _minGridSize = 0;
 	int _maxGridColumns = 0;
 	bool _canReorder = false;
+	bool _downloadRows = false;
+	int _outerWidth = 0;
 
 	Mosaic::Layout::MosaicLayout<BaseLayout> _mosaic;
 

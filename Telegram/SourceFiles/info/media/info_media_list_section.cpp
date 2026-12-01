@@ -48,8 +48,9 @@ int ListSection::top() const {
 	return _top;
 }
 
-void ListSection::setCanReorder(bool value) {
+void ListSection::setCanReorder(bool value, bool downloadRows) {
 	_canReorder = value;
+	_downloadRows = downloadRows;
 }
 
 void ListSection::setMinGridSize(int value) {
@@ -155,7 +156,9 @@ QRect ListSection::findItemRect(
 	const auto indexInRow = position % _itemsInRow;
 	const auto left = _itemsLeft
 		+ indexInRow * (_itemWidth + st::infoMediaSkip);
-	return QRect(left, top, _itemWidth, item->height());
+	return _downloadRows
+		? style::rtlrect(left, top, _itemWidth, item->height(), _outerWidth)
+		: QRect(left, top, _itemWidth, item->height());
 }
 
 ListFoundItem ListSection::findItemByPoint(QPoint point) const {
@@ -174,6 +177,9 @@ ListFoundItem ListSection::findItemByPoint(QPoint point) const {
 	}
 	auto item = *itemIt;
 	auto rect = findItemRect(item);
+	if (_downloadRows) {
+		return { item, rect, rect.contains(point) };
+	}
 	if (point.y() >= rect.top()) {
 		auto shift = std::clamp(
 			point.x() / (_itemWidth + st::infoMediaSkip),
@@ -333,7 +339,13 @@ void ListSection::paint(
 			}
 			p.translate(-rect.topLeft());
 
-			if (_canReorder && isOneColumn()) {
+			if (_downloadRows) {
+				const auto handle = downloadReorderHandle(rect, outerWidth);
+				if (!handle.isEmpty() && context.downloadReorderFilter
+					&& (*context.downloadReorderFilter)(item->getItem())) {
+					st::stickersReorderIcon.paintInCenter(p, handle);
+				}
+			} else if (_canReorder && isOneColumn()) {
 				st::stickersReorderIcon.paint(
 					p,
 					rect::right(rect) - oneColumnRightPadding(),
@@ -400,11 +412,22 @@ int ListSection::headerHeight() const {
 }
 
 int ListSection::oneColumnRightPadding() const {
-	return !isOneColumn()
-		? 0
-		: _canReorder
-		? st::stickersReorderIcon.width() + st::infoMediaLeft
+	if (!isOneColumn() || !_canReorder) {
+		return 0;
+	}
+	const auto padding = st::stickersReorderIcon.width() + st::infoMediaLeft;
+	return (!_downloadRows || _outerWidth - 2 * _itemsLeft > padding)
+		? padding
 		: 0;
+}
+
+QRect ListSection::downloadReorderHandle(const QRect &row, int outerWidth) const {
+	const auto padding = oneColumnRightPadding();
+	if (!_downloadRows || !padding || row.isEmpty()) {
+		return {};
+	}
+	return style::rtlrect(
+		_itemsLeft + row.width(), row.y(), padding, row.height(), outerWidth);
 }
 
 void ListSection::resizeToWidth(int newWidth) {
@@ -412,18 +435,23 @@ void ListSection::resizeToWidth(int newWidth) {
 		? _minGridSize
 		: st::infoMediaMinGridSize;
 	const auto minWidth = gridSize + st::infoMediaSkip * 2;
-	if (newWidth < minWidth) {
+	if (newWidth < minWidth && !_downloadRows) {
 		return;
 	}
+	_outerWidth = newWidth;
 
 	const auto resizeOneColumn = [&](int itemsLeft, int itemWidth) {
-		const auto rightPadding = oneColumnRightPadding();
 		_itemsLeft = itemsLeft;
+		const auto rightPadding = oneColumnRightPadding();
 		_itemsTop = 0;
 		_itemsInRow = 1;
-		_itemWidth = itemWidth - rightPadding;
+		_itemWidth = _downloadRows
+			? std::max(itemWidth - rightPadding, 1)
+			: itemWidth - rightPadding;
 		for (auto &item : _items) {
-			item->resizeGetHeight(_itemWidth - rightPadding);
+			item->resizeGetHeight(_downloadRows
+				? _itemWidth
+				: _itemWidth - rightPadding);
 		}
 	};
 	switch (_type) {
@@ -458,7 +486,9 @@ void ListSection::resizeToWidth(int newWidth) {
 		break;
 	case Type::File:
 	case Type::Link: {
-		const auto itemsLeft = st::infoMediaHeaderPosition.x();
+		const auto itemsLeft = _downloadRows
+			? std::min(st::infoMediaHeaderPosition.x(), newWidth / 4)
+			: st::infoMediaHeaderPosition.x();
 		const auto itemWidth = newWidth - 2 * itemsLeft;
 		resizeOneColumn(itemsLeft, itemWidth);
 	} break;

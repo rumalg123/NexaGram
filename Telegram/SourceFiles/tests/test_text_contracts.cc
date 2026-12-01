@@ -7,12 +7,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "base/integration.h"
 #include "tests/test_named_checks.hpp"
+#include "ui/controls/responsive_action_rows.h"
 #include "ui/effects/animations.h"
 #include "ui/style/style_core.h"
 #include "ui/style/style_core_font.h"
 #include "ui/style/style_core_scale.h"
 #include "ui/text/text.h"
 #include "ui/text/text_entity.h"
+#include "ui/widgets/buttons.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/emoji_config.h"
 #include "ui/integration.h"
@@ -1509,6 +1511,113 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
 	});
 }
 
+[[nodiscard]] QString CheckResponsiveActionBreakpoints() {
+	const auto labels = std::array{
+		u"Alle (100.000)"_q,
+		u"Nicht verfügbare Unterhaltungen (1.234.567)"_q,
+		u"Недоступные чаты (999)"_q,
+		u"المحادثات المقيّدة (١٢٣٤٥٦)"_q,
+	};
+	for (const auto scale : { 100, 125, 150, 175, 200 }) {
+		auto font = QFont(st::defaultLightButton.style.font);
+		font.setPixelSize(font.pixelSize() * scale / 100);
+		const auto metrics = QFontMetrics(font);
+		const auto height = st::defaultLightButton.height * scale / 100;
+		const auto gap = 4 * scale / 100;
+		auto preferred = std::array<int, labels.size()>();
+		auto breakpoint = 3 * gap;
+		for (auto i = 0; i != int(labels.size()); ++i) {
+			preferred[i] = metrics.horizontalAdvance(labels[i]) + height;
+			breakpoint += preferred[i];
+		}
+		for (const auto width : { 68, 180, 280, breakpoint - 1, breakpoint, breakpoint + 1, 68 }) {
+			const auto rects = Ui::ResponsiveActionRows(width, gap, height, preferred);
+			const auto singleRow = (rects.back().y() == 0);
+			if (singleRow != (width >= breakpoint)) {
+				return u"unexpected breakpoint for width %1 at %2%"_q.arg(width).arg(scale);
+			}
+			for (auto i = 0; i != int(rects.size()); ++i) {
+				const auto rect = rects[i];
+				const auto rtl = QRect(width - rect.x() - rect.width(), rect.y(), rect.width(), rect.height());
+				if (rect.width() <= 0 || rect.height() != height || rect.left() < 0
+					|| rect.right() >= width || rtl.left() < 0 || rtl.right() >= width) {
+					return u"action extends outside its layout"_q;
+				}
+				if (i > 0) {
+					const auto previous = rects[i - 1];
+					if ((previous.y() == rect.y() && rect.x() - previous.right() != gap + 1)
+						|| (previous.y() != rect.y() && rect.y() - previous.bottom() != gap + 1)) {
+						return u"actions overlap or lose spacing"_q;
+					}
+				}
+				if (preferred[i] <= width && rect.width() < preferred[i]) {
+					return u"fitting text was compressed"_q;
+				}
+			}
+		}
+	}
+	return {};
+}
+
+[[nodiscard]] QString CheckDownloadFilenameElision() {
+	const auto font = st::semiboldFont;
+	for (const auto &filename : {
+		u"very-long-unbroken-release-name-archive-with-many.parts.tar.gz"_q,
+		u"[Εκδόσεις] cafe\u0301 \U0001F469\u200D\U0001F4BB مرحبا release-part-0002.tar.gz"_q,
+		u"日本語 한글 中文 සිංහල தமிழ் Deutsch Русский release.0003.tar.gz"_q,
+	}) {
+		const auto width = font->width(filename) * 2 / 3;
+		const auto result = font->elided(filename, width, Qt::ElideMiddle);
+		if (!result.contains(u'\u2026') || !result.endsWith(u".tar.gz")
+			|| font->width(result) > width
+			|| font->elided(filename, font->width(filename) + 10, Qt::ElideMiddle) != filename) {
+			return u"native middle elision lost the distinguishing suffix or exceeded its width"_q;
+		}
+	}
+	return {};
+}
+
+[[nodiscard]] QString CheckResponsiveButtonHitboxes() {
+	const auto labels = std::array{
+		u"Filter"_q,
+		u"Ausgewählte Vorgänge (1.234.567)"_q,
+		u"مسح التحديد"_q,
+		u"Download settings"_q,
+	};
+	const auto &st = st::defaultLightButton;
+	auto panel = Ui::RpWidget();
+	auto buttons = std::array<Ui::RoundButton*, labels.size()>();
+	auto preferred = std::array<int, labels.size()>();
+	for (auto i = 0; i != int(labels.size()); ++i) {
+		buttons[i] = Ui::CreateChild<Ui::RoundButton>(
+			&panel, rpl::single(labels[i]), st);
+		preferred[i] = st.style.font->width(labels[i]) + st.height;
+	}
+	const auto previous = style::RightToLeft();
+	const auto restore = gsl::finally([=] { style::SetRightToLeft(previous); });
+	for (const auto rtl : { false, true }) {
+		style::SetRightToLeft(rtl);
+		for (const auto width : { 150, 600, 150 }) {
+			const auto rects = Ui::ResponsiveActionRows(width, 4, st.height, preferred);
+			panel.resize(width, rects.back().bottom() + 1);
+			for (auto i = 0; i != int(buttons.size()); ++i) {
+				const auto &rect = rects[i];
+				buttons[i]->setFullWidth(rect.width());
+				buttons[i]->moveToLeft(rect.x(), rect.y(), width);
+			}
+			panel.show();
+			for (auto i = 0; i != int(buttons.size()); ++i) {
+				const auto expected = style::rtlrect(rects[i], width);
+				if (buttons[i]->geometry() != expected
+					|| panel.childAt(expected.center()) != buttons[i]) {
+					return u"native button hitbox does not follow its assigned position"_q;
+				}
+			}
+		}
+	}
+	return {};
+}
+
 [[nodiscard]] std::vector<Check> Checks() {
 	return {
 		{ "entities.known-bare-domain", CheckKnownBareDomain },
@@ -1537,6 +1646,9 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
 		{ "layout.bidi-runs", CheckBidiRuns },
 		{ "layout.selection", CheckSelection },
 		{ "layout.negative-controls", CheckNegativeControls },
+		{ "nexagram.responsive-actions", CheckResponsiveActionBreakpoints },
+		{ "nexagram.download-filename", CheckDownloadFilenameElision },
+		{ "nexagram.native-button-hitboxes", CheckResponsiveButtonHitboxes },
 	};
 }
 

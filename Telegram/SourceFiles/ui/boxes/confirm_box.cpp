@@ -39,6 +39,9 @@ void ConfirmBox(not_null<Ui::GenericBox*> box, ConfirmBoxArgs &&args) {
 				st::defaultPopupMenu,
 				args.labelContext),
 			use);
+		if (args.labelBreakEverywhere) {
+			label->setBreakEverywhere(true);
+		}
 		if (args.labelFilter) {
 			label->setClickHandlerFilter(std::move(args.labelFilter));
 		}

@@ -62,6 +62,7 @@ overviewPhotoMinSize: 90px;
 overviewVideoBg: imageBg;
 
 overviewFileThumbBg: imageBg;
+overviewDownloadsActionWidth: 36px;
 overviewFileExtPadding: 5px;
 overviewFileExtTop: 24px;
 overviewFileExtFg: windowFgActive;

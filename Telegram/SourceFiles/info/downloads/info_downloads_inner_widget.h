@@ -45,6 +45,8 @@ public:
 	void restoreState(not_null<Memento*> memento);
 
 	void setScrollHeightValue(rpl::producer<int> value);
+	void setManagement(not_null<Ui::RpWidget*> management);
+	void setManagementVisible(bool visible);
 
 	rpl::producer<Ui::ScrollToRequest> scrollToRequests() const;
 	rpl::producer<SelectedItems> selectedListValue() const;
@@ -70,6 +72,7 @@ private:
 
 	object_ptr<Media::ListWidget> _list = { nullptr };
 	object_ptr<EmptyWidget> _empty;
+	Ui::RpWidget *_management = nullptr;
 	Provider *_provider = nullptr;
 
 	bool _inResize = false;

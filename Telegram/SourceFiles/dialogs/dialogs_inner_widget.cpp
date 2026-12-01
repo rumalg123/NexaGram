@@ -92,6 +92,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
+#include "ui/boxes/confirm_box.h"
 #include "ui/ui_utility.h"
 #include "ui/unread_badge.h"
 #include "ui/unread_badge_paint.h"
@@ -126,6 +127,24 @@ constexpr auto kStartDragToFilterThresholdX = kStartReorderThreshold;
 constexpr auto kStartDragToFilterThresholdY = 75;
 constexpr auto kQueryPreviewLimit = 32;
 constexpr auto kPreviewPostsLimit = 3;
+
+[[nodiscard]] int ChatStatusBadgeIndex(PeerData *peer) {
+	return PeerMatchesChatStatus(peer, ChatStatusFilter::Deleted) ? 0
+		: PeerMatchesChatStatus(peer, ChatStatusFilter::Unavailable) ? 1
+		: PeerMatchesChatStatus(peer, ChatStatusFilter::Restricted) ? 2
+		: -1;
+}
+
+[[nodiscard]] QString ChatStatusDescription(PeerData *peer) {
+	const auto index = ChatStatusBadgeIndex(peer);
+	if (index < 0) {
+		return {};
+	}
+	const auto status = (index == 0) ? tr::lng_dialogs_status_deleted(tr::now)
+		: (index == 1) ? tr::lng_dialogs_status_unavailable(tr::now)
+		: tr::lng_dialogs_status_restricted(tr::now);
+	return tr::lng_dialogs_status_description(tr::now, lt_status, status);
+}
 
 [[nodiscard]] uint64 RowsCacheKey(Entry *entry) {
 	return uint64(reinterpret_cast<quintptr>(entry));
@@ -1222,17 +1241,12 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 		const auto cacheSize = QSize(fullWidth, row->height()) * cacheRatio;
 		const auto paintStatusBadge = [&] {
 			const auto &rowStyle = *context.st;
-			if (context.narrow || rowStyle.padding.left() + rowStyle.photoSize > fullWidth) {
+			if (rowStyle.padding.left() + rowStyle.photoSize > fullWidth
+				|| (context.quickActionContext
+					&& context.quickActionContext->data.exactTranslation)) {
 				return;
 			}
-			const auto peer = key.peer();
-			const auto status = PeerMatchesChatStatus(
-				peer, ChatStatusFilter::Deleted) ? 0
-				: PeerMatchesChatStatus(
-					peer, ChatStatusFilter::Unavailable) ? 1
-				: PeerMatchesChatStatus(
-					peer, ChatStatusFilter::Restricted) ? 2
-				: -1;
+			const auto status = ChatStatusBadgeIndex(key.peer());
 			if (status < 0) {
 				return;
 			}
@@ -1240,7 +1254,7 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			badge.active = context.active;
 			badge.selected = context.selected;
 			badge.muted = true;
-			badge.align = style::al_center;
+			badge.align = style::al_left;
 			const auto label = badge.font->elided(_statusBadgeLabels[status],
 				std::max(rowStyle.photoSize - 2 * badge.padding, 0));
 			if (label.isEmpty()) {
@@ -1249,9 +1263,17 @@ void InnerWidget::paintEvent(QPaintEvent *e) {
 			const auto avatar = style::rtlrect(
 				rowStyle.padding.left(), rowStyle.padding.top(),
 				rowStyle.photoSize, rowStyle.photoSize, fullWidth);
+			const auto size = Ui::CountUnreadBadgeSize(label, badge);
+			const auto rect = QRect(
+				avatar.x() + (avatar.width() - size.width()) / 2,
+				avatar.y() + st::dialogsStatusBadgeInset,
+				size.width(), size.height());
+			if (!avatar.contains(rect) || rect.bottom() >= row->height()) {
+				return;
+			}
 			p.save();
-			Ui::PaintUnreadBadge(p, label, avatar.x() + avatar.width() / 2,
-				avatar.y() + st::dialogsStatusBadgeInset, badge);
+			p.setClipRect(avatar, Qt::IntersectClip);
+			Ui::PaintUnreadBadge(p, label, rect.x(), rect.y(), badge);
 			p.restore();
 		};
 		const auto cacheSelected = _menuRow.key
@@ -4337,6 +4359,12 @@ void InnerWidget::contextMenuEvent(QContextMenuEvent *e) {
 		}
 	} else {
 		const auto addAction = Ui::Menu::CreateAddActionCallback(_menu);
+		const auto status = ChatStatusDescription(row.key.peer());
+		if (!status.isEmpty()) {
+			_menu->addAction(status, [=] {
+				_controller->show(Ui::MakeInformBox(status));
+			}, &st::menuIconInfo);
+		}
 		Window::FillDialogsEntryMenu(
 			_controller,
 			Dialogs::EntryState{
@@ -7315,6 +7343,14 @@ int InnerWidget::accessibilityChildCount() const {
 }
 
 QString InnerWidget::accessibilityChildName(int index) const {
+	const auto rowName = [&](not_null<const Row*> row) {
+		auto name = RowAccessibilityName(row, _filterId);
+		const auto status = ChatStatusDescription(row->key().peer());
+		if (!status.isEmpty()) {
+			name += u". "_q + status;
+		}
+		return name;
+	};
 	if (_state == WidgetState::Default) {
 		const auto ref = defaultChildAt(index);
 		if (!ref) {
@@ -7323,7 +7359,7 @@ QString InnerWidget::accessibilityChildName(int index) const {
 			const auto folder = _collapsedRows[ref->collapsed]->folder;
 			return folder ? CollapsedRowAccessibilityName(folder) : QString();
 		}
-		return RowAccessibilityName(ref->row, _filterId);
+		return rowName(ref->row);
 	} else if (_state == WidgetState::Filtered) {
 		const auto ref = filteredChildAt(index);
 		if (!ref) {
@@ -7334,9 +7370,7 @@ QString InnerWidget::accessibilityChildName(int index) const {
 			return HashtagAccessibilityName(
 				_hashtagResults[ref->local]->tag);
 		case AccessibilityCohort::Filtered:
-			return RowAccessibilityName(
-				_filterResults[ref->local].row,
-				_filterId);
+			return rowName(_filterResults[ref->local].row);
 		case AccessibilityCohort::PeerSearch: {
 			const auto &r = _peerSearchResults[ref->local];
 			return PeerSearchResultAccessibilityName(

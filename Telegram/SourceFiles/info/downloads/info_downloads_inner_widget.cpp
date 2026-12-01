@@ -116,6 +116,22 @@ void InnerWidget::visibleTopBottomUpdated(
 	setChildVisibleTopBottom(_list, visibleTop, visibleBottom);
 }
 
+void InnerWidget::setManagement(not_null<Ui::RpWidget*> management) {
+	Expects(!_management);
+	_management = management;
+	_management->heightValue() | rpl::on_next([=] {
+		refreshHeight();
+	}, lifetime());
+	resizeToWidth(width());
+}
+
+void InnerWidget::setManagementVisible(bool visible) {
+	if (_management->isHidden() == visible) {
+		_management->setVisible(visible);
+		refreshHeight();
+	}
+}
+
 bool InnerWidget::showInternal(not_null<Memento*> memento) {
 	if (memento->section().type() == Section::Type::Downloads) {
 		restoreState(memento);
@@ -221,6 +237,9 @@ int InnerWidget::resizeGetHeight(int newWidth) {
 
 	_list->resizeToWidth(newWidth);
 	_empty->resizeToWidth(newWidth);
+	if (_management) {
+		_management->resizeToWidth(newWidth);
+	}
 	return recountHeight();
 }
 
@@ -228,11 +247,15 @@ void InnerWidget::refreshHeight() {
 	if (_inResize) {
 		return;
 	}
+	_inResize = true;
+	const auto guard = gsl::finally([=] { _inResize = false; });
 	resize(width(), recountHeight());
 }
 
 int InnerWidget::recountHeight() {
-	auto top = 0;
+	auto top = (_management && !_management->isHidden())
+		? _management->height()
+		: 0;
 	auto listHeight = 0;
 	if (_list) {
 		_list->moveToLeft(0, top);

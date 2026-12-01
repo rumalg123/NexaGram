@@ -527,6 +527,7 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 			.document = file,
 			.dateOverride = Data::DateFromDownloadDate(element.started),
 			.forceFileLayout = true,
+			.displayFilename = element.filename,
 		};
 		const auto item = element.item;
 		auto &manager = Core::App().downloadManager();
@@ -537,63 +538,15 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				if (!view) {
 					return std::nullopt;
 				}
-				const auto &progress = view->transfer;
-				const auto middle = u" · "_q;
-				auto status = StatusText(progress.status);
-				if (view->confirmStorage && progress.status == Storage::DownloadStatus::StartupHeld) {
-					status = tr::lng_downloads_storage_confirm(tr::now);
-				}
-				if (progress.status == Storage::DownloadStatus::WaitingRetry) {
-					const auto remaining = view->retryUntil - crl::now();
-					if (remaining > 0) {
-						status = tr::lng_downloads_retry_countdown(tr::now,
-							lt_duration, Ui::FormatDurationText((remaining + 999) / 1000));
-					}
-				}
-				const auto issue = PendingIssueText(progress, view->storageIssue, true);
-				if (!issue.isEmpty()) {
-					status = (progress.status == Storage::DownloadStatus::WaitingStorage)
-						? issue : issue + middle + status;
-				}
-				if (view->queue) {
-					using Priority = Storage::DownloadQueuePriority;
-					const auto priority = view->queue->priority;
-					status += middle + (priority == Priority::High
-						? tr::lng_downloads_priority_high(tr::now)
-						: priority == Priority::Low ? tr::lng_downloads_priority_low(tr::now)
-						: tr::lng_downloads_priority_normal(tr::now));
-					if (!view->managedPermit && view->queueEditable) {
-						status += middle + tr::lng_downloads_queue_position(tr::now,
-							lt_position, QString::number(view->queue->order));
-					}
-					if (view->queue->bytesPerSecond) {
-						status += middle + tr::lng_downloads_bandwidth_row_limit(tr::now,
-							lt_rate, BandwidthLimitText(view->queue->bytesPerSecond));
-					}
-					auto bytes = Storage::DownloadByteTotals();
-					bytes.add(progress.written, view->total);
-					status += middle + QString::number(bytes.percent()) + u"%"_q;
-				}
-				auto rate = QString();
-				auto eta = QString();
-				if (issue.isEmpty() && progress.bytesPerSecond > 0) {
-					rate = view->queue ? BandwidthLimitText(progress.bytesPerSecond)
-						: TransferRateText(progress.bytesPerSecond);
-					if (const auto seconds = Storage::DownloadEta(
-							progress.written, view->total, progress.bytesPerSecond)) {
-						eta = tr::lng_downloads_transfer_eta(
-							tr::now, lt_duration, Ui::FormatDurationText(*seconds));
-					}
-				}
+				auto text = PendingPresentation(*view, true);
 				return DocumentExternalLoading{
-					.ready = progress.written,
+					.ready = view->transfer.written,
 					.total = view->total,
-					.status = std::move(status),
-					.rate = std::move(rate),
-					.eta = std::move(eta),
-					.context = view->sourceName.isEmpty()
-						? view->accountName
-						: view->accountName + middle + view->sourceName,
+					.filename = view->filename,
+					.status = std::move(text.status),
+					.transfer = std::move(text.transfer),
+					.context = std::move(text.context),
+					.queue = std::move(text.queue),
 					.pause = view->canPause,
 					.actionable = view->canPause || view->canResume,
 					.cancellable = view->canCancel,
@@ -617,12 +570,8 @@ std::unique_ptr<BaseLayout> Provider::createLayout(
 				}
 				const auto action = view->canPause ? Storage::DownloadAction::Pause
 					: Storage::DownloadAction::Resume;
-				const auto issue = PendingIssueText(view->transfer, view->storageIssue);
-				return (issue.isEmpty() ? QString() : issue + u"\n"_q)
-					+ ActionText(action, view->transfer.status)
-					+ u"\n"_q + view->destination
-					+ u"\n"_q + tr::lng_downloads_committed_progress(
-						tr::now, lt_size, Ui::FormatSizeText(view->transfer.committed));
+				return ActionText(action, view->transfer.status)
+					+ u"\n"_q + PendingDetails(*view);
 			};
 		} else if (manager.loadingExternalState(item).has_value()) {
 			fields.externalLoading = [item]()

@@ -87,6 +87,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_menu_icons.h"
 
 #include <QtCore/QMimeData>
+#include <QtCore/QFileInfo>
 #include <QtWidgets/QApplication>
 #include <QtGui/QClipboard>
 #include <QtGui/QKeyEvent>
@@ -1064,7 +1065,7 @@ int ListWidget::resizeGetHeight(int newWidth) {
 	if (newWidth > 0) {
 		const auto gridSize = _zoom->minGridSize();
 		for (auto &section : _sections) {
-			section.setCanReorder(canReorder());
+			section.setCanReorder(canReorder(), _controller->isDownloads());
 			section.setMinGridSize(gridSize);
 			section.resizeToWidth(newWidth);
 		}
@@ -1378,6 +1379,9 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 	};
 	context.scrollCache = &_rowsScrollCache;
 	context.hoveredItem = _overLayout;
+	if (_controller->isDownloads() && _reorderDescriptor.filter) {
+		context.downloadReorderFilter = &_reorderDescriptor.filter;
+	}
 	context.bg = _controller->listBackground();
 	if (_mouseAction == MouseAction::Reordering && _reorderState.item) {
 		context.draggedItem = _reorderState.item;
@@ -1412,7 +1416,14 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			isOneColumn ? TextSelection{} : FullSelection,
 			&context.layoutContext);
 
-		if (isOneColumn) {
+		if (isOneColumn && _controller->isDownloads()) {
+			const auto row = itemGeometryByIndex(_reorderState.index);
+			const auto handle = _reorderState.section->downloadReorderHandle(
+				row, outerWidth);
+			if (!handle.isEmpty()) {
+				st::stickersReorderIcon.paintInCenter(p, handle.translated(-row.topLeft()));
+			}
+		} else if (isOneColumn) {
 			st::stickersReorderIcon.paint(
 				p,
 				width()
@@ -1731,14 +1742,18 @@ void ListWidget::showContextMenu(
 		using Action = Storage::DownloadAction;
 		auto &manager = Core::App().downloadManager();
 		const auto issue = Downloads::PendingIssueText(pending->transfer, pending->storageIssue);
-		if (!issue.isEmpty()) {
-			_contextMenu->addAction(
-				tr::lng_downloads_show_issue(tr::now),
-				crl::guard(this, [=] {
-					_controller->parentController()->show(Ui::MakeInformBox(issue));
-				}),
-				&st::menuIconInfo);
-		}
+		_contextMenu->addAction(
+			issue.isEmpty() ? tr::lng_downloads_show_details(tr::now)
+				: tr::lng_downloads_show_issue(tr::now),
+			crl::guard(this, [=] {
+				if (const auto current = Core::App().downloadManager().pendingView(pendingId)) {
+					_controller->parentController()->show(Ui::MakeInformBox({
+						.text = Downloads::PendingDetails(*current),
+						.labelBreakEverywhere = true,
+					}));
+				}
+			}),
+			&st::menuIconInfo);
 		if (pendingId.account == session().uniqueId() && manager.pendingSourceItem(pendingId)) {
 			_contextMenu->addAction(
 				tr::lng_context_to_msg(tr::now),
@@ -1797,6 +1812,19 @@ void ListWidget::showContextMenu(
 				&st::menuIconCancel);
 		} else {
 			const auto filepath = _provider->showInFolderPath(item, document);
+			if (_controller->isDownloads()) {
+				const auto name = filepath.isEmpty()
+					? document->filename() : QFileInfo(filepath).fileName();
+				if (!name.isEmpty()) {
+					_contextMenu->addAction(tr::lng_downloads_show_details(tr::now),
+						crl::guard(this, [=] {
+							_controller->parentController()->show(Ui::MakeInformBox({
+								.text = name,
+								.labelBreakEverywhere = true,
+							}));
+						}), &st::menuIconInfo);
+				}
+			}
 			if (!filepath.isEmpty()) {
 				if (_controller->isDownloads()) {
 					_contextMenu->addAction(tr::lng_downloads_open_file(tr::now),
@@ -2459,12 +2487,13 @@ void ListWidget::mouseActionUpdate(const QPoint &globalPosition) {
 		&& section->isOneColumn()
 		&& (!_reorderDescriptor.saveItems || !_reorderDescriptor.filter
 			|| (state.item && _reorderDescriptor.filter(state.item)))
-		&& point.y() >= geometry.y()
-		&& point.y() < geometry.bottom()
-		&& ((point.x() - geometry.x())
-			>= (geometry.width()
-				- section->oneColumnRightPadding()
-				- st::stickersReorderSkip));
+		&& (_controller->isDownloads()
+			? section->downloadReorderHandle(geometry, width()).contains(point)
+			: (point.y() >= geometry.y()
+				&& point.y() < geometry.bottom()
+				&& ((point.x() - geometry.x()) >= (geometry.width()
+					- section->oneColumnRightPadding()
+					- st::stickersReorderSkip))));
 	if (_inDragArea != inDragArea) {
 		_inDragArea = inDragArea;
 	}
@@ -3018,8 +3047,9 @@ void ListWidget::startReorder(const QPoint &globalPos) {
 		: !foundWithSection.item.exact) {
 		return;
 	}
-	const auto index = itemIndexFromPoint(mapped
-		- QPoint(foundWithSection.section->oneColumnRightPadding(), 0));
+	const auto index = itemIndexFromPoint(_controller->isDownloads()
+		? QPoint(foundWithSection.item.geometry.center().x(), mapped.y())
+		: mapped - QPoint(foundWithSection.section->oneColumnRightPadding(), 0));
 	if (index < 0) {
 		return;
 	}
@@ -3071,7 +3101,10 @@ void ListWidget::updateReorder(const QPoint &globalPos) {
 		}
 
 		_reorderState.currentPos = localPos;
-		auto newIndex = itemIndexFromPoint(mapped);
+		const auto targetPoint = _controller->isDownloads()
+			? QPoint(itemGeometryByIndex(_reorderState.index).center().x(), mapped.y())
+			: mapped;
+		auto newIndex = itemIndexFromPoint(targetPoint);
 		if (_reorderDescriptor.target) {
 			const auto target = (newIndex >= 0) ? itemByIndex(newIndex) : nullptr;
 			if (!target || !_reorderDescriptor.target(_reorderState.item->getItem(), target->getItem())) {
