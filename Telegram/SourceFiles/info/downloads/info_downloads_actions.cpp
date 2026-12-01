@@ -228,15 +228,23 @@ void AddManagedDownloadActions(
 			}), (action == Action::Cancel) ? &st::menuIconCancel : &st::menuIconDownload);
 		}
 	}
-	if (enabled && view->queueEditable && !view->managedPermit) {
+	if (enabled && Data::CanReorderQueuedDownload(*view)) {
 		const auto &manager = Core::App().downloadManager();
 		const auto band = view->queue->priority;
 		const auto queue = manager.queuedDownloads(id.account);
+		const auto canTarget = [&](const auto &job) {
+			if (job.id != id && job.queue.priority == band
+				&& job.admission == Data::DownloadAdmissionState::Queued) {
+				const auto target = manager.pendingView(job.id);
+				return target && Data::CanReorderQueuedDownload(*target);
+			}
+			return false;
+		};
 		const auto before = ranges::any_of(queue, [&](const auto &job) {
-			return job.queue.priority == band && job.queue.order < view->queue->order;
+			return job.queue.order < view->queue->order && canTarget(job);
 		});
 		const auto after = ranges::any_of(queue, [&](const auto &job) {
-			return job.queue.priority == band && job.queue.order > view->queue->order;
+			return job.queue.order > view->queue->order && canTarget(job);
 		});
 		const auto move = [&](Move where, QString text, bool available) {
 			if (available) {

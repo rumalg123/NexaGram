@@ -67,6 +67,12 @@ constexpr auto kParticipantsPerPage = 200;
 constexpr auto kSortByOnlineDelay = crl::time(1000);
 constexpr auto kFilteredMemberRequestDelay = crl::time(350);
 
+[[nodiscard]] QString BulkWaitText(crl::time until) {
+	const auto wait = until - crl::now();
+	return (wait > 0) ? tr::lng_bulk_member_wait(tr::now, lt_total,
+		Lang::FormatCountDecimal((wait + 999) / 1000)) : QString();
+}
+
 QString BulkSummaryText(const Api::BulkMemberSummary &counts) {
 	return tr::lng_bulk_member_summary(tr::now,
 		lt_requested, QString::number(counts.requested),
@@ -1358,6 +1364,7 @@ void ParticipantsBoxController::OpenFiltered(
 	navigation->parentController()->show(Box<PeerListBox>(
 		std::move(controller),
 		[=](not_null<PeerListBox*> list) {
+			list->enableKeyboardRowMenu();
 			list->addButton(tr::lng_close(), [=] { list->closeBox(); });
 			raw->initBulkControls(list);
 		}));
@@ -1411,7 +1418,8 @@ void ParticipantsBoxController::initBulkControls(not_null<PeerListBox*> box) {
 		return;
 	}
 	_bulkList = box;
-	box->addButton(tr::lng_bulk_member_actions(), [=] { showBulkMenu(); });
+	const auto actions = box->addButton(tr::lng_bulk_member_actions(), [=] { showBulkMenu(); });
+	actions->setFocusPolicy(Qt::TabFocus);
 	box->appendQueryChangedCallback([=](QString) {
 		crl::on_main(this, [=] { updateBulkSelection(); });
 	});
@@ -1423,13 +1431,17 @@ void ParticipantsBoxController::showBulkMenu() {
 		_bulkMenu->addAction(std::move(title), std::move(action));
 	};
 	if (_bulkRemoval) {
-		add(tr::lng_bulk_member_stop(tr::now), [=] {
-			if (_bulkRemoval) {
-				_bulkRemoval->queue.stop();
-				updateBulkSelection();
-				removeNextBulk();
-			}
-		});
+		if (!_bulkRemoval->queue.stopping()) {
+			add(tr::lng_bulk_member_stop(tr::now), [=] {
+				if (_bulkRemoval) {
+					_bulkRemoval->queue.stop();
+					updateBulkSelection();
+					removeNextBulk();
+				}
+			});
+		} else {
+			return;
+		}
 	} else {
 		if (!_selectingBulk && canStartBulk()) {
 			add(tr::lng_bulk_member_begin(tr::now), [=] {
@@ -1528,10 +1540,11 @@ void ParticipantsBoxController::clearBulkSelection() {
 }
 
 int ParticipantsBoxController::hiddenBulkSelection() const {
-	const auto rows = _bulkList->shownRows();
-	return int(_bulkSelected.size()) - int(ranges::count_if(rows, [&](not_null<PeerListRow*> row) {
-		return _bulkSelected.contains(row->peer()->id);
-	}));
+	auto hidden = _bulkSelected;
+	for (const auto row : _bulkList->shownRows()) {
+		hidden.remove(row->peer()->id);
+	}
+	return int(hidden.size());
 }
 
 void ParticipantsBoxController::updateBulkSelection() {
@@ -1545,12 +1558,9 @@ void ParticipantsBoxController::updateBulkSelection() {
 			}
 		}
 	}
-	const auto wait = _bulkRemoval
-		? session().api().chatParticipants().bulkKickWaitUntil() - crl::now()
-		: 0;
 	auto text = QString();
-	if (_bulkRemoval && wait > 0 && !_bulkRemoval->queue.stopping()) {
-		text = tr::lng_bulk_member_wait(tr::now, lt_total, QString::number((wait + 999) / 1000));
+	if (_bulkRemoval && _bulkRemoval->queue.stopping() && _bulkRemoval->queue.active()) {
+		text = tr::lng_bulk_member_stopping(tr::now);
 	} else if (_bulkRemoval) {
 		const auto &counts = _bulkRemoval->queue.summary();
 		text = tr::lng_bulk_member_progress(tr::now,
@@ -1562,6 +1572,10 @@ void ParticipantsBoxController::updateBulkSelection() {
 		text = tr::lng_bulk_member_selected(tr::now,
 			lt_total, QString::number(_bulkSelected.size()),
 			lt_hidden, QString::number(hiddenBulkSelection()));
+	}
+	if (_bulkList->accessibleDescription() != text) {
+		_bulkList->setAccessibleDescription(text);
+		_bulkList->accessibilityDescriptionChanged();
 	}
 	delegate()->peerListSetAdditionalTitle(rpl::single(std::move(text)));
 }
@@ -1584,7 +1598,12 @@ QString ParticipantsBoxController::bulkSelectionPreview(int limit) const {
 }
 
 void ParticipantsBoxController::confirmBulkRemoval() {
-	if (_bulkRemoval || !canStartBulk()) {
+	if (_bulkRemoval || _bulkConfirmation || !canStartBulk()) {
+		return;
+	}
+	const auto wait = BulkWaitText(session().api().chatParticipants().bulkKickWaitUntil());
+	if (!wait.isEmpty()) {
+		Ui::Toast::Show(wait);
 		return;
 	}
 	auto eligible = std::vector<quint64>();
@@ -1609,11 +1628,16 @@ void ParticipantsBoxController::confirmBulkRemoval() {
 			: tr::lng_bulk_member_chat_effect(tr::now))
 		+ u" "_q + tr::lng_bulk_member_stop_effect(tr::now)
 		+ u"\n\n"_q + bulkSelectionPreview(10);
-	showBox(Ui::MakeConfirmBox({
+	_bulkConfirmation = showBox(Ui::MakeConfirmBox({
 		.text = text,
 		.confirmed = crl::guard(this, [=, eligible = std::move(eligible)](Fn<void()> close) {
 			close();
 			if (_bulkRemoval || _peer->id != target || !canStartBulk()) {
+				return;
+			}
+			const auto wait = BulkWaitText(session().api().chatParticipants().bulkKickWaitUntil());
+			if (!wait.isEmpty()) {
+				Ui::Toast::Show(wait);
 				return;
 			}
 			auto lease = session().api().chatParticipants().acquireBulkKick();
@@ -1633,6 +1657,7 @@ void ParticipantsBoxController::confirmBulkRemoval() {
 		.confirmText = tr::lng_filter_members_remove_selected(),
 		.confirmStyle = &st::attentionBoxButton,
 		.labelBreakEverywhere = true,
+		.confirmOnEnter = false,
 	}));
 }
 
@@ -1651,8 +1676,8 @@ void ParticipantsBoxController::removeNextBulk() {
 	}
 	auto &api = session().api().chatParticipants();
 	if (const auto wait = api.bulkKickWaitUntil() - crl::now(); wait > 0) {
-		updateBulkSelection();
-		_bulkTimer.callOnce(std::min(wait, crl::time(1000)));
+		batch.queue.stop();
+		finishBulkRemoval();
 		return;
 	}
 	const auto id = batch.queue.take();
@@ -1711,9 +1736,13 @@ void ParticipantsBoxController::finishBulkRemoval() {
 		rebuild();
 	}
 	const auto text = BulkSummaryText(counts);
+	const auto waiting = session().api().chatParticipants().bulkKickWaitUntil() > crl::now();
 	showBox(Box([=](not_null<Ui::GenericBox*> box) {
 		box->setTitle(tr::lng_bulk_member_result());
-		box->addRow(object_ptr<Ui::FlatLabel>(box, text))->setBreakEverywhere(true);
+		const auto display = waiting
+			? text + u"\n\n"_q + tr::lng_bulk_member_wait_stopped(tr::now)
+			: text;
+		box->addRow(object_ptr<Ui::FlatLabel>(box, display))->setBreakEverywhere(true);
 		box->addButton(tr::lng_close(), [=] { box->closeBox(); });
 		box->addLeftButton(tr::lng_bulk_member_copy(), [=] {
 			TextUtilities::SetClipboardText(TextForMimeData::Simple(text));
@@ -2669,7 +2698,9 @@ base::unique_qptr<Ui::PopupMenu> ParticipantsBoxController::rowContextMenu(
 				&st::menuIconPermissions);
 		}
 	}
-	if (user && _additional.canRemoveParticipant(participant)) {
+	if (user && (_memberFilter == MemberFilter::None
+		? _additional.canRemoveParticipant(participant)
+		: canRemoveFiltered(participant))) {
 		if (!_additional.isKicked(participant)) {
 			const auto isGroup = _peer->isChat() || _peer->isMegagroup();
 			result->addAction(
@@ -2852,7 +2883,12 @@ void ParticipantsBoxController::kickParticipant(not_null<PeerData*> participant)
 	showBox(
 		Ui::MakeConfirmBox({
 			.text = text,
-			.confirmed = [=](Fn<void()> close) { kick(); close(); },
+			.confirmed = crl::guard(this, [=](Fn<void()> close) {
+				if (!filtered || (_peer == kickFrom && canRemoveFiltered(participant))) {
+					kick();
+				}
+				close();
+			}),
 			.confirmText = tr::lng_box_remove(),
 		}));
 }

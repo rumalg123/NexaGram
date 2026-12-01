@@ -6,7 +6,9 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "base/integration.h"
+#include "info/downloads/info_downloads_interaction.h"
 #include "tests/test_named_checks.hpp"
+#include "ui/controls/action_button_enabled.h"
 #include "ui/controls/responsive_action_rows.h"
 #include "ui/effects/animations.h"
 #include "ui/style/style_core.h"
@@ -35,6 +37,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QFontInfo>
 #include <QtGui/QImage>
 #include <QtGui/QInputMethodEvent>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QPainter>
 #include <QtGui/QScreen>
 #include <QtGui/QTextDocument>
@@ -1618,6 +1621,50 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
 	return {};
 }
 
+[[nodiscard]] QString CheckVisibleDownloadRange() {
+	using Key = std::pair<int, int>;
+	const auto rows = std::vector<Key>{ { 1, 7 }, { 1, 2 }, { 1, 4 } };
+	const auto key = [](Key value) { return value; };
+	const auto range = Info::Downloads::VisibleSelectionRange(rows, Key(1, 4), Key(1, 2), key);
+	if (range.size() != 2 || *range.begin() != Key(1, 2) || *(range.begin() + 1) != Key(1, 4)) {
+		return u"reverse range ignored visible row order"_q;
+	}
+	for (const auto missing : { Key(2, 2), Key(1, 99) }) {
+		if (!Info::Downloads::VisibleSelectionRange(rows, missing, Key(1, 7), key).empty()
+			|| !Info::Downloads::VisibleSelectionRange(rows, Key(1, 7), missing, key).empty()) {
+			return u"an invisible or foreign endpoint expanded the selection"_q;
+		}
+	}
+	return {};
+}
+
+[[nodiscard]] QString CheckNativeActionDisabled() {
+	auto panel = Ui::RpWidget();
+	const auto button = Ui::CreateChild<Ui::RoundButton>(
+		&panel, rpl::single(u"Pause All"_q), st::defaultLightButton);
+	auto activations = 0;
+	button->setFocusPolicy(Qt::TabFocus);
+	button->setClickedCallback([&] { ++activations; });
+	const auto press = [&] {
+		auto down = QKeyEvent(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+		auto up = QKeyEvent(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+		QApplication::sendEvent(button, &down);
+		QApplication::sendEvent(button, &up);
+	};
+	Ui::SetActionButtonEnabled(button, false);
+	press();
+	button->accessibilityDoAction(QAccessibleActionInterface::pressAction());
+	if (button->isEnabled() || !button->isDisabled() || activations) {
+		return u"disabled button accepted keyboard or accessibility input"_q;
+	}
+	Ui::SetActionButtonEnabled(button, true);
+	press();
+	if (!button->isEnabled() || button->isDisabled() || activations != 1) {
+		return u"reenabled button failed one native keyboard activation"_q;
+	}
+	return {};
+}
+
 [[nodiscard]] std::vector<Check> Checks() {
 	return {
 		{ "entities.known-bare-domain", CheckKnownBareDomain },
@@ -1649,6 +1696,8 @@ void QueryPasteOnCommand(not_null<Ui::InputField*> field) {
 		{ "nexagram.responsive-actions", CheckResponsiveActionBreakpoints },
 		{ "nexagram.download-filename", CheckDownloadFilenameElision },
 		{ "nexagram.native-button-hitboxes", CheckResponsiveButtonHitboxes },
+		{ "nexagram.visible-download-range", CheckVisibleDownloadRange },
+		{ "nexagram.disabled-action", CheckNativeActionDisabled },
 	};
 }
 

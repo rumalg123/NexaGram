@@ -17,7 +17,7 @@ namespace Api {
 
 inline constexpr auto kBulkMemberLimit = 100;
 
-enum class BulkMemberResult { Removed, Absent, Skipped, Failed, Uncertain, AccessLost, Stopped };
+enum class BulkMemberResult { Removed, Absent, Skipped, Failed, RateLimited, Uncertain, AccessLost, Stopped };
 
 [[nodiscard]] inline QString BulkMemberQuery(QString query) {
 	query = query.trimmed();
@@ -84,6 +84,7 @@ public:
 		case BulkMemberResult::Absent: ++_summary.absent; break;
 		case BulkMemberResult::Skipped: ++_summary.skipped; break;
 		case BulkMemberResult::Failed: ++_summary.failed; break;
+		case BulkMemberResult::RateLimited: ++_summary.failed; stop(); break;
 		case BulkMemberResult::Uncertain: ++_summary.uncertain; stop(); break;
 		case BulkMemberResult::AccessLost: ++_summary.failed; stop(); break;
 		case BulkMemberResult::Stopped: ++_summary.stopped; stop(); break;

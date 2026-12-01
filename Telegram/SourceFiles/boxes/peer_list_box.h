@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -798,6 +798,7 @@ public:
 		not_null<PeerListRow*> row,
 		bool highlightRow,
 		Fn<void(not_null<Ui::PopupMenu*>)> destroyed);
+	bool showSelectedRowMenu();
 
 	[[nodiscard]] auto scrollToRequests() const {
 		return _scrollToRequests.events();
@@ -1215,6 +1216,7 @@ public:
 	[[nodiscard]] std::vector<not_null<PeerData*>> collectSelectedRows();
 	[[nodiscard]] std::vector<not_null<PeerListRow*>> shownRows();
 	void clearSearchQuery();
+	void enableKeyboardRowMenu() { _keyboardRowMenu = true; }
 	[[nodiscard]] rpl::producer<int> multiSelectHeightValue() const;
 	[[nodiscard]] rpl::producer<> noSearchSubmits() const;
 
@@ -1290,6 +1292,7 @@ private:
 	Fn<void(PeerListBox*)> _init;
 	bool _scrollBottomFixed = false;
 	bool _addedTopScrollAboveSearch = false;
+	bool _keyboardRowMenu = false;
 	int _addedTopScrollSkip = 0;
 
 };

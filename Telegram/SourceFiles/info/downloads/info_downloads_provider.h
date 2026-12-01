@@ -48,7 +48,7 @@ public:
 	void setSearchQuery(QString query) override;
 	void setDownloadFilter(Storage::DownloadFilter filter);
 	[[nodiscard]] bool canDragQueue() const;
-	[[nodiscard]] bool canReorder(HistoryItem *item) const;
+	[[nodiscard]] bool canReorder(const HistoryItem *item) const;
 	[[nodiscard]] bool canDrop(HistoryItem *from, HistoryItem *to) const;
 	void jumpToMessage(MsgId messageId, Fn<void(FullMsgId)> callback) override;
 

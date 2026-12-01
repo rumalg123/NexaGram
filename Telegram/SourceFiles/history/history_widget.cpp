@@ -11483,21 +11483,24 @@ void HistoryWidget::forwardSelected(bool keepSelection) {
 	if (!_list) {
 		return;
 	}
+	const auto list = _list;
+	const auto ids = list->getSelectedForwardItems();
 	if (keepSelection) {
 		Window::ShowNewForwardMessagesBox(
 			controller(),
-			_list->getSelectedForwardItems(),
-			false);
+			MessageIdsList(ids),
+			false,
+			nullptr,
+			true);
 		return;
 	}
-	const auto weak = base::make_weak(this);
 	Window::ShowNewForwardMessagesBox(
 		controller(),
-		_list->getSelectedForwardItems(),
+		MessageIdsList(ids),
 		false,
 		[=] {
-			if (const auto strong = weak.get()) {
-				strong->clearSelected();
+			if (list && list->getSelectedForwardItems() == ids) {
+				list->clearSelected();
 			}
 		});
 }
@@ -11506,58 +11509,37 @@ void HistoryWidget::forwardNoQuoteSelected(bool keepSelection) {
 	if (!_list) {
 		return;
 	}
+	const auto list = _list;
+	const auto ids = list->getSelectedForwardItems();
 	if (keepSelection) {
 		Window::ShowNewForwardMessagesBox(
 			controller(),
-			_list->getSelectedForwardItems(),
+			MessageIdsList(ids),
+			true,
+			nullptr,
 			true);
 		return;
 	}
-	const auto weak = base::make_weak(this);
 	Window::ShowNewForwardMessagesBox(
 		controller(),
-		_list->getSelectedForwardItems(),
+		MessageIdsList(ids),
 		true,
 		[=] {
-			if (const auto strong = weak.get()) {
-				strong->clearSelected();
+			if (list && list->getSelectedForwardItems() == ids) {
+				list->clearSelected();
 			}
 		});
 }
 
 void HistoryWidget::forwardSelectedToSavedMessages(bool keepSelection) {
-	if (!_list) {
+	const auto list = _list;
+	if (!list) {
 		return;
 	}
-	const auto weak = base::make_weak(this);
-
-	const auto items = _list->getSelectedForwardItems();
-	if (items.empty()) {
-		return;
-	}
-	const auto item = controller()->session().data().message(items[0]);
-	if (!item) {
-		return;
-	}
-	const auto api = &item->history()->peer->session().api();
-	const auto session = &item->history()->peer->session();
-	const auto self = api->session().user()->asUser();
-	auto msgItems = session->data().idsToItems(items);
-
-	auto action = Api::SendAction(item->history()->peer->owner().history(self));
-	action.clearDraft = false;
-	action.generateLocal = false;
-
-	const auto history = item->history()->peer->owner().history(self);
-	auto resolved = history->resolveForwardDraft(Data::ForwardDraft{ .ids = items });
-
-	api->forwardMessages(std::move(resolved), action, [=] {
-		Ui::Toast::Show(tr::lng_share_done(tr::now));
-
-		if (!keepSelection) {
-			if (const auto strong = weak.get()) {
-				strong->clearSelected();
-			}
+	const auto ids = list->getSelectedForwardItems();
+	Window::ForwardSelectionToSavedMessages(controller(), ids, [=] {
+		if (!keepSelection && list && list->getSelectedForwardItems() == ids) {
+			list->clearSelected();
 		}
 	});
 }

@@ -882,7 +882,7 @@ void ChatParticipants::kickForBulk(
 		if (const auto delay = BulkMemberFloodDelay(type)) {
 			_session->local().rememberMandatoryWait(kBulkRemovalWait,
 				_session->uniqueId(), 0, crl::now() + crl::time(delay));
-			complete(Result::Failed);
+			complete(Result::RateLimited);
 		} else if (type.startsWith(u"FLOOD_WAIT_") || type.startsWith(u"FLOOD_PREMIUM_WAIT_")) {
 			complete(Result::Stopped);
 		} else if (type == u"USER_NOT_PARTICIPANT") {

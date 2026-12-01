@@ -3254,9 +3254,15 @@ QPointer<Ui::BoxContent> ShowNewForwardMessagesBox(
 		not_null<Window::SessionNavigation*> navigation,
 		MessageIdsList &&msgIds,
 		bool no_quote,
-		FnMut<void()>&& successCallback) {
+		FnMut<void()>&& successCallback,
+		bool reportIncomplete) {
 	const auto session = &navigation->session();
 	const auto items = session->data().idsToItems(msgIds);
+	if (reportIncomplete && (items.size() != msgIds.size()
+		|| ranges::any_of(items, [](const auto item) { return !item->allowsForward(); }))) {
+		navigation->showToast(tr::lng_nexagram_forward_selection_changed(tr::now));
+		return {};
+	}
 	if (items.empty()) {
 		return {};
 	}
@@ -3304,7 +3310,8 @@ QPointer<Ui::BoxContent> ShowNewForwardMessagesBox(
 			std::move(msgIds),
 			TimeId(0),
 			no_quote,
-			std::move(successCallback)),
+			std::move(successCallback),
+			reportIncomplete),
 		.filterCallback = std::move(filterCallback),
 		.title = no_quote
 			? tr::lng_title_forward_as_copy()
@@ -3318,6 +3325,36 @@ QPointer<Ui::BoxContent> ShowNewForwardMessagesBox(
 		},
 		.moneyRestrictionError = WriteMoneyRestrictionError,
 	}), Ui::LayerOption::CloseOther).get();
+}
+
+void ForwardSelectionToSavedMessages(
+		not_null<Window::SessionNavigation*> navigation,
+		const MessageIdsList &ids,
+		FnMut<void()> &&done) {
+	if (ids.empty()) {
+		return;
+	}
+	auto &session = navigation->session();
+	const auto history = session.data().history(session.user());
+	auto resolved = history->resolveForwardDraft(Data::ForwardDraft{ .ids = ids });
+	if (resolved.items.size() != ids.size()
+		|| ranges::any_of(resolved.items, [](const auto item) { return !item->allowsForward(); })) {
+		navigation->showToast(tr::lng_nexagram_forward_selection_changed(tr::now));
+		return;
+	}
+	auto action = Api::SendAction(history);
+	action.clearDraft = false;
+	action.generateLocal = false;
+	const auto show = navigation->parentController()->uiShow();
+	session.api().forwardMessages(std::move(resolved), action,
+		[show, done = std::move(done)]() mutable {
+			if (show->valid()) {
+				show->showToast(tr::lng_share_done(tr::now));
+			}
+			if (done) {
+				done();
+			}
+		});
 }
 
 base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(

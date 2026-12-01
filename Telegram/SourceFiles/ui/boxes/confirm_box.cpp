@@ -83,9 +83,10 @@ void ConfirmBox(not_null<Ui::GenericBox*> box, ConfirmBoxArgs &&args) {
 			v::text::take_marked(std::move(args.confirmText)));
 	}
 
+	const auto confirmOnEnter = args.confirmOnEnter;
 	box->events(
 	) | rpl::on_next([=](not_null<QEvent*> e) {
-		if ((e->type() != QEvent::KeyPress) || !confirmButton) {
+		if (!confirmOnEnter || (e->type() != QEvent::KeyPress) || !confirmButton) {
 			return;
 		}
 		const auto k = static_cast<QKeyEvent*>(e.get());
@@ -103,6 +104,15 @@ void ConfirmBox(not_null<Ui::GenericBox*> box, ConfirmBoxArgs &&args) {
 				c();
 			}),
 			args.cancelStyle ? *args.cancelStyle : defaultButtonStyle);
+		if (!args.confirmOnEnter) {
+			confirmButton->setFocusPolicy(Qt::TabFocus);
+			cancelButton->setFocusPolicy(Qt::TabFocus);
+			box->setFocusCallback([=] {
+				if (cancelButton) {
+					cancelButton->setFocus();
+				}
+			});
+		}
 
 		box->boxClosing(
 		) | rpl::on_next(crl::guard(cancelButton, [=] {

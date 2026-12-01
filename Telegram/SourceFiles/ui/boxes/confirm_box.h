@@ -33,6 +33,7 @@ struct ConfirmBoxArgs {
 	std::optional<QMargins> labelPadding;
 	Text::MarkedContext labelContext;
 	bool labelBreakEverywhere = false;
+	bool confirmOnEnter = true;
 
 	v::text::data title = v::null;
 

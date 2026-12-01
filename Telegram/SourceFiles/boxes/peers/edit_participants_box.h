@@ -372,6 +372,7 @@ private:
 	bool _selectingBulk = false;
 	base::flat_set<PeerId> _bulkSelected;
 	base::unique_qptr<Ui::PopupMenu> _bulkMenu;
+	Ui::BoxPointer _bulkConfirmation;
 	std::optional<BulkRemoval> _bulkRemoval;
 	base::Timer _bulkTimer;
 	int _offset = 0;

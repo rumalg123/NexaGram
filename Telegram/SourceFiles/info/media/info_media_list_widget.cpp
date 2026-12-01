@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "data/data_document_resolver.h"
 #include "info/downloads/info_downloads_actions.h"
+#include "info/downloads/info_downloads_interaction.h"
 
 #include "base/platform/base_platform_info.h"
 #include "base/call_delayed.h"
@@ -659,7 +660,8 @@ bool ListWidget::removeItemFromSection(
 	if (!i->removeItem(item)) {
 		return false;
 	}
-	if (_reorderState.section == &*i) {
+	if (_reorderState.section == &*i
+		|| (_reorderState.enabled && downloadSelectionEnabled())) {
 		// The reorder indices into this section just became stale.
 		dropReorderState();
 	}
@@ -736,6 +738,9 @@ MessageIdsList ListWidget::collectSelectedIds(
 }
 
 void ListWidget::pushSelectedItems() {
+	if (downloadSelectionEnabled()) {
+		updateDownloadAccessibility();
+	}
 	_selectedListStream.fire(collectSelectedItems());
 }
 
@@ -998,16 +1003,33 @@ void ListWidget::refreshRows() {
 	}
 	saveScrollState();
 
-	_reorderState = {};
+	if (downloadSelectionEnabled()) {
+		dropReorderState();
+	} else {
+		_reorderState = {};
+	}
 	_sections.clear();
 	_sections = _provider->fillSections(this);
 	if (downloadSelectionEnabled() && !_selected.empty()) {
-		const auto previous = _selected.size();
+		const auto rows = downloadRows();
+		auto changed = false;
 		for (auto i = _selected.begin(); i != _selected.end();) {
-			i = _provider->isMyItem(i->first) ? std::next(i) : _selected.erase(i);
+			if (ranges::none_of(rows, [&](const auto row) { return row.get() == i->first.get(); })) {
+				i = _selected.erase(i);
+				changed = true;
+			} else {
+				const auto current = _provider->computeSelectionData(i->first, i->second.text);
+				if (current != i->second) {
+					i->second = current;
+					changed = true;
+				}
+				++i;
+			}
 		}
-		if (_selected.size() != previous) {
+		if (changed) {
 			pushSelectedItems();
+		} else {
+			updateDownloadAccessibility();
 		}
 	}
 
@@ -1063,6 +1085,9 @@ void ListWidget::restoreState(not_null<Memento*> memento) {
 
 int ListWidget::resizeGetHeight(int newWidth) {
 	if (newWidth > 0) {
+		if (newWidth != width() && downloadSelectionEnabled() && _reorderState.enabled) {
+			dropReorderState();
+		}
 		const auto gridSize = _zoom->minGridSize();
 		for (auto &section : _sections) {
 			section.setCanReorder(canReorder(), _controller->isDownloads());
@@ -1463,6 +1488,39 @@ bool ListWidget::downloadSelectionEnabled() const {
 	return _controller->isDownloads();
 }
 
+std::vector<not_null<HistoryItem*>> ListWidget::downloadRows() const {
+	auto rows = std::vector<not_null<HistoryItem*>>();
+	for (const auto &section : _sections) {
+		for (const auto &layout : section.items()) {
+			rows.push_back(layout->getItem());
+		}
+	}
+	return rows;
+}
+
+void ListWidget::updateDownloadAccessibility() {
+	auto description = QString();
+	if (_selected.size() == 1) {
+		const auto item = _selected.begin()->first;
+		const auto &manager = Core::App().downloadManager();
+		const auto view = manager.pendingView(manager.pendingIdForRow(item));
+		if (view) {
+			description = view->filename + u" · "_q
+				+ Downloads::StatusText(view->transfer.status);
+		} else if (const auto media = item->media()) {
+			if (const auto document = media->document()) {
+				description = document->filename();
+			}
+		}
+	} else if (!_selected.empty()) {
+		description = tr::lng_downloads_selected_a11y(tr::now, lt_count, _selected.size());
+	}
+	if (description != accessibleDescription()) {
+		setAccessibleDescription(description);
+		accessibilityDescriptionChanged();
+	}
+}
+
 bool ListWidget::handleDownloadSelectionPress(QMouseEvent *e) {
 	if (!downloadSelectionEnabled() || e->button() != Qt::LeftButton) {
 		return false;
@@ -1472,39 +1530,27 @@ bool ListWidget::handleDownloadSelectionPress(QMouseEvent *e) {
 	if (!(modifiers & (Qt::ControlModifier | Qt::ShiftModifier))) {
 		return false;
 	}
-	mouseActionUpdate(e->globalPos());
-	if (!_overLayout) {
-		return false;
+	_downloadsSelectionPress = true;
+	e->accept();
+	const auto point = mapFromGlobal(e->globalPos());
+	if (_sections.empty() || point.y() < _visibleTop || point.y() >= _visibleBottom) {
+		return true;
 	}
-	const auto item = _overLayout->getItem();
+	const auto found = findItemByPoint(point);
+	if (!found.exact) {
+		return true;
+	}
+	const auto item = found.layout->getItem();
 	const auto target = item->globalId();
-	const auto anchor = _downloadsSelectionAnchor.itemId
-		? MessageByGlobalId(_downloadsSelectionAnchor)
-		: nullptr;
-	if ((modifiers & Qt::ShiftModifier) && anchor && anchor->globalId() != target
-		&& _provider->isMyItem(anchor)) {
-		auto selecting = false;
-		auto finished = false;
-		for (const auto &section : _sections) {
-			for (const auto &layout : section.items()) {
-				const auto row = layout->getItem();
-				const auto rowId = row->globalId();
-				const auto endpoint = (rowId == target || rowId == _downloadsSelectionAnchor);
-				if (endpoint && selecting) {
-					finished = true;
-				}
-				selecting = selecting || endpoint;
-				if (selecting) {
-					ChangeItemSelection(_selected, row,
-						_provider->computeSelectionData(row, FullSelection), _selectedLimit);
-				}
-				if (finished) {
-					break;
-				}
-			}
-			if (finished) {
-				break;
-			}
+	const auto rows = downloadRows();
+	const auto range = Downloads::VisibleSelectionRange(
+		rows, _downloadsSelectionAnchor, target,
+		[](const auto row) { return row->globalId(); });
+	if ((modifiers & Qt::ShiftModifier) && !range.empty()
+		&& _downloadsSelectionAnchor != target) {
+		for (const auto row : range) {
+			ChangeItemSelection(_selected, row,
+				_provider->computeSelectionData(row, FullSelection), _selectedLimit);
 		}
 		update();
 		pushSelectedItems();
@@ -1512,8 +1558,6 @@ bool ListWidget::handleDownloadSelectionPress(QMouseEvent *e) {
 		toggleItemSelection(item);
 		_downloadsSelectionAnchor = target;
 	}
-	_downloadsSelectionPress = true;
-	e->accept();
 	return true;
 }
 
@@ -1522,12 +1566,7 @@ void ListWidget::keyPressEvent(QKeyEvent *e) {
 		const auto key = e->key();
 		const auto modifiers = e->modifiers();
 		if (modifiers == Qt::NoModifier && (key == Qt::Key_Up || key == Qt::Key_Down)) {
-			auto rows = std::vector<not_null<HistoryItem*>>();
-			for (const auto &section : _sections) {
-				for (const auto &layout : section.items()) {
-					rows.push_back(layout->getItem());
-				}
-			}
+			const auto rows = downloadRows();
 			if (!rows.empty()) {
 				const auto current = (_selected.size() == 1)
 					? std::find_if(begin(rows), end(rows), [&](const auto row) {
@@ -1538,18 +1577,15 @@ void ListWidget::keyPressEvent(QKeyEvent *e) {
 					: std::clamp(int(current - begin(rows)) + (key == Qt::Key_Down ? 1 : -1),
 						0, int(rows.size()) - 1);
 				const auto item = rows[index];
-				clearSelected();
-				selectItem(item);
+				if (_selected.size() != 1 || _selected.begin()->first.get() != item.get()) {
+					_selected.clear();
+					_downloadsSelectionAnchor = item->globalId();
+					selectItem(item);
+				}
 				if (const auto found = findItemByItem(item)) {
-					if (found->geometry.top() < _visibleTop || found->geometry.bottom() > _visibleBottom) {
+					if (found->geometry.top() < _visibleTop || found->geometry.bottom() >= _visibleBottom) {
 						_scrollToRequests.fire_copy(found->geometry.top());
 					}
-				}
-				const auto &manager = Core::App().downloadManager();
-				if (const auto view = manager.pendingView(manager.pendingIdForRow(item))) {
-					setAccessibleDescription(view->filename + u" · "_q + Downloads::StatusText(view->transfer.status));
-				} else {
-					setAccessibleDescription(QString());
 				}
 				e->accept();
 				return;
@@ -1557,17 +1593,38 @@ void ListWidget::keyPressEvent(QKeyEvent *e) {
 		}
 		if ((key == Qt::Key_Menu || (key == Qt::Key_F10 && modifiers == Qt::ShiftModifier))
 			&& _selected.size() == 1) {
-			if (const auto found = findItemByItem(_selected.begin()->first)) {
-				const auto position = found->geometry.center();
-				mouseActionUpdate(mapToGlobal(position));
-				auto menu = QContextMenuEvent(QContextMenuEvent::Keyboard, position, mapToGlobal(position));
-				showContextMenu(&menu, ContextMenuSource::Other);
+			const auto item = _selected.begin()->first;
+			if (const auto found = findItemByItem(item)) {
+				const auto row = found->geometry;
+				if (row.top() < _visibleTop || row.bottom() >= _visibleBottom) {
+					_scrollToRequests.fire_copy(row.top());
+				}
+				const auto visible = row.intersected(QRect(0, _visibleTop,
+					width(), _visibleBottom - _visibleTop));
+				if (!visible.isEmpty()) {
+					const auto position = visible.center();
+					mouseActionUpdate(mapToGlobal(position));
+					if (_overState.item == item.get() && _overState.inside) {
+						auto menu = QContextMenuEvent(QContextMenuEvent::Keyboard,
+							position, mapToGlobal(position));
+						showContextMenu(&menu, ContextMenuSource::Other);
+					}
+				}
 				e->accept();
 				return;
 			}
 		}
-		if (_reorderDescriptor.keyMove && _selected.size() == 1 && e->modifiers() == Qt::AltModifier
-			&& _reorderDescriptor.keyMove(_selected.begin()->first, e->key())) {
+		if (key == Qt::Key_Escape && _reorderState.enabled) {
+			dropReorderState();
+			mouseActionCancel();
+			e->accept();
+			return;
+		}
+		const auto reorderKey = (key == Qt::Key_Up || key == Qt::Key_Down
+			|| key == Qt::Key_Home || key == Qt::Key_End);
+		if (reorderKey && modifiers == Qt::AltModifier && canReorder() && _reorderDescriptor.keyMove
+			&& _selected.size() == 1 && !_reorderState.enabled
+			&& (e->isAutoRepeat() || _reorderDescriptor.keyMove(_selected.begin()->first, key))) {
 			e->accept();
 			return;
 		}
@@ -2674,7 +2731,9 @@ void ListWidget::mouseActionStart(
 			false);
 	}
 
-	if (_inDragArea && canReorder() && !hasSelected()) {
+	const auto singleSelectedDownload = downloadSelectionEnabled()
+		&& _selected.size() == 1 && _selected.begin()->first.get() == _pressState.item;
+	if (_inDragArea && canReorder() && (!hasSelected() || singleSelectedDownload)) {
 		startReorder(globalPosition);
 		if (_mouseAction == MouseAction::PrepareReorder) {
 			return;
@@ -3060,6 +3119,14 @@ void ListWidget::startReorder(const QPoint &globalPos) {
 			return;
 		}
 	}
+	if (downloadSelectionEnabled()) {
+		const auto from = Core::App().downloadManager().pendingIdForRow(
+			foundWithSection.item.layout->getItem());
+		if (from.job.isNull()) {
+			return;
+		}
+		_reorderState.downloadFrom = _reorderState.downloadTo = from;
+	}
 	_reorderState.enabled = true;
 	_reorderState.index = index;
 	_reorderState.targetIndex = index;
@@ -3104,7 +3171,9 @@ void ListWidget::updateReorder(const QPoint &globalPos) {
 		const auto targetPoint = _controller->isDownloads()
 			? QPoint(itemGeometryByIndex(_reorderState.index).center().x(), mapped.y())
 			: mapped;
-		auto newIndex = itemIndexFromPoint(targetPoint);
+		const auto outsideDownloads = downloadSelectionEnabled()
+			&& (!rect().contains(mapped) || mapped.y() < _visibleTop || mapped.y() >= _visibleBottom);
+		auto newIndex = outsideDownloads ? -1 : itemIndexFromPoint(targetPoint);
 		if (_reorderDescriptor.target) {
 			const auto target = (newIndex >= 0) ? itemByIndex(newIndex) : nullptr;
 			if (!target || !_reorderDescriptor.target(_reorderState.item->getItem(), target->getItem())) {
@@ -3112,6 +3181,12 @@ void ListWidget::updateReorder(const QPoint &globalPos) {
 			}
 		}
 		if (newIndex >= 0 && newIndex != _reorderState.targetIndex) {
+			if (downloadSelectionEnabled()) {
+				const auto target = itemByIndex(newIndex);
+				_reorderState.downloadTo = target
+					? Core::App().downloadManager().pendingIdForRow(target->getItem())
+					: Storage::PendingDownloadId();
+			}
 			_reorderState.targetIndex = newIndex;
 			if (!_reorderDescriptor.saveItems) {
 				updateShiftAnimations();
@@ -3132,8 +3207,15 @@ void ListWidget::finishReorder() {
 	if (_reorderDescriptor.saveItems) {
 		const auto from = _reorderState.item;
 		const auto to = itemByIndex(_reorderState.targetIndex);
+		auto sameDownloads = true;
+		if (downloadSelectionEnabled() && from && to) {
+			const auto &manager = Core::App().downloadManager();
+			sameDownloads = !_reorderState.downloadTo.job.isNull()
+				&& manager.pendingIdForRow(from->getItem()) == _reorderState.downloadFrom
+				&& manager.pendingIdForRow(to->getItem()) == _reorderState.downloadTo;
+		}
 		cancelReorder();
-		if (from && to && from != to
+		if (sameDownloads && from && to && from != to
 			&& (!_reorderDescriptor.target || _reorderDescriptor.target(from->getItem(), to->getItem()))) {
 			_reorderDescriptor.saveItems(from->getItem(), to->getItem());
 		}

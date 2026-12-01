@@ -131,6 +131,8 @@ The [S5 UI inventory, validation, and visual checklist](nexagram-stabilization-s
 
 ## S6 responsive UI
 
+The maintainer conditionally accepted S6 at `23482d1c1f31b657413ff87e1d50de29521918f0`. U01 through U05 still require the S6 rendered visual and interaction checks.
+
 | Finding | Root cause and correction | Disposition |
 | --- | --- | --- |
 | U01 Chat-status toolbar | The S5 breakpoint used one shared fixed preferred width. The toolbar now packs rows using measured localized labels and counts. An oversized control has a localized compact caption and full text in its tooltip and accessible name. The summary wraps. | Fixed but partially verified. Check rendered focus, wrapping, and resize transitions. |
@@ -141,11 +143,22 @@ The [S5 UI inventory, validation, and visual checklist](nexagram-stabilization-s
 
 The [S6 implementation report and visual matrix](nexagram-stabilization-s6-responsive-ui.md) record the standalone evidence and remaining integration checks. S1 through S5 verification gates remain in force.
 
-## NexaGram findings scheduled after S6
+## S7 interaction, accessibility and feedback
+
+| Finding | Correction or source assessment | Disposition |
+| --- | --- | --- |
+| U05 Downloads reorder and selection | Keyboard reorder uses the drag eligibility rules and existing account and priority-band rank mutation. Drops revalidate the captured job IDs and current endpoints. Shift ranges require both visible endpoints. Keyboard menus open only on the selected visible row. Selection descriptions now follow the existing selection and structural refresh paths. | Fixed but partially verified. Standalone order and range checks passed. Full application drag, keyboard, filtering, and account-switch interaction remain open. |
+| U06 Smart Select | A failed whole-chat scan now keeps partial matches available for explicit acceptance and frees the request and timer lease. Cancel and origin teardown stop work. The native Keep Matches button follows both Qt and Telegram disabled state. | Fixed but partially verified. Existing scan lease and cooldown tests and offscreen disabled-button tests passed. Controlled page failure, late callback and dialog focus tests remain open. |
+| U06 Keep Selection After Forward | Both views already retained the selection by omitting the clear callback. The Saved Messages path could resolve an empty stale selection, and the normal clear callback could clear a newer selection. Source checks and result feedback now cover the explicit retention paths. | Fixed but partially verified. Mocked sends, cancellation, captions, albums, and partial destinations need the full application. |
+| U07 Members and bulk removal | The historical moved-menu crash fix remains in place. Filtered menus now expose the same row by keyboard and apply the filtered removal gate. Hidden counts use peer identities. The confirmation focuses Cancel, and a Telegram wait stops the current bulk batch. Results preserve distinct counts for confirmed, failed, uncertain and stopped outcomes. | Fixed but partially verified. Standalone queue results passed. The reported filtered-row right-click, destructive-focus, and controlled moderation run remain pending. |
+| Chat-status and settings interactions | S5 and S6 reuse native focus, selected state, badge menu text, and settings controls in the audited paths. | Deferred to combined runtime validation. Verify wrapping focus, RTL, settings input, and Narrator or NVDA in S8. |
+
+The [S7 report and acceptance matrix](nexagram-stabilization-s7-interaction-accessibility.md) records the source changes, tests, and consolidated S8 validation requirements. The S1 through S6 gates still apply.
+
+## NexaGram findings scheduled after S7
 
 | Workstream | Findings and scope |
 | --- | --- |
-| S7 | U05 keyboard and reorder behavior. U06 Smart Select and forwarding. U07 member filters and bulk removal. |
 | S8–S9 | Combined regression testing, then release candidate validation. |
 
 ## Deferred inherited issues

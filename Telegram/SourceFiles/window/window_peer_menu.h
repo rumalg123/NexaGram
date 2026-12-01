@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -196,7 +196,12 @@ QPointer<Ui::BoxContent> ShowNewForwardMessagesBox(
 	not_null<Window::SessionNavigation*> navigation,
 	MessageIdsList &&items,
 	bool no_quote,
-	FnMut<void()>&& successCallback = nullptr);
+	FnMut<void()>&& successCallback = nullptr,
+	bool reportIncomplete = false);
+void ForwardSelectionToSavedMessages(
+	not_null<Window::SessionNavigation*> navigation,
+	const MessageIdsList &ids,
+	FnMut<void()> &&done = nullptr);
 
 object_ptr<Ui::BoxContent> PrepareChooseRecipientBox(
 	not_null<Main::Session*> session,

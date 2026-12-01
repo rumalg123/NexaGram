@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/media/info_media_common.h"
 #include "info/media/info_media_widget.h"
 #include "overview/overview_layout_delegate.h"
+#include "storage/download_presentation.h"
 #include "ui/widgets/tooltip.h"
 #include "ui/rows_scroll_cache.h"
 #include "ui/rp_widget.h"
@@ -188,6 +189,8 @@ private:
 		QPoint currentPos;
 		BaseLayout *item = nullptr;
 		const Section *section = nullptr;
+		Storage::PendingDownloadId downloadFrom;
+		Storage::PendingDownloadId downloadTo;
 	};
 	struct ShiftAnimation {
 		Ui::Animations::Simple xAnimation;
@@ -282,6 +285,8 @@ private:
 	[[nodiscard]] bool hasSelectedItems() const;
 	void clearSelected();
 	[[nodiscard]] bool downloadSelectionEnabled() const;
+	[[nodiscard]] std::vector<not_null<HistoryItem*>> downloadRows() const;
+	void updateDownloadAccessibility();
 	bool handleDownloadSelectionPress(QMouseEvent *e);
 	void forwardSelected();
 	void forwardItem(GlobalMsgId globalId);

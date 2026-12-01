@@ -1966,7 +1966,8 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 		MessageIdsList msgIds,
 		std::optional<TimeId> videoTimestamp,
 		bool no_quote,
-		FnMut<void()>&& successCallback) {
+		FnMut<void()>&& successCallback,
+		bool reportIncomplete) {
 	struct State final {
 		State(FnMut<void()>&& callback)
 		: submitCallback(std::move(callback)) {
@@ -1974,6 +1975,8 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 		base::flat_set<mtpRequestId> requests;
 		mtpRequestId nextRequestKey = 0;
 		bool failed = false;
+		bool succeeded = false;
+		bool specificError = false;
 		FnMut<void()> submitCallback;
 	};
 	const auto state = std::make_shared<State>(std::move(successCallback));
@@ -1987,9 +1990,16 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 			return; // Share clicked already.
 		}
 		state->failed = false;
+		state->succeeded = false;
+		state->specificError = false;
 
 		const auto items = history->owner().idsToItems(msgIds);
 		const auto existingIds = history->owner().itemsToIds(items);
+		if (reportIncomplete && (existingIds.size() != msgIds.size()
+			|| ranges::any_of(items, [](const auto item) { return !item->allowsForward(); }))) {
+			show->showToast(tr::lng_nexagram_forward_selection_changed(tr::now));
+			return;
+		}
 		if (existingIds.empty() || result.empty()) {
 			return;
 		}
@@ -2078,6 +2088,7 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 					const MTPUpdates &updates,
 					mtpRequestId requestKey,
 					PeerId fromPeerId) {
+				state->succeeded = true;
 				if (showRecentForwardsToSelf) {
 					ApiWrap::ProcessRecentSelfForwards(
 						&threadHistory->session(),
@@ -2094,6 +2105,8 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 								show,
 								&history->session(),
 								donePhraseArgs);
+						} else if (reportIncomplete) {
+							show->showToast(tr::lng_nexagram_forward_incomplete(tr::now));
 						}
 					}
 				}
@@ -2105,11 +2118,13 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 				const auto type = error.type();
 				if (type.startsWith(
 						u"ALLOW_PAYMENT_REQUIRED_"_q)) {
+					state->specificError = true;
 					show->showToast(
 						u"Payment requirements changed. "
 						"Please, try again."_q);
 				} else if (type
 					== u"VOICE_MESSAGES_FORBIDDEN"_q) {
+					state->specificError = true;
 					show->showToast(
 						tr::lng_restricted_send_voice_messages(
 							tr::now,
@@ -2120,6 +2135,9 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 				if (state->requests.empty()) {
 					if (show->valid()) {
 						show->hideLayer();
+						if (reportIncomplete && (state->succeeded || !state->specificError)) {
+							show->showToast(tr::lng_nexagram_forward_incomplete(tr::now));
+						}
 					}
 				}
 			};
@@ -2214,10 +2232,11 @@ ShareBox::SubmitCallback ShareBox::DefaultForwardCallback(
 		if (state->requests.empty()) {
 			if (show->valid()) {
 				show->hideLayer();
-				ShowForwardedMessageToast(
-					show,
-					&history->session(),
-					donePhraseArgs);
+				if (reportIncomplete) {
+					show->showToast(tr::lng_nexagram_forward_incomplete(tr::now));
+				} else {
+					ShowForwardedMessageToast(show, &history->session(), donePhraseArgs);
+				}
 			}
 		}
 		if (state->submitCallback) {

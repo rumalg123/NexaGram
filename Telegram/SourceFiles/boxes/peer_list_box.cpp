@@ -230,7 +230,11 @@ void PeerListBox::prepare() {
 }
 
 void PeerListBox::keyPressEvent(QKeyEvent *e) {
-	if (e->key() == Qt::Key_Down) {
+	const auto rowMenu = (e->key() == Qt::Key_Menu && e->modifiers() == Qt::NoModifier)
+		|| (e->key() == Qt::Key_F10 && e->modifiers() == Qt::ShiftModifier);
+	if (_keyboardRowMenu && rowMenu && content()->showSelectedRowMenu()) {
+		e->accept();
+	} else if (e->key() == Qt::Key_Down) {
 		content()->selectSkip(1);
 	} else if (e->key() == Qt::Key_Up) {
 		content()->selectSkip(-1);
@@ -2106,6 +2110,17 @@ void PeerListContent::contextMenuEvent(QContextMenuEvent *e) {
 	if (showRowMenu(_selected.index, nullptr, e->globalPos(), true)) {
 		e->accept();
 	}
+}
+
+bool PeerListContent::showSelectedRowMenu() {
+	const auto index = _selected.index;
+	const auto row = getRow(index);
+	if (!row) {
+		return false;
+	}
+	return showRowMenu(index, row,
+		mapToGlobal(QPoint(width() / 2, getRowTop(index) + _rowHeight / 2)),
+		true, nullptr);
 }
 
 void PeerListContent::setPressed(Selected pressed) {

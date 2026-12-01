@@ -692,10 +692,22 @@ int DownloadManager::authorizeManagedStartup(uint64 account) {
 	return count;
 }
 
+bool CanReorderQueuedDownload(const PendingDownloadView &view) {
+	return view.queue && view.queueEditable && !view.managedPermit
+		&& view.transfer.status != Storage::DownloadStatus::Verifying
+		&& view.transfer.status != Storage::DownloadStatus::WaitingSource;
+}
+
 QueueResult DownloadManager::moveQueuedDownloadTo(
 		const Storage::PendingDownloadId &from,
 		const Storage::PendingDownloadId &to) {
 	if (from.account != to.account || from == to) {
+		return QueueResult::Invalid;
+	}
+	const auto sourceView = pendingView(from);
+	const auto targetView = pendingView(to);
+	if (!sourceView || !targetView || !CanReorderQueuedDownload(*sourceView)
+		|| !CanReorderQueuedDownload(*targetView)) {
 		return QueueResult::Invalid;
 	}
 	const auto views = queuedDownloads(from.account);
@@ -1016,38 +1028,34 @@ QueueResult DownloadManager::moveQueuedDownload(
 	} else if (_pendingQuitting || !pendingRegistryWritable(session)) {
 		return QueueResult::Unavailable;
 	}
-	const auto job = findPending(session, id.job);
-	if (!job || !job->queue) {
+	const auto view = pendingView(id);
+	if (!view || !view->queue) {
 		return QueueResult::NotFound;
-	}
-	const auto priority = job->queue->priority;
-	auto order = std::vector<QUuid>();
-	for (const auto entry : Storage::OrderedPendingDownloads(sessionData(session).pending.jobs)) {
-		if (entry->queue && entry->queue->priority == priority) {
-			order.push_back(entry->file.id);
-		}
-	}
-	const auto i = std::find(begin(order), end(order), id.job);
-	Assert(i != end(order));
-	const auto index = int(i - begin(order));
-	const auto last = int(order.size()) - 1;
-	const auto target = [&] {
-		switch (move) {
-		case DownloadQueueMove::Up: return std::max(0, index - 1);
-		case DownloadQueueMove::Down: return std::min(last, index + 1);
-		case DownloadQueueMove::First: return 0;
-		case DownloadQueueMove::Last: return last;
-		}
-		return -1;
-	}();
-	if (target < 0) {
+	} else if (!CanReorderQueuedDownload(*view)) {
 		return QueueResult::Invalid;
-	} else if (target == index) {
-		return QueueResult::Applied;
 	}
-	order.erase(i);
-	order.insert(begin(order) + target, id.job);
-	return reorderQueuedDownloads(id.account, priority, order);
+	const auto forward = (move == DownloadQueueMove::Down || move == DownloadQueueMove::Last);
+	const auto farthest = (move == DownloadQueueMove::First || move == DownloadQueueMove::Last);
+	const auto queue = queuedDownloads(id.account);
+	auto target = Storage::PendingDownloadId();
+	for (const auto &candidate : queue) {
+		if (candidate.queue.priority != view->queue->priority
+			|| candidate.admission != DownloadAdmissionState::Queued
+			|| candidate.queue.order == view->queue->order
+			|| (candidate.queue.order > view->queue->order) != forward) {
+			continue;
+		}
+		const auto other = pendingView(candidate.id);
+		if (!other || !CanReorderQueuedDownload(*other)) {
+			continue;
+		}
+		if (target.job.isNull() || forward == farthest) {
+			target = candidate.id;
+		}
+	}
+	return target.job.isNull()
+		? QueueResult::Applied
+		: moveQueuedDownloadTo(id, target);
 }
 
 QueueResult DownloadManager::cancelQueuedDownload(const Storage::PendingDownloadId &id) {

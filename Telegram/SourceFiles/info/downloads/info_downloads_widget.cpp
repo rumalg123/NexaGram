@@ -30,6 +30,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/search_field_controller.h"
+#include "ui/controls/action_button_enabled.h"
 #include "ui/controls/responsive_action_rows.h"
 #include "ui/ui_utility.h"
 #include "window/window_session_controller.h"
@@ -209,7 +210,7 @@ private:
 			button->setToolTip(text);
 			button->setAccessibleName(text);
 		}
-		button->setDisabled(!enabled);
+		Ui::SetActionButtonEnabled(button, enabled);
 		updateButtonPalette(button);
 		return changed;
 	}

@@ -581,86 +581,42 @@ bool AddForwardSelectedAction(
 		return false;
 	}
 
-	menu->addAction(tr::lng_context_forward_selected(tr::now), [=] {
-		const auto weak = base::make_weak(list);
-		Window::ShowNewForwardMessagesBox(
-			request.navigation,
-			ExtractIdsList(request.selectedItems),
-			false,
-			[=] {
-				if (const auto strong = weak.get()) {
-					strong->cancelSelection();
-				}
-			});
-	}, &st::menuIconForward);
-	menu->addAction(tr::lng_context_forward_selected_no_quote(tr::now), [=] {
-		const auto weak = base::make_weak(list);
-		Window::ShowNewForwardMessagesBox(
-				request.navigation,
-				ExtractIdsList(request.selectedItems),
-				true,
-				[=] {
-					if (const auto strong = weak.get()) {
-						strong->cancelSelection();
-					}
-				});
-	}, &st::menuIconForward);
-	menu->addAction(tr::lng_context_forward_selected_keep(tr::now), [=] {
-		Window::ShowNewForwardMessagesBox(
-			request.navigation,
-			ExtractIdsList(request.selectedItems),
-			false);
-	}, &st::menuIconForward);
-	menu->addAction(tr::lng_context_forward_selected_no_quote_keep(tr::now), [=] {
-		Window::ShowNewForwardMessagesBox(
-			request.navigation,
-			ExtractIdsList(request.selectedItems),
-			true);
-	}, &st::menuIconForward);
-	menu->addAction(tr::lng_forward_to_saved_message(tr::now), [=] {
-		const auto weak = base::make_weak(list);
-		const auto items = ExtractIdsList(request.selectedItems);
-		const auto item = request.navigation->session().data().message(items[0]);
-		const auto api = &item->history()->peer->session().api();
-		const auto session = &item->history()->peer->session();
-		const auto self = api->session().user()->asUser();
-		auto msgItems = session->data().idsToItems(items);
-
-		auto action = Api::SendAction(item->history()->peer->owner().history(self));
-		action.clearDraft = false;
-		action.generateLocal = false;
-
-		const auto history = item->history()->peer->owner().history(self);
-		auto resolved = history->resolveForwardDraft(Data::ForwardDraft{ .ids = items });
-
-		api->forwardMessages(std::move(resolved), action, [=] {
-			Ui::Toast::Show(tr::lng_share_done(tr::now));
-
-			if (const auto strong = weak.get()) {
+	const auto ids = ExtractIdsList(request.selectedItems);
+	const auto weak = base::make_weak(list);
+	const auto clear = [=] {
+		if (const auto strong = weak.get()) {
+			if (strong->getSelectedIds() == ids) {
 				strong->cancelSelection();
 			}
-		});
+		}
+	};
+	const auto forward = [=](bool copy, bool keep) {
+		if (weak) {
+			Window::ShowNewForwardMessagesBox(request.navigation,
+				MessageIdsList(ids), copy, keep ? FnMut<void()>() : FnMut<void()>(clear), keep);
+		}
+	};
+	menu->addAction(tr::lng_context_forward_selected(tr::now), [=] {
+		forward(false, false);
+	}, &st::menuIconForward);
+	menu->addAction(tr::lng_context_forward_selected_no_quote(tr::now), [=] {
+		forward(true, false);
+	}, &st::menuIconForward);
+	menu->addAction(tr::lng_context_forward_selected_keep(tr::now), [=] {
+		forward(false, true);
+	}, &st::menuIconForward);
+	menu->addAction(tr::lng_context_forward_selected_no_quote_keep(tr::now), [=] {
+		forward(true, true);
+	}, &st::menuIconForward);
+	menu->addAction(tr::lng_forward_to_saved_message(tr::now), [=] {
+		if (weak) {
+			Window::ForwardSelectionToSavedMessages(request.navigation, ids, clear);
+		}
 	}, &st::menuIconFave);
 	menu->addAction(tr::lng_forward_to_saved_message_keep(tr::now), [=] {
-		const auto items = ExtractIdsList(request.selectedItems);
-		if (items.empty()) {
-			return;
+		if (weak) {
+			Window::ForwardSelectionToSavedMessages(request.navigation, ids);
 		}
-		const auto item = request.navigation->session().data().message(items[0]);
-		if (!item) {
-			return;
-		}
-		const auto api = &item->history()->peer->session().api();
-		const auto self = api->session().user()->asUser();
-		const auto history = item->history()->peer->owner().history(self);
-		auto action = Api::SendAction(history);
-		action.clearDraft = false;
-		action.generateLocal = false;
-		auto resolved = history->resolveForwardDraft(
-			Data::ForwardDraft{ .ids = items });
-		api->forwardMessages(std::move(resolved), action, [] {
-			Ui::Toast::Show(tr::lng_share_done(tr::now));
-		});
 	}, &st::menuIconFave);
 	return true;
 }

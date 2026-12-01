@@ -127,15 +127,14 @@ bool Provider::canDragQueue() const {
 		&& Core::App().downloadSettings().advancedQueueMode().has_value();
 }
 
-bool Provider::canReorder(HistoryItem *item) const {
+bool Provider::canReorder(const HistoryItem *item) const {
 	if (!item || !canDragQueue()) {
 		return false;
 	}
 	auto &manager = Core::App().downloadManager();
 	const auto view = manager.pendingView(manager.pendingIdForRow(item));
-	return view && view->queue && view->queueEditable && !view->managedPermit
-		&& view->transfer.status != Storage::DownloadStatus::Verifying
-		&& view->transfer.status != Storage::DownloadStatus::WaitingSource;
+	return view && view->id.account == _controller->session().uniqueId()
+		&& Data::CanReorderQueuedDownload(*view);
 }
 
 bool Provider::canDrop(HistoryItem *from, HistoryItem *to) const {

@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "mtproto/sender.h"
 #include "storage/storage_account.h"
+#include "ui/controls/action_button_enabled.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/popup_menu.h"
@@ -127,6 +128,7 @@ private:
 	MsgId _offset = 0;
 	crl::time _resumeAt = 0;
 	int64 _checked = 0;
+	bool _failed = false;
 
 };
 
@@ -149,6 +151,7 @@ WholeChatScan::WholeChatScan(
 , _apply(std::move(apply))
 , _timer([=] { resume(); }) {
 	_progress->setBreakEverywhere(true);
+	_selectMatches->setFocusPolicy(Qt::TabFocus);
 	if (const auto migrated = history->migrateFrom()) {
 		if (!_selection.range()) {
 			_migrated = migrated->peer.get();
@@ -161,7 +164,7 @@ WholeChatScan::WholeChatScan(
 
 void WholeChatScan::requestPage() {
 	const auto &range = _selection.range();
-	if (!_apply || _requestId || !_regexPage.empty()) {
+	if (!_apply || _failed || _requestId || !_regexPage.empty()) {
 		return;
 	} else if (!_scan || _peer->session().frozen()
 		|| (range && range->peer != _peer->id)) {
@@ -182,9 +185,13 @@ void WholeChatScan::requestPage() {
 		Data::LoadDirection::Before,
 		range ? std::optional(range->ids) : std::nullopt
 	)).done([=](const MTPmessages_Messages &result) {
-		pageReceived(result);
+		if (_apply && _requestId) {
+			pageReceived(result);
+		}
 	}).fail([=](const MTP::Error &error) {
-		pageFailed(error);
+		if (_apply && _requestId) {
+			pageFailed(error);
+		}
 	}).handleFloodErrors().send();
 }
 
@@ -205,10 +212,10 @@ void WholeChatScan::remove(FullMsgId id) {
 	const auto previous = _selection.items().size();
 	_selection.remove(id);
 	if (_selection.items().size() != previous) {
-		if (_resumeAt <= crl::now()) {
+		if (_failed || _resumeAt <= crl::now()) {
 			showProgress();
 		} else {
-			_selectMatches->setDisabled(_selection.items().empty());
+			Ui::SetActionButtonEnabled(_selectMatches.data(), !_selection.items().empty());
 		}
 	}
 }
@@ -289,7 +296,9 @@ bool WholeChatScan::shouldMaterialize(const MTPMessage &message) const {
 }
 
 void WholeChatScan::processRegexPage() {
-	if (!_apply || !_scan || _peer->session().frozen()) {
+	if (!_apply || _failed) {
+		return;
+	} else if (!_scan || _peer->session().frozen()) {
 		fail();
 		return;
 	}
@@ -308,7 +317,7 @@ void WholeChatScan::processRegexPage() {
 		if (_regexNext != _regexPage.size()
 			&& SmartSelectionRegexSliceDone(++evaluated, timer.elapsed())) {
 			_selection.pauseRegexBudget();
-			_selectMatches->setDisabled(_selection.items().empty());
+			Ui::SetActionButtonEnabled(_selectMatches.data(), !_selection.items().empty());
 			_timer.callOnce(crl::time(1));
 			return;
 		}
@@ -344,6 +353,9 @@ void WholeChatScan::pageFailed(const MTP::Error &error) {
 }
 
 void WholeChatScan::resume() {
+	if (!_apply || _failed) {
+		return;
+	}
 	if (!_regexPage.empty()) {
 		processRegexPage();
 		return;
@@ -387,6 +399,13 @@ void WholeChatScan::finish() {
 void WholeChatScan::fail() {
 	if (_selection.items().size() == MaxSelectedItems) {
 		finish();
+	} else if (!_selection.items().empty()) {
+		_failed = true;
+		_timer.cancel();
+		_regexPage.clear();
+		_scan.reset();
+		showProgress();
+		return;
 	} else {
 		_box->closeBox();
 	}
@@ -394,15 +413,18 @@ void WholeChatScan::fail() {
 }
 
 void WholeChatScan::showProgress() {
-	_selectMatches->setDisabled(_selection.items().empty());
-	_progress->setText(tr::lng_smart_select_chat_progress(
+	Ui::SetActionButtonEnabled(_selectMatches.data(), !_selection.items().empty());
+	const auto progress = tr::lng_smart_select_chat_progress(
 		tr::now,
 		lt_checked,
 		QString::number(_checked),
 		lt_found,
 		QString::number(_selection.items().size()),
 		lt_limit,
-		QString::number(MaxSelectedItems)));
+		QString::number(MaxSelectedItems));
+	_progress->setText(_failed
+		? progress + u"\n\n"_q + tr::lng_smart_select_chat_partial_failure(tr::now)
+		: progress);
 }
 
 } // namespace
@@ -504,7 +526,13 @@ void SmartSelectHistoryBox(
 		history,
 		std::move(selection),
 		std::move(apply));
-	box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	const auto cancel = box->addButton(tr::lng_cancel(), [=] { box->closeBox(); });
+	cancel->setFocusPolicy(Qt::TabFocus);
+	box->setFocusCallback([=] {
+		if (cancel) {
+			cancel->setFocus();
+		}
+	});
 	history->owner().itemRemoved() | rpl::on_next(
 		[=](not_null<const HistoryItem*> item) {
 			scan->remove(item->fullId());
@@ -514,6 +542,7 @@ void SmartSelectHistoryBox(
 		scan->cancel();
 	}, *scanLifetime);
 	const auto close = [=] {
+		scan->cancel();
 		if (box->isBoxShown()) {
 			box->closeBox();
 		}

@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -121,7 +121,8 @@ public:
 		MessageIdsList msgIds,
 		std::optional<TimeId> videoTimestamp = {},
 		bool no_quote = false,
-		FnMut<void()>&& successCallback = nullptr);
+		FnMut<void()>&& successCallback = nullptr,
+		bool reportIncomplete = false);
 
 	struct Descriptor {
 		not_null<Main::Session*> session;

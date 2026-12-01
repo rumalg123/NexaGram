@@ -114,6 +114,7 @@ struct PendingDownloadView {
 };
 
 using ManagedQueueAction = Storage::ManagedQueueAction;
+[[nodiscard]] bool CanReorderQueuedDownload(const PendingDownloadView &view);
 [[nodiscard]] bool AllowsManagedQueueAction(
 	const PendingDownloadView &view, ManagedQueueAction action, bool enabled);
 

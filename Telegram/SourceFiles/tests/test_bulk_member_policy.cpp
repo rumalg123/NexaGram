@@ -86,6 +86,14 @@ int main() {
 	Check(permissions.take() == 1 && permissions.settle(1, Result::AccessLost)
 		&& permissions.take() == 0 && permissions.summary().failed == 1
 		&& permissions.summary().stopped == 1, "rights loss stops the rest");
+	auto limited = Api::BulkMemberQueue({ 1, 2, 3, 4 }, 0);
+	Check(limited.take() == 1 && limited.settle(1, Result::Removed)
+		&& limited.take() == 2 && limited.settle(2, Result::RateLimited)
+		&& limited.finished() && limited.summary().removed == 1
+		&& limited.summary().failed == 1 && limited.summary().stopped == 2,
+		"mandatory wait stops the confirmed batch and preserves actual outcomes");
+	Check(limited.take() == 0 && !limited.settle(2, Result::Removed),
+		"expired wait cannot resume the stopped batch and late completion cannot change results");
 
 	auto ids = std::vector<quint64>();
 	for (auto i = 1; i <= Api::kBulkMemberLimit + 1; ++i) {

@@ -149,6 +149,9 @@ object_ptr<Media::ListWidget> InnerWidget::setupList() {
 		.filter = [=](HistoryItem *item) { return _provider->canReorder(item); },
 		.target = [=](HistoryItem *from, HistoryItem *to) { return _provider->canDrop(from, to); },
 		.saveItems = [=](HistoryItem *from, HistoryItem *to) {
+			if (!_provider->canDrop(from, to)) {
+				return;
+			}
 			auto &manager = Core::App().downloadManager();
 			const auto outcome = manager.moveQueuedDownloadTo(manager.pendingIdForRow(from), manager.pendingIdForRow(to));
 			if (outcome != Storage::DownloadQueueResult::Applied) {
@@ -161,15 +164,11 @@ object_ptr<Media::ListWidget> InnerWidget::setupList() {
 				: (key == Qt::Key_Down) ? std::make_optional(Move::Down)
 				: (key == Qt::Key_Home) ? std::make_optional(Move::First)
 				: (key == Qt::Key_End) ? std::make_optional(Move::Last) : std::nullopt;
-			if (!item || !move || !Core::App().downloadSettings().advancedQueueMode()) {
+			if (!move || !_provider->canReorder(item)) {
 				return false;
 			}
 			auto &manager = Core::App().downloadManager();
 			const auto id = manager.pendingIdForRow(item);
-			const auto view = manager.pendingView(id);
-			if (!view || !view->queue || !view->queueEditable || view->managedPermit) {
-				return false;
-			}
 			const auto outcome = manager.moveQueuedDownload(id, *move);
 			if (outcome != Storage::DownloadQueueResult::Applied) {
 				_controller->parentController()->showToast(Data::ManagedDownloadError(outcome));

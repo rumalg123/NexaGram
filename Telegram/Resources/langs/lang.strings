@@ -1944,7 +1944,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_bulk_member_busy" = "This account already has a bulk removal in progress.";
 "lng_bulk_member_stop" = "Stop Remaining";
 "lng_bulk_member_stop_effect" = "An already sent request can still succeed after you stop the remaining removals.";
+"lng_bulk_member_stopping" = "Stopping after the current request. An already sent removal can still succeed.";
 "lng_bulk_member_wait" = "Waiting for Telegram · {total} seconds left";
+"lng_bulk_member_wait_stopped" = "Telegram stopped this batch with a mandatory wait. Start a new batch after the wait ends.";
 "lng_bulk_member_progress" = "Processed {processed} of {requested} · Removed {removed} · Remaining {remaining}";
 "lng_bulk_member_summary" = "Requested {requested}\nRemoved {removed}\nAlready absent {absent}\nSkipped {skipped}\nFailed {failed}\nUncertain {uncertain}\nStopped {stopped}";
 "lng_bulk_member_result" = "Bulk Removal Results";
@@ -5672,6 +5674,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_context_copy_text_from_image" = "—Text from image—";
 "lng_context_forward_selected" = "Forward Selected";
 "lng_context_forward_selected_keep" = "Forward Selected (Keep Selection)";
+"lng_nexagram_forward_selection_changed" = "Some selected messages are no longer available to forward. Review the selection and try again.";
+"lng_nexagram_forward_incomplete" = "Forwarding did not finish for all selected messages or destinations. Check the destinations before trying again.";
 "lng_context_smart_select" = "Smart Select (Loaded Messages)";
 "lng_context_smart_select_whole_chat" = "Smart Select (Whole Chat)";
 "lng_context_smart_select_message_range" = "Smart Select (Message ID Range)";
@@ -5701,6 +5705,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_smart_select_keep_matches" = "Select Matches";
 "lng_smart_select_chat_wait" = "Telegram asked to wait {duration}. The search will resume automatically.";
 "lng_smart_select_chat_failed" = "Couldn't finish searching chat history. Try again.";
+"lng_smart_select_chat_partial_failure" = "The search ended early. You can keep the matches found so far or cancel.";
 "lng_context_send_now_selected" = "Send selected now";
 "lng_context_reschedule_selected" = "Reschedule Selected";
 "lng_context_delete_selected" = "Delete Selected";
@@ -6038,6 +6043,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_select_visible" = "Select All Results";
 "lng_downloads_clear_selection" = "Clear Selection";
 "lng_downloads_selection_actions" = "Selected Actions";
+"lng_downloads_selected_a11y#one" = "{count} download selected";
+"lng_downloads_selected_a11y#other" = "{count} downloads selected";
 "lng_downloads_pause_selected" = "Pause Selected";
 "lng_downloads_resume_selected" = "Resume or Retry Selected";
 "lng_downloads_cancel_selected" = "Cancel Selected";
