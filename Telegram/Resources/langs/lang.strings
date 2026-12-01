@@ -6007,7 +6007,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_account_activity" = "This account: {result_count} transferring · {total} waiting";
 "lng_downloads_slots_waiting" = "Waiting while holding a slot: {result_count}";
 "lng_downloads_waiting_dc_count" = "Waiting for data center capacity: {result_count}";
-"lng_downloads_sidebar_progress" = "{size} ? {status}";
+"lng_downloads_sidebar_progress" = "{size} · {status}";
 "lng_downloads_details_account" = "Account: {user}";
 "lng_downloads_details_source" = "Source: {user}";
 "lng_downloads_details_free_space" = "Free space on the destination drive to continue.";
