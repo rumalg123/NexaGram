@@ -28,6 +28,8 @@ inline constexpr auto kPersistentDownloadPartSize = 128 * 1024;
 [[nodiscard]] QByteArray PersistentDownloadAliasIdentity(const QString &path);
 [[nodiscard]] bool SafePersistentDownloadPath(const QString &path);
 [[nodiscard]] bool PersistentDownloadPathMissing(const QString &path);
+[[nodiscard]] QString PreviousDownloadCheckpointPath(const QString &path);
+[[nodiscard]] bool PersistentDownloadCheckpointsMissing(const QString &path);
 [[nodiscard]] bool FitsPersistentDownloadField(
 	QDataStream &stream,
 	quint32 limit,
@@ -87,7 +89,8 @@ public:
 	explicit PersistentFileSink(
 		Job job,
 		std::unique_ptr<QFile> file = std::make_unique<QFile>(),
-		bool (*flushStage)(QFileDevice &) = &FlushPersistentDownloadFile);
+		bool (*flushStage)(QFileDevice &) = &FlushPersistentDownloadFile,
+		bool (*flushCheckpoint)(QFileDevice &) = &FlushPersistentDownloadFile);
 
 	void setStorageLease(std::shared_ptr<const DownloadStorageLease> lease);
 	[[nodiscard]] Result open(
@@ -120,8 +123,12 @@ public:
 	[[nodiscard]] QString checkpointPath() const;
 
 private:
-	[[nodiscard]] Result readCheckpoint(bool verify = true, QFile *opened = nullptr,
+	[[nodiscard]] bool writeCheckpoint(const QByteArray &body, const QByteArray &tag);
+	[[nodiscard]] Result readCheckpoint(bool verify,
 		const std::atomic<bool> *stop = nullptr);
+	[[nodiscard]] Result readCheckpointRecord(QFile &file, bool verify,
+		bool current, const std::atomic<bool> *stop = nullptr);
+	[[nodiscard]] bool removeCheckpoint(const QString &path, bool current);
 	[[nodiscard]] Result verifyParts(QBitArray &bitmap, const QByteArray &digests,
 		qint64 &verified, const std::atomic<bool> *stop);
 	void initializeCoverage();
@@ -134,6 +141,7 @@ private:
 	std::shared_ptr<const DownloadStorageLease> _storageLease;
 	std::unique_ptr<QFile> _file;
 	bool (*_flushStage)(QFileDevice &);
+	bool (*_flushCheckpoint)(QFileDevice &);
 	QString _stagingPath;
 	QByteArray _identity;
 	QByteArray _destinationIdentity;

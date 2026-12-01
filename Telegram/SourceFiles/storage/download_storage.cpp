@@ -257,7 +257,8 @@ DownloadStorageObservation ObserveDownloadStorage(
 		return result;
 	}
 	if (stageIdentity.isEmpty()) {
-		if (!PersistentDownloadPathMissing(stage) || !PersistentDownloadPathMissing(checkpoint)) {
+		if (!PersistentDownloadPathMissing(stage)
+			|| !PersistentDownloadCheckpointsMissing(checkpoint)) {
 			result.issue = DownloadStorageIssue::Unregistered;
 			return result;
 		}

@@ -16,12 +16,11 @@ when a suitable wait occurs naturally. Record unavailable server cases as
 UNOBSERVED and have the maintainer explicitly review the missing evidence.
 An early replay with a current, valid wait snapshot blocks release.
 
-Linux and macOS public distribution of the feature remains blocked by
-P0-U, the same-user Unix final-leaf cleanup race. The tightened parent
-checks protect against shared-writable directories and refuse ambiguous
-artifacts. Unix native validation and a safe disposition of the residual
-race are required before public distribution. See the
-[risk register](advanced-download-manager-m8-final-audit.md#risk-register).
+Linux and macOS public distribution of the feature remains blocked.
+S1 defers removal of Unix download artifacts to avoid the same-user
+final-leaf cleanup race. It still requires native validation. Unix
+checkpoint replacement and source-name publication still have unresolved
+ownership races. See the [S1 issue register](nexagram-stabilization-issue-register.md).
 
 ## Scope and compatibility
 
@@ -142,7 +141,7 @@ and playback. Recheck the three upstream scenarios by locking a pending
 media draft, opening a disposable draft with a missing video, and
 observing timer behavior for consenting self-destruct media fixtures.
 Record results against the final Git hash. Linux and macOS remain
-blocked by P0-U. The Windows beta awaits the combined validation.
+blocked. The Windows beta awaits the combined validation.
 
 ## Signoff record
 
@@ -151,6 +150,6 @@ blocked by P0-U. The Windows beta awaits the combined validation.
 | Combined Windows Debug and Release builds, regression suites | Maintainer | NOT RUN |
 | Combined Windows production acceptance and upgrade/rollback | Maintainer | NOT RUN |
 | Performance comparison | Maintainer | NOT RUN |
-| Linux and macOS platform validation and P0-U disposition | Maintainer and engineering | BLOCKED |
+| Linux and macOS ownership race disposition and platform validation | Maintainer and engineering | BLOCKED |
 | Accepted M8 commit and `dev` integration | Maintainer approval | NOT RUN |
 | Packaging, signing and publishing | Separate maintainer approval | NOT RUN |

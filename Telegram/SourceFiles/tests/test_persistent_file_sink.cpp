@@ -28,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <numeric>
@@ -48,10 +49,16 @@ using namespace Qt::StringLiterals;
 using Sink = Storage::PersistentFileSink;
 using Result = Sink::Result;
 constexpr auto kPart = Storage::kPersistentDownloadPartSize;
+#ifdef Q_OS_WIN
+constexpr auto kOwnedCleanup = Result::Ok;
+#else
+constexpr auto kOwnedCleanup = Result::RemoveFailed;
+#endif
 
 void Check(bool condition, const char *what) {
 	if (!condition) {
-		qFatal("Persistent file sink test failed: %s", what);
+		std::fprintf(stderr, "Persistent file sink test failed: %s\n", what);
+		std::exit(EXIT_FAILURE);
 	}
 }
 
@@ -150,7 +157,8 @@ void TestRoundTrip(const QTemporaryDir &dir) {
 	Check(Sha256(Read(job.destination)) == Sha256(first + second + third + tail),
 		"published bytes match expected SHA-256");
 	Check(!QFileInfo::exists(sink.stagingPath()), "staging removed");
-	Check(!QFileInfo::exists(sink.checkpointPath()), "checkpoint removed");
+	Check(QFileInfo::exists(sink.checkpointPath()) == (kOwnedCleanup != Result::Ok),
+		"published checkpoint follows platform cleanup policy");
 }
 
 void TestFaults(const QTemporaryDir &dir) {
@@ -185,10 +193,11 @@ void TestFaults(const QTemporaryDir &dir) {
 	Check(Read(sink.checkpointPath()) == oldCheckpoint, "old checkpoint survives");
 #endif
 	Check(sink.checkpoint() == Result::Ok, "retry checkpoint");
-	Check(sink.cancel() == Result::Ok, "cancel deletes staging");
-	Check(!QFileInfo::exists(job.destination)
-		&& !QFileInfo::exists(sink.stagingPath())
-		&& !QFileInfo::exists(sink.checkpointPath()), "cancel did not publish");
+	Check(sink.cancel() == kOwnedCleanup, "cancel follows platform cleanup policy");
+	Check(!QFileInfo::exists(job.destination), "cancel did not publish");
+	const auto retained = (kOwnedCleanup != Result::Ok);
+	Check(QFileInfo::exists(sink.stagingPath()) == retained
+		&& QFileInfo::exists(sink.checkpointPath()) == retained, "check artifact retention");
 }
 
 void TestRecovery(const QTemporaryDir &dir) {
@@ -241,7 +250,7 @@ void TestDestination(const QTemporaryDir &dir) {
 		"prepare finalization");
 	Check(sink.publish() == Result::PublishFailed, "no automatic overwrite");
 	Check(Read(job.destination) == original, "occupied destination stays intact");
-	Check(sink.cancel() == Result::Ok, "clean staging after collision");
+	Check(sink.cancel() == kOwnedCleanup, "handle staging after collision");
 	job.id = QUuid::createUuid();
 	job.replace = true;
 	auto replace = Sink(job);
@@ -252,7 +261,8 @@ void TestDestination(const QTemporaryDir &dir) {
 		"historical overwrite intent cannot replace an occupied path");
 	Check(QFile::rename(job.destination, dir.filePath(u"saved-original.bin"_s)),
 		"user moves the prior destination");
-	Check(replace.publish() == Result::Ok && Read(job.destination) == "x",
+	Check(replace.publish() == Result::Ok && Read(job.destination) == "x"
+		&& replace.matchesPublished(replace.identity()),
 		"retry publishes committed bytes at the freed name");
 }
 
@@ -270,10 +280,90 @@ void TestDestinationReplaced(const QTemporaryDir &dir) {
 	Check(resumed.open(true) == Result::Ok, "restore overwrite identity");
 	Check(resumed.publish() == Result::PublishFailed, "reject changed destination");
 	Check(Read(job.destination) == "foreign output", "leave changed destination intact");
-	Check(resumed.cancel() == Result::Ok, "clean after rejected overwrite");
+	Check(resumed.cancel() == kOwnedCleanup, "handle staging after rejected overwrite");
 }
 
 constexpr auto kAbruptExitCode = 37;
+
+#ifdef Q_OS_WIN
+QString CollisionCheckpointPath;
+
+bool OccupyCheckpointDuringFlush(QFileDevice &file) {
+	if (!CollisionCheckpointPath.isEmpty()) {
+		auto sentinel = QFile(CollisionCheckpointPath);
+		Check(sentinel.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+			&& sentinel.write("unrelated", 9) == 9 && sentinel.flush(),
+			"create a foreign entry in the checkpoint publication gap");
+	}
+	return Storage::FlushPersistentDownloadFile(file);
+}
+
+bool ExitDuringCheckpointFlush(QFileDevice &) {
+	std::_Exit(kAbruptExitCode);
+}
+
+void ExitAtCheckpointReplacement(const QUuid &id, const QString &path) {
+	auto sink = Sink({ id, path, 2 * kPart, false, QByteArray(32, 'k') }, std::make_unique<QFile>(),
+		Storage::FlushPersistentDownloadFile, ExitDuringCheckpointFlush);
+	Check(sink.open(true) == Result::Ok && sink.committedSize() == kPart,
+		"child loads authenticated checkpoint before abrupt exit");
+	Check(sink.write(kPart, QByteArray(kPart, 'b')) == Result::Ok,
+		"child writes second part before abrupt exit");
+	Check(sink.checkpoint() == Result::Ok, "checkpoint flush should have exited");
+}
+
+void TestCheckpointReplacement(const QTemporaryDir &dir) {
+	const auto data = QByteArray(kPart, 'x');
+	auto job = Job(dir, u"checkpoint-collision.bin"_s, 2 * kPart);
+	job.checkpointKey = QByteArray(32, 'k');
+	auto identity = QByteArray();
+	auto checkpoint = QString();
+	auto backup = QString();
+	auto oldRecord = QByteArray();
+	{
+		auto sink = Sink(job, std::make_unique<QFile>(),
+			Storage::FlushPersistentDownloadFile, OccupyCheckpointDuringFlush);
+		checkpoint = sink.checkpointPath();
+		backup = Storage::PreviousDownloadCheckpointPath(checkpoint);
+		CollisionCheckpointPath = checkpoint;
+		Check(sink.open(false) == Result::CheckpointFailed && Read(checkpoint) == "unrelated"
+			&& !QFileInfo::exists(sink.stagingPath()), "first checkpoint never overwrites a newcomer");
+		CollisionCheckpointPath.clear();
+		Check(QFile::remove(checkpoint), "clear the first test collision");
+		Check(sink.open(false) == Result::Ok, "publish first checkpoint after collision");
+		Check(sink.write(0, data) == Result::Ok, "write the first test part");
+		Check(sink.checkpoint() == Result::Ok, "publish the first authenticated part");
+		identity = sink.identity();
+		oldRecord = Read(checkpoint);
+		Put(backup, "unrelated backup");
+		Check(sink.write(kPart, data) == Result::Ok && sink.checkpoint() == Result::CheckpointFailed
+			&& Read(checkpoint) == oldRecord && Read(backup) == "unrelated backup",
+			"foreign backup blocks checkpoint retirement and survives");
+		Check(QFile::remove(backup), "clear the test-owned backup collision");
+		CollisionCheckpointPath = checkpoint;
+		Check(sink.checkpoint() == Result::CheckpointFailed
+			&& sink.committedSize() == kPart && Read(checkpoint) == "unrelated"
+			&& Read(backup) == oldRecord, "replacement and rollback leave the newcomer and old proof intact");
+		CollisionCheckpointPath.clear();
+	}
+	Check(Sink(job).open(true, identity) == Result::InvalidCheckpoint && Read(backup) == oldRecord,
+		"foreign primary blocks automatic recovery without consuming the backup");
+	Check(QFile::remove(checkpoint) && QFile::rename(backup, checkpoint),
+		"remove test-owned foreign entry and restore the old primary for the crash fixture");
+	auto child = QProcess();
+	child.start(QCoreApplication::applicationFilePath(), {
+		u"--checkpoint-replacement-exit"_s, job.id.toString(), job.destination,
+	});
+	Check(child.waitForFinished() && child.exitCode() == kAbruptExitCode
+		&& !QFileInfo::exists(checkpoint) && Read(backup) == oldRecord,
+		"process exit during checkpoint publication preserves old proof");
+	auto recovered = Sink(job);
+	Check(recovered.open(true, identity) == Result::Ok && recovered.committedSize() == kPart
+		&& recovered.write(kPart, data) == Result::Ok && recovered.publish() == Result::Ok
+		&& Read(job.destination) == data + data && Storage::PersistentDownloadCheckpointsMissing(checkpoint),
+		"recover authenticated bytes, request the missing part and publish the correct final data");
+}
+#endif
 
 void WriteAndExit(const QString &id, const QString &path) {
 	auto sink = Sink({ QUuid(id), path, 2 * kPart });
@@ -300,7 +390,7 @@ void TestAbruptExit(const QTemporaryDir &dir) {
 	missing.reset(sink.committed());
 	Check(sink.writtenSize() == kPart && missing.take() == kPart && missing.empty(),
 		"only persisted checkpoint survives process exit");
-	Check(sink.cancel() == Result::Ok, "clean interrupted job");
+	Check(sink.cancel() == kOwnedCleanup, "handle interrupted job cleanup");
 }
 
 void ExitAtPublication(const QUuid &id, const QString &path, bool published) {
@@ -333,7 +423,7 @@ void TestPublicationExit(const QTemporaryDir &dir) {
 		}
 		auto final = Sink(job);
 		Check(final.inspectPublished(identity) == Result::Ok
-			&& final.purge(identity) == Result::Ok && Read(job.destination) == "end",
+			&& final.purge(identity) == kOwnedCleanup && Read(job.destination) == "end",
 			"reconcile published file across process exit");
 	}
 }
@@ -447,7 +537,7 @@ void TestOwnership(const QTemporaryDir &dir) {
 	Check(linked.open(true, linked.identity()) == Result::Replaced
 		&& linked.purge(linked.identity()) == Result::Replaced && Read(alias) == "x",
 		"refuse multiply linked stage for recovery and deletion");
-	Check(QFile::remove(alias) && linked.purge(linked.identity()) == Result::Ok,
+	Check(QFile::remove(alias) && linked.purge(linked.identity()) == kOwnedCleanup,
 		"cleanup succeeds once the alias is removed");
 }
 
@@ -462,7 +552,7 @@ void TestLinkedDirectory(const QTemporaryDir &dir) {
 			SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
 		const auto error = GetLastError();
 		if (error == ERROR_PRIVILEGE_NOT_HELD || error == ERROR_INVALID_PARAMETER) {
-			qWarning() << "Skipping directory symlink fixture, Windows error" << error;
+			std::fprintf(stderr, "Skipping directory symlink fixture, Windows error %lu\n", error);
 			return;
 		}
 		Check(false, "create directory symlink on test volume");
@@ -521,7 +611,7 @@ void TestLargeOffset(const QTemporaryDir &dir) {
 		"durable 64-bit offset");
 	Check(sink.writtenSize() == 7 && sink.committed().testBit(offset / kPart)
 		&& sink.committed().count(true) == 1, "no false coverage across large hole");
-	Check(sink.cancel() == Result::Ok, "delete large staging");
+	Check(sink.cancel() == kOwnedCleanup, "handle large staging cleanup");
 }
 
 void TestRequestGeneration() {
@@ -559,7 +649,7 @@ void TestBatching(const QTemporaryDir &dir) {
 	Check(!sink.committed().count(true), "under threshold stays uncommitted");
 	Check(sink.write(63 * qint64(kPart), data) == Result::Ok, "cross threshold");
 	Check(sink.committed().count(true) == 64, "threshold checkpoint saved 8 MiB");
-	Check(sink.cancel() == Result::Ok, "clean batch fixture");
+	Check(sink.cancel() == kOwnedCleanup, "handle batch fixture cleanup");
 }
 
 void TestRegistry(const QTemporaryDir &dir) {
@@ -1170,7 +1260,11 @@ void TestCreationRecovery(const QTemporaryDir &dir) {
 		auto recovered = Sink(job);
 		Check(recovered.open(true, identity) == Result::Ok
 			&& recovered.committed().count(true) == 0, "reopen first checkpoint after restart");
-		Check(recovered.purge(identity) == Result::Ok, "finish interrupted cancellation");
+		Check(recovered.purge(identity) == kOwnedCleanup, "reconcile interrupted cancellation");
+#ifndef Q_OS_WIN
+		Check(QFile::remove(recovered.stagingPath()) && QFile::remove(recovered.checkpointPath()),
+			"fixture operator clears deferred artifacts");
+#endif
 	}
 	auto missing = Sink(job);
 	Check(missing.open(true, identity) == Result::Missing
@@ -1207,8 +1301,9 @@ void TestPublicationRecovery(const QTemporaryDir &dir) {
 		auto after = Sink(job);
 		Check(after.inspectPublished(identity) == Result::Ok, "crash boundary after rename");
 		Check(Sha256(Read(job.destination)) == Sha256(body), "recovered final SHA-256");
-		Check(after.purge(identity) == Result::Ok && !QFileInfo::exists(after.checkpointPath()),
-			"durable history permits sidecar removal");
+		Check(after.purge(identity) == kOwnedCleanup
+			&& QFileInfo::exists(after.checkpointPath()) == (kOwnedCleanup != Result::Ok),
+			"completed history follows platform sidecar cleanup policy");
 		Check(after.matchesPublished(identity) && QFileInfo::exists(job.destination),
 			"idempotent cleanup retains completed file");
 	}
@@ -1556,6 +1651,7 @@ void TestDownloadOverridesAndPolicy() {
 
 	Check(Storage::IsPendingDownloadArtifactName(u".64gram-003d241d-d0e8-43a8-9c35-63b2d944274b.part"_s)
 		&& Storage::IsPendingDownloadArtifactName(u".64GRAM-003D241D-D0E8-43A8-9C35-63B2D944274B.PART.RESUME"_s)
+		&& Storage::IsPendingDownloadArtifactName(u".64gram-003d241d-d0e8-43a8-9c35-63b2d944274b.part.resume.previous"_s)
 		&& !Storage::IsPendingDownloadArtifactName(u"movie.part"_s)
 		&& !Storage::IsPendingDownloadArtifactName(u".64gram-example.part"_s),
 		"saved download names cannot claim the application-owned staging namespace");
@@ -1897,7 +1993,7 @@ void TestManagedStorageOwnership(const QTemporaryDir &dir) {
 	auto resumed = Sink(job);
 	Check(resumed.open(true, identity) == Result::Ok && resumed.committedSize() == 1,
 		"valid checkpoint survives refusal");
-	Check(resumed.cancel() == Result::Ok && Read(job.destination) == "foreign file",
+	Check(resumed.cancel() == kOwnedCleanup && Read(job.destination) == "foreign file",
 		"authenticated cleanup preserves unrelated destination");
 }
 
@@ -1926,7 +2022,7 @@ void TestManagedStorageFlushFailure(const QTemporaryDir &dir) {
 	Check(!ledger.busy({ 1, job.id }), "failed flush closes the sink and releases its lease");
 	auto resumed = Sink(job);
 	Check(resumed.open(true, identity) == Result::Ok && resumed.committedSize() == kPart
-		&& resumed.cancel() == Result::Ok, "only authenticated coverage recovers after flush failure");
+		&& resumed.cancel() == kOwnedCleanup, "only authenticated coverage recovers after flush failure");
 }
 
 void TestDownloadRecoveryLanes() {
@@ -1962,6 +2058,11 @@ void TestUnregisteredDownloadArtifacts(const QTemporaryDir &dir) {
 		&& sink.purge({}) == Result::Replaced
 		&& Read(sink.checkpointPath()) == "unknown-checkpoint",
 		"deferred sidecar without committed identity is preserved");
+	const auto backup = PreviousDownloadCheckpointPath(sink.checkpointPath());
+	Check(QFile::rename(sink.checkpointPath(), backup)
+		&& sample().issue == DownloadStorageIssue::Unregistered
+		&& sink.purge({}) == Result::Replaced && Read(backup) == "unknown-checkpoint",
+		"backup without committed identity is preserved");
 }
 
 #ifndef Q_OS_WIN
@@ -1983,6 +2084,14 @@ void TestSharedDirectoryCleanupRefusal(const QTemporaryDir &dir) {
 	Check(Read(sink.stagingPath()) == stage && Read(sink.checkpointPath()) == checkpoint,
 		"refusal leaves both named artifacts intact");
 	Check(::chmod(path.constData(), 0700) == 0, "restore private fixture directory permissions");
+	const auto other = dir.filePath(u"displaced-stage"_s);
+	Check(sink.purge(sink.identity()) == Result::RemoveFailed,
+		"same-user final-leaf cleanup is deferred even in a private directory");
+	Check(QFile::rename(sink.stagingPath(), other), "substitute the final directory entry");
+	Put(sink.stagingPath(), "unrelated");
+	Check(sink.purge(sink.identity()) == Result::Replaced
+		&& Read(sink.stagingPath()) == "unrelated" && Read(other) == stage
+		&& Read(sink.checkpointPath()) == checkpoint, "retain both identities and the checkpoint");
 }
 #endif
 
@@ -2001,6 +2110,11 @@ int main(int argc, char **argv) {
 	if (args.size() == 4 && args[1] == u"--write-and-exit"_s) {
 		WriteAndExit(args[2], args[3]);
 	}
+#ifdef Q_OS_WIN
+	if (args.size() == 4 && args[1] == u"--checkpoint-replacement-exit"_s) {
+		ExitAtCheckpointReplacement(QUuid(args[2]), args[3]);
+	}
+#endif
 	if (args.size() == 5 && args[1] == u"--publication-exit"_s) {
 		ExitAtPublication(QUuid(args[2]), args[3], args[4] == u"after"_s);
 	}
@@ -2010,11 +2124,21 @@ int main(int argc, char **argv) {
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
-	TestDownloadRecoveryLanes();
 	TestUnregisteredDownloadArtifacts(dir);
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+	TestCheckpointReplacement(dir);
+#else
 	TestSharedDirectoryCleanupRefusal(dir);
 #endif
+	if (args.size() == 2 && args[1] == u"--s1-integrity-only"_s) {
+		TestFaults(dir);
+		TestOwnership(dir);
+		TestDestination(dir);
+		TestPublicationExit(dir);
+		qInfo("Download filesystem integrity fixtures passed.");
+		return EXIT_SUCCESS;
+	}
+	TestDownloadRecoveryLanes();
 	TestManagedStoragePolicy();
 	TestManagedStorageOwnership(dir);
 	TestManagedStorageFlushFailure(dir);

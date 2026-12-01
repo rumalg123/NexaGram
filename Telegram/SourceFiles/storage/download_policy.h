@@ -151,8 +151,11 @@ template <typename Read>
 	const auto prefix = QStringView(u".64gram-");
 	const auto suffix = QStringView(u".part");
 	const auto checkpoint = QStringView(u".resume");
+	const auto previousCheckpoint = QStringView(u".resume.previous");
 	const auto casing = Qt::CaseInsensitive;
-	if (name.endsWith(checkpoint, casing)) {
+	if (name.endsWith(previousCheckpoint, casing)) {
+		name.chop(previousCheckpoint.size());
+	} else if (name.endsWith(checkpoint, casing)) {
 		name.chop(checkpoint.size());
 	}
 	return name.size() == prefix.size() + 36 + suffix.size()

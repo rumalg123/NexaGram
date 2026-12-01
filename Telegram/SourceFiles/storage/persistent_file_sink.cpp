@@ -193,33 +193,19 @@ int OpenOwnedDirectory(const QString &path) {
 	return directory;
 }
 
-bool RemoveOwnedName(int directory, const QByteArray &name, const QByteArray &identity) {
-	struct stat info = {};
-	return !identity.isEmpty()
-		&& !fstatat(directory, name.constData(), &info, AT_SYMLINK_NOFOLLOW)
-		&& StatIdentity(info) == identity
-		&& ::unlinkat(directory, name.constData(), 0) == 0;
-}
 #endif
 
+#ifdef Q_OS_WIN
 bool RemoveOpened(QFile &file, const QString &path) {
 	const auto identity = Identity(file);
-#ifdef Q_OS_WIN
 	if (identity.isEmpty() || PathIdentity(path) != identity) {
 		return false;
 	}
 	auto info = FILE_DISPOSITION_INFO{ TRUE };
 	return SetFileInformationByHandle(reinterpret_cast<HANDLE>(_get_osfhandle(file.handle())),
 		FileDispositionInfo, &info, sizeof(info)) != 0;
-#else
-	const auto directory = OpenOwnedDirectory(path);
-	if (directory < 0) {
-		return false;
-	}
-	const auto close = qScopeGuard([&] { ::close(directory); });
-	return RemoveOwnedName(directory, QFile::encodeName(QFileInfo(path).fileName()), identity);
-#endif
 }
+#endif
 
 #ifndef Q_OS_WIN
 std::optional<std::array<qint64, 5>> ContentStamp(QFile &file) {
@@ -255,7 +241,8 @@ bool PublishFile(
 		QFile &file,
 		const QString &from,
 		const QString &to,
-		const std::atomic<bool> *stop = nullptr) {
+		const std::atomic<bool> *stop = nullptr,
+		QByteArray *checkpointIdentity = nullptr) {
 #ifdef Q_OS_WIN
 	const auto directory = QFileInfo(to).absolutePath();
 	const auto parentName = QDir::toNativeSeparators(directory).toStdWString();
@@ -302,8 +289,22 @@ bool PublishFile(
 	const auto info = reinterpret_cast<FILE_RENAME_INFO*>(storage.data());
 	info->FileNameLength = length;
 	std::memcpy(info->FileName, target.data(), length);
-	return (!stop || !stop->load())
-		&& SetFileInformationByHandle(handle, FileRenameInfo, info, DWORD(storage.size())) != 0
+	if ((stop && stop->load())
+		|| !SetFileInformationByHandle(handle, FileRenameInfo, info, DWORD(storage.size()))) {
+		return false;
+	}
+	const auto renamedIdentity = Identity(file);
+	if (renamedIdentity.isEmpty() || PathIdentity(to) != renamedIdentity) {
+		return false;
+	}
+	if (checkpointIdentity) {
+		*checkpointIdentity = renamedIdentity;
+		return true;
+	}
+	if (renamedIdentity == identity) {
+		return true;
+	}
+	return SetFileTime(handle, &fileInfo.ftCreationTime, nullptr, nullptr)
 		&& PathIdentity(to) == identity;
 #else
 	const auto parent = OpenOwnedDirectory(to);
@@ -331,24 +332,14 @@ bool PublishFile(
 #else
 	const auto renamed = false;
 #endif
-	return renamed
+	const auto matches = renamed
 		&& !fstatat(parent, target.constData(), &info, AT_SYMLINK_NOFOLLOW)
 		&& StatIdentity(info) == identity && PathIdentity(to) == identity;
+	if (matches && checkpointIdentity) {
+		*checkpointIdentity = identity;
+	}
+	return matches;
 #endif
-}
-
-bool CreateCheckpoint(const QString &path, const QByteArray &body, const QByteArray &tag) {
-	const auto temp = path + u"."_s + QUuid::createUuid().toString(QUuid::WithoutBraces) + u".tmp"_s;
-	auto file = QFile(temp);
-	if (!SafePersistentDownloadPath(temp) || !OpenFile(file, temp, FileAccess::Create)) {
-		return false;
-	}
-	if (file.write(body) == body.size() && file.write(tag) == tag.size()
-		&& FlushFile(file) && PublishFile(file, temp, path)) {
-		return true;
-	}
-	RemoveOpened(file, temp);
-	return false;
 }
 
 } // namespace
@@ -454,6 +445,15 @@ bool PersistentDownloadPathMissing(const QString &path) {
 #endif
 }
 
+QString PreviousDownloadCheckpointPath(const QString &path) {
+	return path + u".previous"_s;
+}
+
+bool PersistentDownloadCheckpointsMissing(const QString &path) {
+	return PersistentDownloadPathMissing(path)
+		&& PersistentDownloadPathMissing(PreviousDownloadCheckpointPath(path));
+}
+
 bool FitsPersistentDownloadField(QDataStream &stream, quint32 limit, bool bitCount) {
 	const auto device = stream.device();
 	if (!device) {
@@ -520,10 +520,12 @@ void PersistentDownloadRequests::skipCommitted() {
 PersistentFileSink::PersistentFileSink(
 		Job job,
 		std::unique_ptr<QFile> file,
-		bool (*flushStage)(QFileDevice &))
+		bool (*flushStage)(QFileDevice &),
+		bool (*flushCheckpoint)(QFileDevice &))
 : _job(std::move(job))
 , _file(std::move(file))
 , _flushStage(flushStage)
+, _flushCheckpoint(flushCheckpoint)
 , _stagingPath(StagingPath(_job)) {
 	_file->setFileName(_stagingPath);
 }
@@ -563,7 +565,7 @@ auto PersistentFileSink::open(
 	}
 	::close(parent);
 #endif
-	if (!resume && !PersistentDownloadPathMissing(checkpointPath())) {
+	if (!resume && !PersistentDownloadCheckpointsMissing(checkpointPath())) {
 		return Result::Replaced;
 	}
 	if (!resume) {
@@ -615,10 +617,10 @@ auto PersistentFileSink::open(
 		result = Result::Replaced;
 	} else if (resume) {
 		auto previousIdentity = std::exchange(_identity, identity);
-		result = readCheckpoint(true, nullptr, stop);
+		result = readCheckpoint(true, stop);
 		if (result == Result::InvalidCheckpoint && allowEmptyRecovery
 			&& !expectedIdentity.isEmpty()
-			&& PersistentDownloadPathMissing(checkpointPath()) && !_file->size()) {
+			&& PersistentDownloadCheckpointsMissing(checkpointPath()) && !_file->size()) {
 			_destinationIdentity.clear();
 			initializeCoverage();
 			result = checkpoint();
@@ -637,10 +639,12 @@ auto PersistentFileSink::open(
 		}
 	}
 	if (result != Result::Ok) {
+#ifdef Q_OS_WIN
 		if (!resume && _file->isOpen() && !identity.isEmpty()
 			&& !RemoveOpened(*_file, _stagingPath)) {
 			log("could not remove rejected staging");
 		}
+#endif
 		_file->close();
 	} else {
 		_created = true;
@@ -727,32 +731,8 @@ auto PersistentFileSink::checkpoint() -> Result {
 		<< Digest(QDir::cleanPath(_job.destination).toUtf8())
 		<< _identity << _destinationIdentity << _written << _digests;
 	const auto digest = CheckpointTag(body, _job.checkpointKey);
-	const auto path = checkpointPath();
-	const auto persist = [&] {
-		if (stream.status() != QDataStream::Ok || !SafePersistentDownloadPath(path)) {
-			return false;
-		} else if (_checkpointDigest.isEmpty()) {
-			return CreateCheckpoint(path, body, digest);
-		}
-#ifndef Q_OS_WIN
-		const auto parent = OpenOwnedDirectory(path);
-		if (parent < 0) {
-			return false;
-		}
-		const auto close = qScopeGuard([&] { ::close(parent); });
-#endif
-		auto file = QSaveFile(path);
-		file.setDirectWriteFallback(false);
-		return file.open(QIODevice::WriteOnly)
-			&& file.write(body) == body.size() && file.write(digest) == digest.size()
-			&& FlushFile(file) && readCheckpoint(false) == Result::Ok && file.commit();
-	};
-	if (!persist()) {
+	if (stream.status() != QDataStream::Ok || !writeCheckpoint(body, digest)) {
 		log("checkpoint failed");
-		return Result::CheckpointFailed;
-	}
-	_checkpointIdentity = PathIdentity(path);
-	if (_checkpointIdentity.isEmpty()) {
 		return Result::CheckpointFailed;
 	}
 	_checkpointDigest = digest;
@@ -768,23 +748,113 @@ auto PersistentFileSink::checkpoint() -> Result {
 	return Result::Ok;
 }
 
+bool PersistentFileSink::writeCheckpoint(const QByteArray &body, const QByteArray &tag) {
+	const auto path = checkpointPath();
+	const auto backup = PreviousDownloadCheckpointPath(path);
+	if (!SafePersistentDownloadPath(path) || !SafePersistentDownloadPath(backup)) {
+		return false;
+	}
+#ifndef Q_OS_WIN
+	if (!_checkpointDigest.isEmpty()) {
+		const auto parent = OpenOwnedDirectory(path);
+		if (parent < 0) {
+			return false;
+		}
+		const auto close = qScopeGuard([&] { ::close(parent); });
+		auto file = QSaveFile(path);
+		file.setDirectWriteFallback(false);
+		if (!file.open(QIODevice::WriteOnly)
+			|| file.write(body) != body.size() || file.write(tag) != tag.size()
+			|| !_flushCheckpoint(file) || readCheckpoint(false) != Result::Ok
+			|| !file.commit()) {
+			return false;
+		}
+		_checkpointIdentity = PathIdentity(path);
+		return !_checkpointIdentity.isEmpty();
+	}
+#endif
+	if (_checkpointDigest.isEmpty() && !PersistentDownloadCheckpointsMissing(path)) {
+		return false;
+	}
+#ifdef Q_OS_WIN
+	auto previous = QFile();
+	const auto hasPrimary = !_checkpointDigest.isEmpty() && !PersistentDownloadPathMissing(path);
+	if (!_checkpointDigest.isEmpty()) {
+		const auto &existing = hasPrimary ? path : backup;
+		if (!OpenFile(previous, existing, FileAccess::Remove)
+			|| readCheckpointRecord(previous, false, true) != Result::Ok
+			|| (hasPrimary && !removeCheckpoint(backup, false))) {
+			return false;
+		}
+	}
+#endif
+	const auto temp = path + u"."_s + QUuid::createUuid().toString(QUuid::WithoutBraces) + u".tmp"_s;
+	auto file = QFile(temp);
+	if (!SafePersistentDownloadPath(temp) || !OpenFile(file, temp, FileAccess::Create)) {
+		return false;
+	}
+#ifdef Q_OS_WIN
+	auto published = false;
+	const auto cleanup = qScopeGuard([&] {
+		if (!published && !RemoveOpened(file, temp)) {
+			log("could not remove rejected checkpoint");
+		}
+	});
+#endif
+	if (Identity(file).isEmpty() || file.write(body) != body.size() || file.write(tag) != tag.size()) {
+		return false;
+	}
+#ifdef Q_OS_WIN
+	if (hasPrimary && !PublishFile(previous, path, backup, nullptr, &_checkpointIdentity)) {
+		return false;
+	}
+#endif
+	if (!_flushCheckpoint(file) || !PublishFile(file, temp, path, nullptr, &_checkpointIdentity)) {
+#ifdef Q_OS_WIN
+		if (hasPrimary && !PublishFile(previous, backup, path, nullptr, &_checkpointIdentity)) {
+			log("previous checkpoint retained");
+		}
+#endif
+		return false;
+	}
+#ifdef Q_OS_WIN
+	published = true;
+	if (previous.isOpen() && !RemoveOpened(previous, backup)) {
+		log("previous checkpoint cleanup deferred");
+	}
+#endif
+	return true;
+}
+
 auto PersistentFileSink::readCheckpoint(
 		bool verify,
-		QFile *opened,
+		const std::atomic<bool> *stop) -> Result {
+	const auto primary = checkpointPath();
+	const auto path = PersistentDownloadPathMissing(primary)
+		? PreviousDownloadCheckpointPath(primary)
+		: primary;
+	auto file = QFile(path);
+	if (!SafePersistentDownloadPath(path) || !OpenFile(file, path, FileAccess::Read)) {
+		return Result::InvalidCheckpoint;
+	}
+	return readCheckpointRecord(file, verify, true, stop);
+}
+
+auto PersistentFileSink::readCheckpointRecord(
+		QFile &file,
+		bool verify,
+		bool current,
 		const std::atomic<bool> *stop) -> Result {
 	if (_job.size <= 0 || _job.size > kMaximumSize || _job.id.isNull()
 		|| (!_job.checkpointKey.isEmpty() && _job.checkpointKey.size() != kDigestSize)) {
 		return Result::InvalidJob;
 	}
-	auto local = QFile(checkpointPath());
-	auto &file = opened ? *opened : local;
-	if (!SafePersistentDownloadPath(checkpointPath())
-		|| (!opened && !OpenFile(file, checkpointPath(), FileAccess::Read))
-		|| file.size() <= kDigestSize || file.size() > kMaximumCheckpoint) {
+	if (file.size() <= kDigestSize || file.size() > kMaximumCheckpoint) {
 		return Result::InvalidCheckpoint;
 	}
 	const auto sidecar = Identity(file);
-	if (sidecar.isEmpty() || (!verify && !_checkpointIdentity.isEmpty() && sidecar != _checkpointIdentity)) {
+	if (sidecar.isEmpty()
+		|| (current && !verify && !_checkpointIdentity.isEmpty() && sidecar != _checkpointIdentity)) {
 		return Result::Replaced;
 	}
 	const auto record = file.read(kMaximumCheckpoint + 1);
@@ -794,7 +864,7 @@ auto PersistentFileSink::readCheckpoint(
 	const auto body = QByteArrayView(record).first(record.size() - kDigestSize);
 	const auto digest = CheckpointTag(body, _job.checkpointKey);
 	if (digest != QByteArrayView(record).last(kDigestSize)
-		|| (!verify && !_checkpointDigest.isEmpty() && _checkpointDigest != digest)) {
+		|| (current && !verify && !_checkpointDigest.isEmpty() && _checkpointDigest != digest)) {
 		return Result::InvalidCheckpoint;
 	}
 	auto stream = QDataStream(QByteArray::fromRawData(body.data(), body.size()));
@@ -994,7 +1064,7 @@ auto PersistentFileSink::inspectForResume(
 	const auto result = readCheckpoint(false);
 	if (result == Result::InvalidCheckpoint && allowEmptyInitialization
 		&& SafePersistentDownloadPath(checkpointPath())
-		&& PersistentDownloadPathMissing(checkpointPath())) {
+		&& PersistentDownloadCheckpointsMissing(checkpointPath())) {
 		auto stage = QFile(_stagingPath);
 		if (OpenFile(stage, _stagingPath, FileAccess::Inspect)
 			&& Identity(stage) == expectedIdentity && stage.size() == 0) {
@@ -1038,7 +1108,7 @@ auto PersistentFileSink::inspectPublished(
 	if (_identity != expectedIdentity) {
 		return Result::Replaced;
 	}
-	const auto result = readCheckpoint(true, nullptr, stop);
+	const auto result = readCheckpoint(true, stop);
 	if (result != Result::Ok) {
 		return result;
 	}
@@ -1058,15 +1128,28 @@ bool PersistentFileSink::matchesPublished(QByteArrayView expectedIdentity) const
 }
 
 bool PersistentFileSink::removePublishedCheckpoint() {
-	if (PersistentDownloadPathMissing(checkpointPath())) {
+	const auto path = checkpointPath();
+#ifdef Q_OS_WIN
+	const auto hasPrimary = !PersistentDownloadPathMissing(path);
+	return removeCheckpoint(path, true)
+		&& removeCheckpoint(PreviousDownloadCheckpointPath(path), !hasPrimary);
+#else
+	return PersistentDownloadCheckpointsMissing(path);
+#endif
+}
+
+#ifdef Q_OS_WIN
+bool PersistentFileSink::removeCheckpoint(const QString &path, bool current) {
+	if (PersistentDownloadPathMissing(path)) {
 		return true;
 	}
-	auto file = QFile(checkpointPath());
-	return SafePersistentDownloadPath(checkpointPath())
-		&& OpenFile(file, checkpointPath(), FileAccess::Remove)
-		&& readCheckpoint(false, &file) == Result::Ok
-		&& RemoveOpened(file, checkpointPath());
+	auto file = QFile(path);
+	return SafePersistentDownloadPath(path)
+		&& OpenFile(file, path, FileAccess::Remove)
+		&& readCheckpointRecord(file, false, current) == Result::Ok
+		&& RemoveOpened(file, path);
 }
+#endif
 
 auto PersistentFileSink::purge(QByteArrayView expectedIdentity) -> Result {
 	if (!SafePersistentDownloadPath(_stagingPath)
@@ -1076,7 +1159,7 @@ auto PersistentFileSink::purge(QByteArrayView expectedIdentity) -> Result {
 	}
 	if (expectedIdentity.isEmpty()) {
 		return (PersistentDownloadPathMissing(_stagingPath)
-			&& PersistentDownloadPathMissing(checkpointPath()))
+			&& PersistentDownloadCheckpointsMissing(checkpointPath()))
 			? Result::Ok
 			: Result::Replaced;
 	}
@@ -1105,9 +1188,13 @@ auto PersistentFileSink::cancel() -> Result {
 			|| _identity.isEmpty() || Identity(file) != _identity) {
 			return Result::Replaced;
 		}
+#ifdef Q_OS_WIN
 		if (!RemoveOpened(file, _stagingPath)) {
 			return Result::RemoveFailed;
 		}
+#else
+		return Result::RemoveFailed;
+#endif
 	}
 	if (!removePublishedCheckpoint()) {
 		return Result::RemoveFailed;

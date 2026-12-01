@@ -260,7 +260,7 @@ ScanResult InspectJob(
 	if (job.state == State::Cancelling) {
 		return { .result = sink.purge(job.stagingIdentity) };
 	} else if (job.state == State::Finalizing) {
-		const auto published = (alreadyCompleted && Storage::PersistentDownloadPathMissing(
+		const auto published = (alreadyCompleted && Storage::PersistentDownloadCheckpointsMissing(
 				sink.checkpointPath()))
 			? sink.matchesPublished(job.stagingIdentity)
 			: (sink.inspectPublished(job.stagingIdentity, &stop) == Sink::Result::Ok);
@@ -271,7 +271,7 @@ ScanResult InspectJob(
 	}
 	if (job.stagingIdentity.isEmpty()) {
 		return { .result = (Storage::PersistentDownloadPathMissing(sink.stagingPath())
-				&& Storage::PersistentDownloadPathMissing(sink.checkpointPath()))
+				&& Storage::PersistentDownloadCheckpointsMissing(sink.checkpointPath()))
 			? Sink::Result::Missing : Sink::Result::Replaced };
 	}
 	const auto initializing = (job.state == State::Initializing);
@@ -1786,11 +1786,15 @@ DownloadManager::PendingDestination DownloadManager::pendingDestination(const QS
 			}
 		}
 		for (const auto &job : data.pending.jobs) {
-			if (!identity.isEmpty()
-				&& (identity == job.stagingIdentity
+			if (!identity.isEmpty()) {
+				const auto checkpoint = Sink::CheckpointPath(job.file);
+				const auto previous = Storage::PreviousDownloadCheckpointPath(checkpoint);
+				if (identity == job.stagingIdentity
 					|| identity == Storage::PersistentDownloadAliasIdentity(job.file.destination)
-					|| identity == Storage::PersistentDownloadAliasIdentity(Sink::CheckpointPath(job.file)))) {
-				return PendingDestination::Reserved;
+					|| identity == Storage::PersistentDownloadAliasIdentity(checkpoint)
+					|| identity == Storage::PersistentDownloadAliasIdentity(previous)) {
+					return PendingDestination::Reserved;
+				}
 			}
 			if (SameDestination(job.file.destination, absolute)
 				|| (!canonical->isEmpty() && SameDestination(job.file.destination, *canonical))) {
