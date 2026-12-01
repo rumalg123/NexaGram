@@ -73,7 +73,9 @@ struct PendingDownloadFile {
 	quint64 account = 0;
 
 	[[nodiscard]] std::optional<PendingDownloadRegistry> read() const;
-	[[nodiscard]] bool write(const PendingDownloadRegistry &registry) const;
+	[[nodiscard]] bool write(
+		const PendingDownloadRegistry &previous,
+		PendingDownloadRegistry &next) const;
 };
 
 struct WalletEngineValue {

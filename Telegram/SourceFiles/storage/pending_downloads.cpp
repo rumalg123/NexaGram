@@ -16,6 +16,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QLockFile>
 #include <QtCore/QSaveFile>
 #include <QtCore/QSet>
+#include <QtCore/QHash>
+
+#include <limits>
 
 #include <algorithm>
 #include <utility>
@@ -61,9 +64,9 @@ bool ValidDisposition(Disposition disposition) {
 	return disposition >= Disposition::Ready && disposition <= Disposition::Paused;
 }
 
-bool ValidQueue(const PendingDownload &job) {
+bool ValidQueue(const PendingDownload &job, bool legacy = false) {
 	const auto &queue = *job.queue;
-	return queue.order > 0 && queue.order <= kPendingDownloadLimit
+	return queue.order > 0 && (!legacy || queue.order <= kLegacyPendingDownloadLimit)
 		&& ValidDownloadQueuePriority(queue.priority)
 		&& ValidDisposition(queue.disposition)
 		&& ValidDownloadQueueRate(queue.bytesPerSecond)
@@ -75,19 +78,16 @@ bool ValidQueue(const PendingDownload &job) {
 			|| queue.disposition == Disposition::Ready);
 }
 
-bool Conflicts(const PendingDownload &a, const PendingDownload &b) {
-#ifdef Q_OS_WIN
-	constexpr auto casing = Qt::CaseInsensitive;
-#else
-	constexpr auto casing = Qt::CaseSensitive;
-#endif
-	return a.file.id == b.file.id
-		|| a.document == b.document
-		|| (a.peer == b.peer && a.message == b.message)
-		|| a.file.destination.compare(b.file.destination, casing) == 0;
-}
 
 } // namespace
+
+QString PendingDownloadDestinationKey(const QString &path) {
+#ifdef Q_OS_WIN
+	return path.toCaseFolded();
+#else
+	return path;
+#endif
+}
 
 bool HasPendingDownloadQueue(const PendingDownloadList &jobs) {
 	return std::any_of(begin(jobs), end(jobs), [](const PendingDownload &job) {
@@ -171,6 +171,8 @@ std::vector<const PendingDownload*> OrderedPendingDownloads(
 	return result;
 }
 
+namespace {
+
 quint32 CompactPendingDownloadQueue(PendingDownloadList &jobs) {
 	auto managed = std::vector<PendingDownloadQueue*>();
 	for (auto &job : jobs) {
@@ -188,29 +190,54 @@ quint32 CompactPendingDownloadQueue(PendingDownloadList &jobs) {
 	return rank;
 }
 
+} // namespace
+
+quint32 NextPendingDownloadOrder(PendingDownloadList &jobs) {
+	auto rank = quint32(0);
+	for (const auto &job : jobs) {
+		if (job.queue) {
+			rank = std::max(rank, job.queue->order);
+		}
+	}
+	if (rank == std::numeric_limits<quint32>::max()) {
+		rank = CompactPendingDownloadQueue(jobs);
+	}
+	return rank < std::numeric_limits<quint32>::max() ? rank + 1 : 0;
+}
+
 bool ReorderPendingDownloadQueue(
 		PendingDownloadList &jobs,
 		Priority priority,
 		const std::vector<QUuid> &order) {
-	if (!ValidDownloadQueuePriority(priority) || order.size() > kPendingDownloadLimit) {
+	if (!ValidDownloadQueuePriority(priority)) {
 		return false;
 	}
-	auto current = std::vector<QUuid>();
+	auto current = QHash<QUuid, PendingDownloadQueue*>();
+	for (auto &job : jobs) {
+		if (job.queue && job.queue->priority == priority) {
+			current.insert(job.file.id, &*job.queue);
+		}
+	}
 	auto ranks = std::vector<quint32>();
 	for (const auto job : OrderedPendingDownloads(jobs)) {
 		if (job->queue && job->queue->priority == priority) {
-			current.push_back(job->file.id);
 			ranks.push_back(job->queue->order);
 		}
 	}
-	if (!std::is_permutation(begin(current), end(current), begin(order), end(order))) {
+	if (order.size() != ranks.size()) {
 		return false;
 	}
-	for (auto index = size_t(0); index != order.size(); ++index) {
-		const auto job = std::find_if(begin(jobs), end(jobs), [&](const auto &job) {
-			return job.file.id == order[index];
-		});
-		job->queue->order = ranks[index];
+	auto queues = std::vector<PendingDownloadQueue*>();
+	queues.reserve(order.size());
+	for (const auto &id : order) {
+		const auto queue = current.take(id);
+		if (!queue) {
+			return false;
+		}
+		queues.push_back(queue);
+	}
+	for (auto index = size_t(0); index != queues.size(); ++index) {
+		queues[index]->order = ranks[index];
 	}
 	return true;
 }
@@ -221,9 +248,23 @@ DownloadQueueResult AppendPendingDownloadQueue(
 	using Result = DownloadQueueResult;
 	if (added.empty()) {
 		return Result::Invalid;
-	} else if (jobs.size() > kPendingDownloadLimit
-		|| added.size() > kPendingDownloadLimit - jobs.size()) {
-		return Result::Full;
+	}
+	auto ids = QSet<QUuid>();
+	auto documents = QSet<quint64>();
+	auto sources = QSet<std::pair<quint64, qint64>>();
+	auto paths = QSet<QString>();
+	const auto index = [&](const PendingDownload &job) {
+		ids.insert(job.file.id);
+		documents.insert(job.document);
+		sources.insert({ job.peer, job.message });
+		paths.insert(PendingDownloadDestinationKey(job.file.destination));
+	};
+	auto rank = quint32();
+	for (const auto &job : jobs) {
+		index(job);
+		if (job.queue) {
+			rank = std::max(rank, job.queue->order);
+		}
 	}
 	for (auto i = begin(added); i != end(added); ++i) {
 		if (!i->queue || !i->queue->deferred || i->state != State::Initializing || !Valid(*i)) {
@@ -233,13 +274,19 @@ DownloadQueueResult AppendPendingDownloadQueue(
 		if (!ValidQueue(*i)) {
 			return Result::Invalid;
 		}
-		const auto conflict = [&](const PendingDownload &other) { return Conflicts(*i, other); };
-		if (std::any_of(begin(jobs), end(jobs), conflict)
-			|| std::any_of(begin(added), i, conflict)) {
+		if (ids.contains(i->file.id) || documents.contains(i->document)
+			|| sources.contains({ i->peer, i->message })
+			|| paths.contains(PendingDownloadDestinationKey(i->file.destination))) {
 			return Result::Conflict;
 		}
+		index(*i);
 	}
-	auto rank = CompactPendingDownloadQueue(jobs);
+	if (added.size() > std::numeric_limits<quint32>::max() - rank) {
+		if (quint64(jobs.size()) + added.size() > std::numeric_limits<quint32>::max()) {
+			return Result::WriteFailed;
+		}
+		rank = CompactPendingDownloadQueue(jobs);
+	}
 	for (auto &job : added) {
 		job.queue->order = ++rank;
 		jobs.push_back(std::move(job));
@@ -291,11 +338,14 @@ bool PendingDownloadTransition(State from, State to) {
 	return false;
 }
 
-QByteArray SerializePendingDownloads(
+namespace {
+
+QByteArray SerializeRegistry(
 		quint64 account,
 		const PendingDownloadList &jobs,
-		bool queueFormat) {
-	if (!account || jobs.size() > kPendingDownloadLimit) {
+		bool queueFormat,
+		bool record) {
+	if (!account || jobs.size() > (record ? 1 : kLegacyPendingDownloadLimit)) {
 		return {};
 	}
 	auto bytes = QByteArray();
@@ -340,7 +390,7 @@ QByteArray SerializePendingDownloads(
 				continue;
 			}
 			const auto &queue = *job.queue;
-			if (!ValidQueue(job) || ranks.contains(queue.order)) {
+			if (!ValidQueue(job, !record) || ranks.contains(queue.order)) {
 				return {};
 			}
 			ranks.insert(queue.order);
@@ -354,9 +404,10 @@ QByteArray SerializePendingDownloads(
 		: QByteArray();
 }
 
-std::optional<PendingDownloadRegistry> ParsePendingDownloads(
+std::optional<PendingDownloadRegistry> ParseRegistry(
 		quint64 account,
-		const QByteArray &bytes) {
+		const QByteArray &bytes,
+		bool record) {
 	if (!account || bytes.isEmpty() || bytes.size() > kPendingDownloadRegistrySize) {
 		return std::nullopt;
 	}
@@ -369,7 +420,7 @@ std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 	stream >> magic >> version >> owner >> count;
 	if (stream.status() != QDataStream::Ok || magic != kMagic
 		|| version < kLegacyVersion || version > kQueueVersion
-		|| owner != account || count > kPendingDownloadLimit) {
+		|| owner != account || count > (record ? 1 : kLegacyPendingDownloadLimit)) {
 		return std::nullopt;
 	}
 	auto jobs = PendingDownloadList();
@@ -438,7 +489,7 @@ std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 			queue.disposition = Disposition(disposition);
 			queue.deferred = (flags == 1);
 			job->queue = queue;
-			if (!ValidQueue(*job)) {
+			if (!ValidQueue(*job, !record)) {
 				return std::nullopt;
 			}
 			ranks.insert(queue.order);
@@ -448,6 +499,34 @@ std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 		return std::nullopt;
 	}
 	return PendingDownloadRegistry{ std::move(jobs), version == kQueueVersion };
+}
+
+} // namespace
+
+QByteArray SerializePendingDownloads(
+		quint64 account,
+		const PendingDownloadList &jobs,
+		bool queueFormat) {
+	return SerializeRegistry(account, jobs, queueFormat, false);
+}
+
+std::optional<PendingDownloadRegistry> ParsePendingDownloads(
+		quint64 account,
+		const QByteArray &bytes) {
+	return ParseRegistry(account, bytes, false);
+}
+
+QByteArray SerializePendingDownloadRecord(quint64 account, const PendingDownload &job) {
+	return SerializeRegistry(account, { job }, false, true);
+}
+
+std::optional<PendingDownload> ParsePendingDownloadRecord(
+		quint64 account,
+		const QByteArray &bytes) {
+	auto decoded = ParseRegistry(account, bytes, true);
+	return (decoded && decoded->jobs.size() == 1)
+		? std::make_optional(std::move(decoded->jobs.front()))
+		: std::nullopt;
 }
 
 std::shared_ptr<QLockFile> LockPendingDownloadRegistry(const QString &path) {

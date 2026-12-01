@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #pragma once
 
 #include "storage/persistent_file_sink.h"
+#include "storage/download_presentation.h"
 
 #include <memory>
 #include <optional>
@@ -38,6 +39,7 @@ struct PendingDownloadQueue {
 	DownloadQueueDisposition disposition = DownloadQueueDisposition::Ready;
 	qint64 bytesPerSecond = 0;
 	bool deferred = false;
+	bool operator==(const PendingDownloadQueue &) const = default;
 };
 
 struct ManagedQueueControlState {
@@ -68,6 +70,7 @@ struct PendingDownload {
 	qint64 backupMessage = 0;
 	quint64 backupChannelAccess = 0;
 	std::optional<PendingDownloadQueue> queue;
+	bool operator==(const PendingDownload &) const = default;
 };
 
 using PendingDownloadList = std::vector<PendingDownload>;
@@ -75,9 +78,12 @@ using PendingDownloadList = std::vector<PendingDownload>;
 struct PendingDownloadRegistry {
 	PendingDownloadList jobs;
 	bool queueFormat = false;
+	DownloadBatchLedger batch;
+	QUuid store;
+	QUuid transaction;
 };
 
-inline constexpr auto kPendingDownloadLimit = 64;
+inline constexpr auto kLegacyPendingDownloadLimit = 64;
 inline constexpr auto kPendingDownloadRegistrySize = 2 * 1024 * 1024;
 inline constexpr auto kMinDownloadQueueRate = qint64(32) * 1024;
 inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
@@ -92,6 +98,9 @@ inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
 [[nodiscard]] std::optional<PendingDownloadRegistry> ParsePendingDownloads(
 	quint64 account,
 	const QByteArray &bytes);
+[[nodiscard]] QByteArray SerializePendingDownloadRecord(quint64 account, const PendingDownload &job);
+[[nodiscard]] std::optional<PendingDownload> ParsePendingDownloadRecord(quint64 account, const QByteArray &bytes);
+[[nodiscard]] QString PendingDownloadDestinationKey(const QString &path);
 [[nodiscard]] bool HasPendingDownloadQueue(const PendingDownloadList &jobs);
 [[nodiscard]] bool ValidDownloadQueuePriority(DownloadQueuePriority priority);
 [[nodiscard]] bool ValidDownloadQueueRate(qint64 bytesPerSecond);
@@ -100,13 +109,13 @@ inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
 [[nodiscard]] bool PendingDownloadManuallyPaused(const PendingDownload &job);
 [[nodiscard]] std::vector<const PendingDownload*> OrderedPendingDownloads(
 	const PendingDownloadList &jobs);
-[[nodiscard]] quint32 CompactPendingDownloadQueue(PendingDownloadList &jobs);
+[[nodiscard]] quint32 NextPendingDownloadOrder(PendingDownloadList &jobs);
 [[nodiscard]] bool ReorderPendingDownloadQueue(
 	PendingDownloadList &jobs,
 	DownloadQueuePriority priority,
 	const std::vector<QUuid> &order);
 enum class DownloadQueueResult {
-	Applied, Disabled, Unavailable, NotFound, Invalid, Conflict, Full, WriteFailed,
+	Applied, Disabled, Unavailable, NotFound, Invalid, Conflict, WriteFailed,
 	AlreadyQueued,
 };
 [[nodiscard]] DownloadQueueResult AppendPendingDownloadQueue(

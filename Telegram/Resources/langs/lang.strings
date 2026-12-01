@@ -6025,7 +6025,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_move_last" = "Move to Last in Priority Band";
 "lng_downloads_queue_position" = "Saved queue order {position}";
 "lng_downloads_queue_conflict" = "This file or destination already belongs to a download. Open Downloads or choose an unused filename.";
-"lng_downloads_queue_full" = "This account can keep up to 64 pending downloads.";
 "lng_downloads_queue_invalid" = "This file or destination is no longer eligible for that action.";
 "lng_downloads_queue_write_failed" = "Could not save the queue change. The previous queue was preserved.";
 "lng_downloads_queue_existing" = "This file already has a managed download. Open Downloads to manage it.";
@@ -6033,7 +6032,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_queue_duplicate_count" = "Duplicates: {result_count}";
 "lng_downloads_queue_review" = "Add these eligible files to this account's download queue?";
 "lng_downloads_queue_eligible_count" = "Eligible: {result_count}";
-"lng_downloads_queue_overflow_count" = "Over the queue limit: {result_count}";
 "lng_downloads_selection_total" = "Selected: {result_count}";
 "lng_downloads_selection_already_queued" = "Already queued: {result_count}";
 "lng_downloads_selection_already_downloaded" = "Already saved: {result_count}";

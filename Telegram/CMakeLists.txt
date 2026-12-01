@@ -91,9 +91,13 @@ include(cmake/test_persistent_file_sink.cmake)
 include(cmake/test_bulk_member_policy.cmake)
 
 set_target_properties(Telegram PROPERTIES AUTOMOC ON)
+if (TARGET Qt${QT_VERSION_MAJOR}::QSQLiteDriverPlugin)
+    qt_import_plugins(Telegram INCLUDE_BY_TYPE sqldrivers Qt${QT_VERSION_MAJOR}::QSQLiteDriverPlugin)
+endif()
 
 target_link_libraries(Telegram
 PRIVATE
+    Qt${QT_VERSION_MAJOR}::Sql
     tdesktop::update_zstd
     tdesktop::lib_fido2
     tdesktop::lib_widget_renderer_platform
@@ -2171,6 +2175,8 @@ PRIVATE
     storage/download_presentation.h
     storage/persistent_file_loader.cpp
     storage/persistent_file_loader.h
+    storage/pending_download_queue.cpp
+    storage/pending_download_queue.h
     storage/pending_downloads.cpp
     storage/pending_downloads.h
     storage/file_download_web.cpp

@@ -63,6 +63,7 @@ public:
 		qint64 size = 0;
 		bool replace = false;
 		QByteArray checkpointKey;
+		bool operator==(const Job &) const = default;
 	};
 	enum class Result {
 		Ok,

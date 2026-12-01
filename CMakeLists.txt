@@ -57,6 +57,15 @@ include(cmake/target_prepare_qrc.cmake)
 include(cmake/options.cmake)
 
 include(cmake/external/qt/package.cmake)
+if (WIN32 AND NOT DESKTOP_APP_USE_PACKAGED AND TARGET ZLIB::ZLIB
+    AND EXISTS "${libs_loc}/zlib/Debug/libzsd.lib"
+    AND EXISTS "${libs_loc}/zlib/Release/libzs.lib")
+    set_target_properties(ZLIB::ZLIB PROPERTIES
+        IMPORTED_LOCATION_DEBUG "${libs_loc}/zlib/Debug/libzsd.lib"
+        IMPORTED_LOCATION_RELEASE "${libs_loc}/zlib/Release/libzs.lib"
+    )
+endif()
+find_package(Qt${QT_VERSION_MAJOR} COMPONENTS Sql REQUIRED)
 
 set(desktop_app_skip_libs
     glibmm

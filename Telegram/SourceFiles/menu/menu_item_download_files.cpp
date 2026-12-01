@@ -94,7 +94,6 @@ QString AdmissionSummary(
 	add(Outcome::NativeStarted, tr::lng_downloads_selection_native_started);
 	add(Outcome::Unavailable, tr::lng_downloads_selection_unavailable);
 	add(Outcome::Ineligible, tr::lng_downloads_selection_ineligible);
-	add(Outcome::Overflow, tr::lng_downloads_queue_overflow_count);
 	add(Outcome::DestinationUnavailable, tr::lng_downloads_selection_destination);
 	add(Outcome::WriteFailed, tr::lng_downloads_selection_write_failed);
 	add(Outcome::Conflict, tr::lng_downloads_selection_conflict);
@@ -110,7 +109,6 @@ QueueSelectionPlan PlanQueueSelection(
 	auto result = QueueSelectionPlan{ .outcomes = ordinary };
 	auto &manager = Core::App().downloadManager();
 	const auto account = session->uniqueId();
-	const auto remaining = std::max(0, Storage::kPendingDownloadLimit - manager.pendingInventory(account));
 	const auto directory = QDir(QDir::fromNativeSeparators(folder));
 	const auto enabled = ManagedSelectionEnabled();
 	const auto ready = enabled && !folder.isEmpty() && QDir().mkpath(folder);
@@ -141,9 +139,6 @@ QueueSelectionPlan PlanQueueSelection(
 		const auto already = document->filepath(true);
 		if (!already.isEmpty() && QFileInfo(already).absoluteDir() == directory) {
 			result.outcomes.emplace(id, Outcome::AlreadyDownloaded);
-			continue;
-		} else if (int(result.requests.size()) == remaining) {
-			result.outcomes.emplace(id, Outcome::Overflow);
 			continue;
 		}
 		const auto requested = DocumentFileNameForSave(document, false, QString(), directory);
@@ -222,16 +217,20 @@ void QueueSelectionInFolder(
 		auto plan = PlanQueueSelection(session, ids, folder, ordinary);
 		auto &manager = Core::App().downloadManager();
 		using Result = Storage::DownloadQueueResult;
+		const auto batch = plan.requests.empty()
+			? Result::Invalid
+			: manager.enqueueDownloads(account, plan.requests).result;
 		for (auto &request : plan.requests) {
 			const auto id = request.source;
 			const auto document = request.document;
-			const auto result = manager.enqueueDownload(account, std::move(request)).result;
+			const auto result = (batch == Result::Applied || batch == Result::WriteFailed)
+				? batch
+				: manager.enqueueDownload(account, std::move(request)).result;
 			Test::DownloadDcEvent(session, 0, "managed_bulk_enqueue", int(result));
 			const auto outcome = [&] {
 				switch (result) {
 				case Result::Applied: return Outcome::Queued;
 				case Result::AlreadyQueued: return Outcome::AlreadyQueued;
-				case Result::Full: return Outcome::Overflow;
 				case Result::WriteFailed: return Outcome::WriteFailed;
 				case Result::Unavailable: return Outcome::DestinationUnavailable;
 				case Result::Conflict:
@@ -257,7 +256,7 @@ void QueueSelectionInFolder(
 	controller->show(Ui::MakeConfirmBox({
 		.text = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
 			+ AdmissionSummary(preview.outcomes, int(preview.requests.size())),
-		.confirmed = commit,
+		.confirmed = Fn<void(Fn<void()>)>(commit),
 		.confirmText = tr::lng_downloads_add_queue(),
 	}));
 }

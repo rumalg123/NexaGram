@@ -14,6 +14,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_storage.h"
 #include "storage/pending_downloads.h"
 
+#include <QtCore/QHash>
+#include <QtCore/QSet>
+
 #include <atomic>
 
 namespace Ui {
@@ -196,7 +199,6 @@ public:
 	[[nodiscard]] std::vector<QueuedDownload> queuedDownloads(uint64 account) const;
 	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
-	[[nodiscard]] int pendingInventory(uint64 account) const;
 	[[nodiscard]] PendingDownloadSummary pendingSummary(uint64 account = 0) const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
 	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,
@@ -375,7 +377,11 @@ private:
 	struct SessionData {
 		Storage::DownloadBandwidthMeter managedNetwork;
 		Storage::PendingDownloadRegistry pending;
-		Storage::DownloadBatchLedger batch;
+		QHash<QUuid, size_t> pendingIndexes;
+		QSet<uint64> pendingDocuments;
+		QSet<QString> pendingDestinations;
+		QHash<const HistoryItem*, QUuid> pendingRowIds;
+		void indexPending();
 		PendingDownloadSummary pendingSummary;
 		base::flat_map<QUuid, PendingRuntime> pendingRuntime;
 		std::shared_ptr<QLockFile> pendingLock;
@@ -432,11 +438,14 @@ private:
 	void cancelPending(not_null<Main::Session*> session, const QUuid &id);
 	void erasePending(not_null<Main::Session*> session, const QUuid &id);
 	void pendingSourceRemoved(SessionData &data, std::vector<DownloadingId>::iterator i);
+	void showPendingPage(base::weak_ptr<Main::Session> owner,
+		std::shared_ptr<std::vector<QUuid>> ids, size_t index);
 	void showPendingRow(not_null<Main::Session*> session, const Storage::PendingDownload &job);
 	void hidePendingRow(not_null<Main::Session*> session, const QUuid &id);
 	[[nodiscard]] bool savePending(
 		not_null<Main::Session*> session, Storage::PendingDownloadList changed,
-		bool queueFormat = false);
+		bool queueFormat = false,
+		std::optional<Storage::DownloadBatchLedger> batch = {});
 	[[nodiscard]] bool pendingDestinationActive(
 		const QString &clean, const Storage::PendingDownloadId &except = {}) const;
 	[[nodiscard]] bool pendingRegistryWritable(Main::Session *session) const;

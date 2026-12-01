@@ -57,7 +57,6 @@ enum class DownloadAdmissionOutcome {
 	NativeStarted,
 	Unavailable,
 	Ineligible,
-	Overflow,
 	DestinationUnavailable,
 	WriteFailed,
 	Conflict,
@@ -219,6 +218,7 @@ struct DownloadBatchLedger {
 	qint64 completedBytes = 0;
 	qint64 completed = 0;
 	qint64 cancelled = 0;
+	bool operator==(const DownloadBatchLedger &) const = default;
 
 	void finish(qint64 size) {
 		auto bytes = DownloadByteTotals{ completedBytes, completedBytes };

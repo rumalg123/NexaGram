@@ -9,6 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/download_bandwidth.h"
 #include "storage/download_recovery.h"
 #include "storage/pending_downloads.h"
+#include "storage/pending_download_queue.h"
 #include "storage/download_presentation.h"
 #include "storage/download_policy.h"
 #include "storage/download_scheduling.h"
@@ -24,6 +25,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 #include <QtCore/QMap>
+#include <QtCore/QMessageAuthenticationCode>
 #include <QtCore/QProcess>
 #include <QtCore/QSaveFile>
 #include <QtCore/QTemporaryDir>
@@ -1114,11 +1116,12 @@ void TestQueueOperations(const QTemporaryDir &dir) {
 	Check(cancelled.purge({}) == Result::Replaced && Read(cancelled.stagingPath()) == "foreign",
 		"refuse to delete unknown artifact for deferred job");
 	auto full = Storage::PendingDownloadList();
-	for (auto i = 1; i <= Storage::kPendingDownloadLimit; ++i) {
+	for (auto i = 1; i <= Storage::kLegacyPendingDownloadLimit; ++i) {
 		full.push_back(make(200 + i));
 	}
-	Check(Storage::AppendPendingDownloadQueue(jobs, std::move(full)) == QueueResult::Full,
-		"bulk operation cannot exceed per-account inventory");
+	Check(Storage::AppendPendingDownloadQueue(jobs, std::move(full)) == QueueResult::Applied
+		&& jobs.size() > Storage::kLegacyPendingDownloadLimit,
+		"bulk operations can grow beyond the legacy registry count");
 }
 
 void TestManagedAdmissionPolicy() {
@@ -1282,6 +1285,146 @@ void ExitAtQueuePublication(
 	std::_Exit(kAbruptExitCode);
 }
 
+Storage::PendingDownloadCodec QueueFixtureCodec(QByteArray key = "s9-disposable-profile") {
+	const auto mac = [=](const QByteArray &value) {
+		return QMessageAuthenticationCode::hash(value, key, QCryptographicHash::Sha256);
+	};
+	return {
+		.seal = [=](const QByteArray &value) { return mac(value) + value; },
+		.open = [=](const QByteArray &value) {
+			const auto payload = value.mid(32);
+			return (value.size() > 32 && value.first(32) == mac(payload))
+				? payload : QByteArray();
+		},
+		.index = mac,
+	};
+}
+
+Storage::PendingDownload QueueFixtureJob(const QString &directory, int number) {
+	return {
+		.file = {
+			.id = QUuid::createUuid(),
+			.destination = QDir(directory).filePath(u"part-%1.test"_s.arg(number)),
+			.size = kPart * 4,
+			.checkpointKey = QByteArray(32, 'k'),
+		},
+		.peer = 42,
+		.message = number,
+		.document = quint64(number),
+		.displayName = u"fixture %1"_s.arg(number),
+		.started = number,
+		.updated = number,
+		.queue = Storage::PendingDownloadQueue{
+			.order = quint32(number),
+			.deferred = true,
+		},
+	};
+}
+
+void TestS9QueueStore() {
+	using Registry = Storage::PendingDownloadRegistry;
+	using Disposition = Storage::DownloadQueueDisposition;
+	constexpr auto account = quint64(42);
+	auto temporary = QTemporaryDir();
+	Check(temporary.isValid(), "isolated S9 queue directory");
+	const auto codec = QueueFixtureCodec();
+	const auto fresh = temporary.filePath(u"fresh.bin"_s);
+	const auto absent = Storage::LoadPendingDownloadQueue(fresh, account, codec);
+	Check(absent && absent->jobs.empty(), "new account has zero jobs");
+	const auto path = temporary.filePath(u"queue.bin"_s);
+	auto legacy = Registry{ .queueFormat = true };
+	for (auto i = 1; i <= 64; ++i) {
+		legacy.jobs.push_back(QueueFixtureJob(temporary.path(), i));
+	}
+	legacy.jobs.front().queue->disposition = Disposition::Held;
+	legacy.jobs.back().queue->disposition = Disposition::Paused;
+	const auto original = codec.seal(Storage::SerializePendingDownloads(account, legacy.jobs, true));
+	Put(path, original);
+	const auto loaded = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(loaded && loaded->jobs == legacy.jobs && loaded->store.isNull(),
+		"V4 loads held and paused jobs with checkpoints and order");
+	auto target = legacy;
+	target.jobs.push_back(QueueFixtureJob(temporary.path(), 65));
+	auto badMarker = codec;
+	badMarker.seal = [seal = codec.seal](const QByteArray &value) {
+		return (value.size() == 32) ? QByteArray() : seal(value);
+	};
+	Check(!Storage::StorePendingDownloadQueue(path, account, badMarker, legacy, target)
+		&& Read(path) == original, "interrupted activation leaves legacy store authoritative");
+	auto committed = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(committed && committed->jobs.size() == 64 && committed->store.isNull(),
+		"inactive transactional copy is never imported after failed activation");
+	Check(Storage::StorePendingDownloadQueue(path, account, codec, legacy, target),
+		"repeated activation succeeds using the original legacy inventory");
+	committed = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(committed && committed->jobs.size() == 65 && !committed->store.isNull()
+		&& Read(path + u".legacy"_s) == original
+		&& !Storage::ParsePendingDownloads(account, codec.open(Read(path))),
+		"V4 backup retained and older versions reject activation marker");
+	Check(!Storage::LoadPendingDownloadQueue(path, account + 1, codec)
+		&& !Storage::LoadPendingDownloadQueue(path, account, QueueFixtureCodec("another profile")),
+		"account and key isolation");
+	const auto stale = *committed;
+	auto duplicate = stale;
+	auto other = QueueFixtureJob(temporary.path(), 66);
+	other.document = stale.jobs.front().document;
+	duplicate.jobs.push_back(other);
+	Check(!Storage::StorePendingDownloadQueue(path, account, codec, stale, duplicate),
+		"transaction rejects a duplicate document across records");
+	auto now = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(now && now->transaction == stale.transaction && now->jobs == stale.jobs,
+		"failed transaction leaves all unrelated jobs and old metadata intact");
+	auto changed = stale;
+	changed.batch.finish(changed.jobs.front().file.size);
+	const auto retired = changed.jobs.front().file.id;
+	changed.jobs.erase(changed.jobs.begin());
+	Check(Storage::StorePendingDownloadQueue(path, account, codec, stale, changed),
+		"successful retirement commits batch ledger and record removal together");
+	Check(!Storage::StorePendingDownloadQueue(path, account, codec, stale, duplicate),
+		"stale writer revision rejected");
+	now = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(now && now->batch == changed.batch && now->jobs.size() == 64
+		&& std::none_of(now->jobs.begin(), now->jobs.end(),
+			[&](const auto &job) { return job.file.id == retired; }),
+		"restart cannot resurrect retired job or lose contribution");
+	auto broken = Read(path);
+	broken[0] = char(broken[0] ^ 1);
+	Put(path, broken);
+	Check(!Storage::LoadPendingDownloadQueue(path, account, codec),
+		"broken activation fails closed and is never replaced by stale backup");
+
+	for (const auto count : { 0, 1, 63, 64, 65, 100, 150, 500, 1000, 10000 }) {
+		const auto file = temporary.filePath(u"count-%1.bin"_s.arg(count));
+		auto inventory = Registry{ .queueFormat = true };
+		inventory.jobs.reserve(count);
+		for (auto i = 1; i <= count; ++i) {
+			inventory.jobs.push_back(QueueFixtureJob(temporary.path(), i));
+		}
+		auto timer = QElapsedTimer();
+		timer.start();
+		Check(Storage::StorePendingDownloadQueue(file, account, codec, {}, inventory),
+			"persist representative queue size");
+		const auto writeMs = timer.elapsed();
+		timer.restart();
+		const auto recovered = Storage::LoadPendingDownloadQueue(file, account, codec);
+		const auto readMs = timer.elapsed();
+		Check(recovered && recovered->jobs.size() == inventory.jobs.size(),
+			"load every record across page boundaries");
+		const auto ordered = Storage::OrderedPendingDownloads(recovered->jobs);
+		Check(std::is_sorted(ordered.begin(), ordered.end(), [](auto a, auto b) {
+			return a->queue->order < b->queue->order;
+		}), "numeric queue order preserved after restart");
+		timer.restart();
+		auto increment = *recovered;
+		increment.jobs.push_back(QueueFixtureJob(temporary.path(), count + 1));
+		Check(Storage::StorePendingDownloadQueue(file, account, codec, *recovered, increment),
+			"incremental admission into existing database");
+		const auto incrementMs = timer.elapsed();
+		std::printf("s9-queue jobs=%d first_commit_ms=%lld reload_ms=%lld one_add_ms=%lld\n",
+			count, writeMs, readMs, incrementMs);
+	}
+}
+
 void TestS9DownloadPresentation() {
 	using Status = Storage::DownloadStatus;
 	auto ledger = Storage::DownloadBatchLedger();
@@ -1337,14 +1480,14 @@ void TestS9DownloadAdmission() {
 		"reconciled job identities can leave the selection");
 	Check(!Storage::ResolvedDownloadAdmission(Outcome::Unavailable)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::Ineligible)
-		&& !Storage::ResolvedDownloadAdmission(Outcome::Overflow)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::Unavailable)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::DestinationUnavailable)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::WriteFailed)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::Conflict),
 		"unsaved and unresolved job identities stay selected");
 	auto outcomes = std::vector<std::pair<int, Outcome>>();
 	for (auto i = 0; i != 100; ++i) {
-		outcomes.emplace_back(i, (i < 95) ? Outcome::Queued : Outcome::Overflow);
+		outcomes.emplace_back(i, (i < 95) ? Outcome::Queued : Outcome::Unavailable);
 	}
 	outcomes[0].second = Outcome::AlreadyQueued;
 	outcomes[1].second = Outcome::NativeStarted;
@@ -2607,6 +2750,10 @@ int main(int argc, char **argv) {
 		TestS9DownloadAdmission();
 		return ReportChecks();
 	}
+	if (args.size() == 2 && args[1] == u"--s9-queue-only"_s) {
+		TestS9QueueStore();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s9-presentation-only"_s) {
 		TestS9DownloadPresentation();
 		return ReportChecks();
@@ -2708,6 +2855,7 @@ int main(int argc, char **argv) {
 	TestS8DownloadReorder(dir);
 	TestS9DownloadAdmission();
 	TestS9DownloadPresentation();
+	TestS9QueueStore();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

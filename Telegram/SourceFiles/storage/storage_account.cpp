@@ -6,6 +6,9 @@ For license and copyright information please follow this link:
 https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/storage_account.h"
+#include "storage/pending_download_queue.h"
+
+#include <QtCore/QMessageAuthenticationCode>
 
 #include "core/application.h"
 #include "core/core_settings.h"
@@ -1026,42 +1029,44 @@ PendingDownloadFile Account::pendingDownloadFile(quint64 account) const {
 	};
 }
 
-std::optional<PendingDownloadRegistry> PendingDownloadFile::read() const {
-	if (!key || !SafePersistentDownloadPath(path)) {
-		return std::nullopt;
-	}
-	auto file = QFile(path);
-	if (!QFileInfo(path).isFile()) {
-		if (PersistentDownloadPathMissing(path)) {
-			return PendingDownloadRegistry();
-		}
-		return std::nullopt;
-	}
-	if (!file.open(QIODevice::ReadOnly | QIODevice::ExistingOnly)
-		|| file.size() > kPendingDownloadRegistrySize + 64) {
-		return std::nullopt;
-	}
-	auto encrypted = file.read(kPendingDownloadRegistrySize + 65);
-	if (encrypted.size() > kPendingDownloadRegistrySize + 64) {
-		return std::nullopt;
-	}
-	auto data = EncryptedDescriptor();
-	if (!DecryptLocal(data, encrypted, key)) {
-		return std::nullopt;
-	}
-	return ParsePendingDownloads(account, data.buffer.readAll());
+namespace {
+
+PendingDownloadCodec PendingQueueCodec(const MTP::AuthKeyPtr &key, quint64 account) {
+	const auto raw = key->data();
+	const auto scope = QByteArray::number(account) + "/nexagram-download-queue";
+	const auto indexKey = QMessageAuthenticationCode::hash(
+		scope,
+		QByteArrayView(reinterpret_cast<const char*>(raw.data()), raw.size()),
+		QCryptographicHash::Sha256);
+	return {
+		.seal = [=](const QByteArray &bytes) {
+			auto data = EncryptedDescriptor(bytes.size());
+			return (data.stream.writeRawData(bytes.constData(), bytes.size()) == bytes.size())
+				? PrepareEncrypted(data, key)
+				: QByteArray();
+		},
+		.open = [=](const QByteArray &encrypted) {
+			auto data = EncryptedDescriptor();
+			return DecryptLocal(data, encrypted, key) ? data.buffer.readAll() : QByteArray();
+		},
+		.index = [=](const QByteArray &value) {
+			return QMessageAuthenticationCode::hash(value, indexKey, QCryptographicHash::Sha256);
+		},
+	};
 }
 
-bool PendingDownloadFile::write(const PendingDownloadRegistry &registry) const {
-	const auto bytes = SerializePendingDownloads(account, registry.jobs, registry.queueFormat);
-	if (!key || bytes.isEmpty()) {
-		return false;
-	}
-	auto data = EncryptedDescriptor(bytes.size());
-	if (data.stream.writeRawData(bytes.constData(), bytes.size()) != bytes.size()) {
-		return false;
-	}
-	return ReplacePendingDownloadRegistry(path, PrepareEncrypted(data, key));
+} // namespace
+
+std::optional<PendingDownloadRegistry> PendingDownloadFile::read() const {
+	return key ? LoadPendingDownloadQueue(path, account, PendingQueueCodec(key, account))
+		: std::nullopt;
+}
+
+bool PendingDownloadFile::write(
+		const PendingDownloadRegistry &previous,
+		PendingDownloadRegistry &next) const {
+	return key && StorePendingDownloadQueue(path, account,
+		PendingQueueCodec(key, account), previous, next);
 }
 
 void Account::writeLocationsQueued() {

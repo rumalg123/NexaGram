@@ -20,12 +20,17 @@ PRIVATE
     storage/download_policy.h
     storage/download_presentation.h
     storage/download_scheduling.h
+    storage/pending_download_queue.cpp
+    storage/pending_download_queue.h
     storage/pending_downloads.cpp
     storage/pending_downloads.h
     tests/test_persistent_file_sink.cpp
 )
 
-target_link_libraries(test_persistent_file_sink PRIVATE desktop-app::external_qt)
+target_link_libraries(test_persistent_file_sink PRIVATE desktop-app::external_qt Qt${QT_VERSION_MAJOR}::Sql)
+if (TARGET Qt${QT_VERSION_MAJOR}::QSQLiteDriverPlugin)
+    qt_import_plugins(test_persistent_file_sink INCLUDE_BY_TYPE sqldrivers Qt${QT_VERSION_MAJOR}::QSQLiteDriverPlugin)
+endif()
 
 set_target_properties(test_persistent_file_sink PROPERTIES
     EXCLUDE_FROM_ALL TRUE

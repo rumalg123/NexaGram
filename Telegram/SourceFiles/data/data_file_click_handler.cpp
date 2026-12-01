@@ -221,7 +221,6 @@ QString Data::ManagedDownloadError(Storage::DownloadQueueResult result) {
 	case Result::NotFound:
 	case Result::Invalid: return tr::lng_downloads_queue_invalid(tr::now);
 	case Result::Conflict: return tr::lng_downloads_queue_conflict(tr::now);
-	case Result::Full: return tr::lng_downloads_queue_full(tr::now);
 	case Result::WriteFailed: return tr::lng_downloads_queue_write_failed(tr::now);
 	}
 	return {};
