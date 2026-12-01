@@ -114,6 +114,21 @@ struct PendingDownloadView {
 	}
 };
 
+struct PendingDownloadSummary {
+	Storage::DownloadBatchProgress batch;
+	int transferring = 0;
+	int waiting = 0;
+	int waitingForDc = 0;
+	int slots = 0;
+	int waitingWithSlot = 0;
+	int held = 0;
+	int paused = 0;
+	int pauseActions = 0;
+	int resumeActions = 0;
+	int appSlots = 0;
+	bool managed = false;
+};
+
 using ManagedQueueAction = Storage::ManagedQueueAction;
 [[nodiscard]] bool AllowsManagedQueueAction(
 	const PendingDownloadView &view, ManagedQueueAction action, bool enabled);
@@ -182,6 +197,7 @@ public:
 	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] int pendingInventory(uint64 account) const;
+	[[nodiscard]] PendingDownloadSummary pendingSummary(uint64 account = 0) const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
 	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,
 		const QUuid &id, uint64 documentId, int64 size) const;
@@ -342,6 +358,9 @@ private:
 		quint64 managedNow = 0;
 		bool observingManagedRetry = false;
 		std::optional<Storage::DownloadStatus> lastManagedStatus;
+		std::optional<Storage::DownloadStatus> summaryStatus;
+		bool summaryCanPause = false;
+		bool summaryCanResume = false;
 		Storage::DownloadStorageObservation storage;
 		Storage::DownloadVolumeLocation storageAnchor;
 		std::shared_ptr<const Storage::DownloadStorageLease> storageLease;
@@ -356,6 +375,8 @@ private:
 	struct SessionData {
 		Storage::DownloadBandwidthMeter managedNetwork;
 		Storage::PendingDownloadRegistry pending;
+		Storage::DownloadBatchLedger batch;
+		PendingDownloadSummary pendingSummary;
 		base::flat_map<QUuid, PendingRuntime> pendingRuntime;
 		std::shared_ptr<QLockFile> pendingLock;
 		bool pendingStorageUnavailable = false;
@@ -478,6 +499,7 @@ private:
 		not_null<Main::Session*> session) const;
 
 	base::flat_map<not_null<Main::Session*>, SessionData> _sessions;
+	PendingDownloadSummary _pendingSummary;
 	base::flat_set<not_null<const HistoryItem*>> _loading;
 	base::flat_set<not_null<DocumentData*>> _loadingDocuments;
 	base::flat_set<not_null<const HistoryItem*>> _loadingDone;

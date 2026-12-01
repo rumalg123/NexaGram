@@ -1748,7 +1748,9 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 			st::normalFont->elided(external->transfer, availwidth));
 		const auto context = external->queue.isEmpty()
 			? external->context
-			: external->queue + u" ? "_q + external->context;
+			: external->context.isEmpty()
+			? external->queue
+			: external->queue + tr::lng_downloads_metadata_separator(tr::now) + external->context;
 		p.drawTextLeft(nameleft, datetop + st::normalFont->height, _width,
 			st::normalFont->elided(context, availwidth));
 		if (external->total > 0) {

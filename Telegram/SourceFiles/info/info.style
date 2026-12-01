@@ -1387,8 +1387,10 @@ infoDownloadsToolbarSkip: 6px;
 infoDownloadsScope: FlatLabel(defaultFlatLabel) {
 	textFg: windowBoldFg;
 	style: semiboldTextStyle;
+	maxHeight: 0px;
 }
 infoDownloadsSummary: FlatLabel(defaultSubTextLabel) {
+	maxHeight: 0px;
 	style: TextStyle(defaultTextStyle) {
 		font: font(12px);
 	}

@@ -381,6 +381,7 @@ bool DownloadManager::savePending(
 	}
 	auto &pending = sessionData(session).pending;
 	const auto wasQueueFormat = pending.queueFormat;
+	const auto startsBatch = pending.jobs.empty() && !changed.empty();
 	auto timer = QElapsedTimer();
 	if (Storage::PersistentDownloadPerformanceLog()) {
 		timer.start();
@@ -395,6 +396,9 @@ bool DownloadManager::savePending(
 	if (timer.isValid()) {
 		qInfo() << "Download perf registry jobs" << count
 			<< "saved" << result << "ms" << timer.elapsed();
+	}
+	if (result && startsBatch) {
+		sessionData(session).batch = {};
 	}
 	Storage::TracePendingDownload({}, result ? "registry saved" : "registry save failed");
 	if (!result || (!wasQueueFormat && pending.queueFormat)) {
@@ -650,6 +654,16 @@ Storage::PendingDownloadId DownloadManager::managedDownloadFor(uint64 account, u
 int DownloadManager::pendingInventory(uint64 account) const {
 	const auto session = pendingSession(account);
 	return session ? int(sessionData(session).pending.jobs.size()) : 0;
+}
+
+PendingDownloadSummary DownloadManager::pendingSummary(uint64 account) const {
+	if (!account) {
+		return _pendingSummary;
+	}
+	const auto session = pendingSession(account);
+	auto result = session ? sessionData(session).pendingSummary : PendingDownloadSummary();
+	result.appSlots = _pendingSummary.appSlots;
+	return result;
 }
 
 bool DownloadManager::hasPendingDocument(uint64 account, uint64 document) const {
@@ -1315,6 +1329,8 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::WaitingSource;
 			} else if (runtime.managedCapacityWaiting) {
 				result.transfer.status = Status::WaitingCapacity;
+			} else if (_pendingSummary.appSlots >= Core::App().downloadSettings().managedDownloadLimit()) {
+				result.transfer.status = Status::WaitingSlot;
 			} else {
 				result.transfer.status = Status::Queued;
 			}
@@ -1432,45 +1448,75 @@ void DownloadManager::pendingLoaderUpdated(
 
 void DownloadManager::flushPendingViews() {
 	auto transitioned = base::take(_pendingViewsDirty);
+	const auto structural = transitioned;
 	auto hasRate = false;
 	auto observingManaged = false;
 	const auto now = crl::now();
+	using Status = Storage::DownloadStatus;
+	using Filter = Storage::DownloadFilter;
+	using Disposition = Storage::DownloadQueueDisposition;
+	_pendingSummary = {};
+	_pendingSummary.appSlots = managedPermitCount();
 	for (auto &[session, data] : _sessions) {
-		for (auto &[id, runtime] : data.pendingRuntime) {
+		auto summary = PendingDownloadSummary{
+			.batch = Storage::DownloadBatchProgress(data.batch),
+		};
+		for (const auto &job : data.pending.jobs) {
+			const auto id = job.file.id;
+			const auto i = data.pendingRuntime.find(id);
+			if (i == end(data.pendingRuntime)) {
+				summary.batch.add(0, job.file.size, Status::Verifying);
+				continue;
+			}
+			auto &runtime = i->second;
 			const auto view = runtime.active
 				? runtime.active->persistentTransferView()
 				: std::nullopt;
 			const auto rate = view && view->bytesPerSecond > 0;
 			auto dirty = base::take(runtime.rowDirty);
-			if (runtime.row) {
-				const auto job = findPending(session, id);
-				const auto retrying = job && job->queue && runtime.managedRetryAt > now;
-				if (std::exchange(runtime.observingManagedRetry, retrying) != retrying) {
-					dirty = transitioned = true;
-				}
-				observingManaged = observingManaged || retrying;
-				if (job && job->queue && (runtime.managedPermit
-					|| retrying
-					|| session->downloader().managedRetryUntil(job->document)
-					|| runtime.lastManagedStatus == Storage::DownloadStatus::WaitingRetry)) {
-					const auto pending = makePendingView(session, *job, runtime);
-					const auto status = pending.transfer.status;
-					observingManaged = observingManaged || runtime.managedPermit
-						|| status == Storage::DownloadStatus::WaitingRetry;
-					dirty = dirty || status == Storage::DownloadStatus::WaitingRetry;
-					const auto previous = std::exchange(runtime.lastManagedStatus, status);
-					if (previous != status) {
-						using Status = Storage::DownloadStatus;
-						if (status == Status::BandwidthLimited || previous == Status::BandwidthLimited) {
-							const auto waiting = (status == Status::BandwidthLimited);
-							Test::DownloadJobEvent(session, id, "bandwidth_wait", waiting,
-								waiting ? session->downloader().managedBandwidthBlock(id) : 0);
-						}
-						dirty = transitioned = true;
+			const auto retrying = job.queue && runtime.managedRetryAt > now;
+			if (std::exchange(runtime.observingManagedRetry, retrying) != retrying) {
+				dirty = transitioned = true;
+			}
+			const auto managedWait = job.queue && (runtime.managedPermit || retrying
+				|| session->downloader().managedRetryUntil(job.document)
+				|| runtime.lastManagedStatus == Status::WaitingRetry);
+			if (structural || dirty || !runtime.summaryStatus || managedWait) {
+				const auto pending = makePendingView(session, job, runtime);
+				runtime.summaryStatus = pending.transfer.status;
+				runtime.summaryCanPause = pending.canPause;
+				runtime.summaryCanResume = pending.canResume;
+			}
+			const auto status = *runtime.summaryStatus;
+			if (managedWait) {
+				observingManaged = observingManaged || runtime.managedPermit
+					|| retrying || status == Status::WaitingRetry;
+				dirty = dirty || status == Status::WaitingRetry;
+				const auto previous = std::exchange(runtime.lastManagedStatus, status);
+				if (previous != status) {
+					if (status == Status::BandwidthLimited || previous == Status::BandwidthLimited) {
+						const auto waiting = status == Status::BandwidthLimited;
+						Test::DownloadJobEvent(session, id, "bandwidth_wait", waiting,
+							waiting ? session->downloader().managedBandwidthBlock(id) : 0);
 					}
+					dirty = transitioned = true;
 				}
 			} else {
 				runtime.lastManagedStatus.reset();
+			}
+			summary.batch.add(view ? view->written : runtime.inspectedBytes, job.file.size, status);
+			const auto transferring = status == Status::Downloading;
+			summary.transferring += transferring;
+			summary.waiting += status == Status::Queued || Storage::MatchesDownloadFilter(status, Filter::Blocked);
+			summary.waitingForDc += status == Status::WaitingCapacity;
+			summary.slots += runtime.managedPermit;
+			summary.waitingWithSlot += runtime.managedPermit && !transferring;
+			summary.pauseActions += runtime.summaryCanPause;
+			summary.resumeActions += runtime.summaryCanResume;
+			if (job.queue) {
+				summary.managed = true;
+				summary.held += job.queue->disposition == Disposition::Held;
+				summary.paused += job.queue->disposition == Disposition::Paused;
 			}
 			const auto changedRate = std::exchange(runtime.displayingRate, rate) != rate;
 			if (runtime.row && (dirty || transitioned || changedRate)) {
@@ -1478,6 +1524,14 @@ void DownloadManager::flushPendingViews() {
 			}
 			hasRate = hasRate || rate;
 		}
+		data.pendingSummary = summary;
+		_pendingSummary.batch.bytes.add(summary.batch.bytes.written, summary.batch.bytes.total);
+		_pendingSummary.batch.completed += summary.batch.completed;
+		_pendingSummary.batch.cancelled += summary.batch.cancelled;
+		_pendingSummary.batch.pending += summary.batch.pending;
+		_pendingSummary.batch.failed += summary.batch.failed;
+		_pendingSummary.transferring += summary.transferring;
+		_pendingSummary.managed = _pendingSummary.managed || summary.managed;
 	}
 	if (transitioned) {
 		_pendingViewsChanged.fire({});
@@ -2982,8 +3036,15 @@ void DownloadManager::erasePending(
 	if (i == end(changed)) {
 		return;
 	}
+	const auto retired = *i;
 	changed.erase(i);
 	if (savePending(session, std::move(changed))) {
+		auto &batch = sessionData(session).batch;
+		if (retired.state == State::Finalizing) {
+			batch.finish(retired.file.size);
+		} else if (retired.state == State::Cancelling) {
+			++batch.cancelled;
+		}
 		releaseManagedPermit(session, id);
 		hidePendingRow(session, id);
 		Test::DownloadJobEvent(session.get(), id, "job_retire");

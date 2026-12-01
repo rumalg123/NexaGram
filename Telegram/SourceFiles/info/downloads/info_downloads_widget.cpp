@@ -178,7 +178,7 @@ private:
 	using Action = Storage::DownloadAction;
 	using Id = Storage::PendingDownloadId;
 
-	static QString CountLabel(QString label, int count) {
+	static QString CountLabel(QString label, qint64 count) {
 		return label + u" ("_q + Lang::FormatCountDecimal(count) + u")"_q;
 	}
 
@@ -229,66 +229,56 @@ private:
 		auto &manager = Core::App().downloadManager();
 		const auto &settings = Core::App().downloadSettings();
 		const auto mode = settings.advancedQueueMode();
-		const auto views = manager.pendingViews(_account);
-		auto downloading = 0;
-		auto paused = 0;
-		auto interrupted = 0;
-		auto failed = 0;
-		auto pending = 0;
-		auto queued = 0;
-		auto held = 0;
-		auto managedPaused = 0;
-		auto hasManaged = false;
-		auto rate = int64(0);
+		const auto view = manager.pendingSummary(_account);
+		const auto &batch = view.batch;
 		const auto previousBytes = _bytes;
-		_bytes = {};
-		for (const auto &view : views) {
-			const auto status = view.transfer.status;
-			if (status != Status::Cancelling) {
-				++pending;
-				_bytes.add(view.transfer.written, view.total);
-			}
-			downloading += (status == Status::Downloading || status == Status::BandwidthLimited);
-			paused += Storage::MatchesDownloadFilter(status, Filter::Paused);
-			interrupted += Storage::MatchesDownloadFilter(status, Filter::Interrupted);
-			failed += Storage::MatchesDownloadFilter(status, Filter::Failed);
-			if (view.queue) {
-				hasManaged = true;
-				using Disposition = Storage::DownloadQueueDisposition;
-				held += view.queue->disposition == Disposition::Held;
-				managedPaused += view.queue->disposition == Disposition::Paused;
-				queued += !view.managedPermit && view.queueEditable && view.queue->disposition == Disposition::Ready
-					&& (status == Status::Queued || Storage::MatchesDownloadFilter(status, Filter::Blocked));
-			}
-			rate += view.transfer.bytesPerSecond;
-		}
-		const auto middle = u" · "_q;
+		_bytes = batch.bytes;
+		const auto count = [](qint64 number) { return Lang::FormatCountDecimal(number); };
 		auto scope = CountLabel(tr::lng_downloads_pending_scope(
-			tr::now, lt_user, _controller->session().user()->name()), pending);
+			tr::now, lt_user, _controller->session().user()->name()), batch.pending);
 		if (_bytes.total) {
-			scope += middle + Ui::FormatDownloadText(_bytes.written, _bytes.total)
-				+ middle + QString::number(_bytes.percent()) + u"%"_q;
+			scope += u"\n"_q + tr::lng_downloads_batch_bytes(tr::now,
+				lt_size, Ui::FormatDownloadText(_bytes.written, _bytes.total),
+				lt_result_count, tr::lng_downloads_progress_percent(tr::now,
+					lt_result_count, count(batch.percent())));
+			scope += u"\n"_q + tr::lng_downloads_batch_remaining(tr::now,
+				lt_size, Ui::FormatSizeText(_bytes.total - _bytes.written));
 		}
-		auto summary = CountLabel(StatusText(Status::Downloading), downloading)
-			+ middle + CountLabel(FilterText(Filter::Paused), paused)
-			+ middle + CountLabel(FilterText(Filter::Interrupted), interrupted)
-			+ middle + CountLabel(FilterText(Filter::Failed), failed);
-		if (mode || hasManaged) {
-			const auto active = manager.managedPermitCount();
+		if (batch.successful()) {
+			scope += u"\n"_q + tr::lng_downloads_batch_success(tr::now);
+		}
+		if (batch.cancelled) {
+			scope += u"\n"_q + tr::lng_downloads_batch_cancelled(tr::now,
+				lt_result_count, count(batch.cancelled));
+		}
+		if (batch.failed) {
+			scope += u"\n"_q + tr::lng_downloads_batch_failed(tr::now,
+				lt_result_count, count(batch.failed));
+		}
+		auto summary = tr::lng_downloads_account_activity(tr::now,
+			lt_result_count, count(view.transferring), lt_total, count(view.waiting));
+		if (mode || view.managed) {
+			const auto active = view.appSlots;
 			const auto cap = settings.managedDownloadLimit();
-			const auto usage = QString::number(active) + u" / "_q + QString::number(cap);
+			const auto usage = count(active) + u" / "_q + count(cap);
 			scope += u"\n"_q + tr::lng_downloads_queue_app_count(tr::now, lt_result_count, usage);
 			if (active > cap) {
-				scope += middle + StatusText(Status::Draining);
+				scope += u" · "_q + StatusText(Status::Draining);
 			}
-			summary = tr::lng_downloads_queue_account_count(tr::now, lt_result_count,
-				QString::number(manager.managedPermitCount(_account)))
-				+ middle + (!mode ? tr::lng_downloads_advanced_mode_off(tr::now)
-					: *mode == Storage::DownloadQueueMode::Manual ? tr::lng_downloads_advanced_mode_manual(tr::now)
-					: tr::lng_downloads_advanced_mode_auto(tr::now))
-				+ u"\n"_q + tr::lng_downloads_queue_count_queued(tr::now, lt_result_count, QString::number(queued))
-				+ middle + tr::lng_downloads_queue_count_held(tr::now, lt_result_count, QString::number(held))
-				+ middle + tr::lng_downloads_queue_count_paused(tr::now, lt_result_count, QString::number(managedPaused));
+			if (view.waitingForDc) {
+				summary += u"\n"_q + tr::lng_downloads_waiting_dc_count(tr::now,
+					lt_result_count, count(view.waitingForDc));
+			}
+			if (view.waitingWithSlot) {
+				summary += u"\n"_q + tr::lng_downloads_slots_waiting(tr::now,
+					lt_result_count, count(view.waitingWithSlot));
+			}
+			const auto middle = u" · "_q;
+			summary += u"\n"_q + (!mode ? tr::lng_downloads_advanced_mode_off(tr::now)
+				: *mode == Storage::DownloadQueueMode::Manual ? tr::lng_downloads_advanced_mode_manual(tr::now)
+				: tr::lng_downloads_advanced_mode_auto(tr::now))
+				+ middle + tr::lng_downloads_queue_count_held(tr::now, lt_result_count, count(view.held))
+				+ middle + tr::lng_downloads_queue_count_paused(tr::now, lt_result_count, count(view.paused));
 			const auto speedText = [](qint64 speed) {
 				return speed ? BandwidthLimitText(speed) : tr::lng_downloads_bandwidth_unmeasured(tr::now);
 			};
@@ -300,20 +290,16 @@ private:
 				lt_rate, speedText(manager.managedNetworkSpeed(_account)));
 		} else if (!settings.activation().enabled) {
 			summary = tr::lng_downloads_resumable_disabled(tr::now);
-		} else if (rate > 0) {
-			summary += middle + TransferRateText(rate);
 		}
 		const auto scopeChanged = (_scopeText != scope);
 		const auto summaryChanged = (_summaryText != summary);
 		if (scopeChanged) {
 			_scopeText = std::move(scope);
 			_scope->setText(_scopeText);
-			_scope->setToolTip(_scopeText);
 		}
 		if (summaryChanged) {
 			_summaryText = std::move(summary);
 			_summary->setText(_summaryText);
-			_summary->setToolTip(_summaryText);
 		}
 		auto relayout = scopeChanged || summaryChanged;
 		if (controls) {
@@ -325,8 +311,8 @@ private:
 					!Core::App().downloadManager().pendingBatchActive(_account));
 				relayout |= setButton(2, _second.data(), tr::lng_downloads_clear_selection(tr::now));
 			} else {
-				const auto pauses = int(eligible(Action::Pause, false).size());
-				const auto resumes = int(eligible(Action::Resume, false).size());
+				const auto pauses = view.pauseActions;
+				const auto resumes = view.resumeActions;
 				relayout |= setButton(1, _first.data(), CountLabel(tr::lng_downloads_pause_all(tr::now), pauses), pauses > 0);
 				relayout |= setButton(2, _second.data(), CountLabel(tr::lng_downloads_resume_all(tr::now), resumes), resumes > 0);
 			}

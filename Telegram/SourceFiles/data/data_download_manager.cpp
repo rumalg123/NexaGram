@@ -1638,6 +1638,7 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 		const auto notify = [=, &manager] {
 			auto content = Ui::DownloadBarContent();
 			auto single = (const DownloadObject*) nullptr;
+			auto ordinary = false;
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
 			for (const auto id : manager.loadingList()) {
 				if (id->hiddenByView) {
@@ -1653,9 +1654,18 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 					single = &id->object;
 				}
 				++content.count;
+				ordinary = ordinary || !pending;
 				content.done += id->done;
 				content.pending += bool(pending);
 				content.transferring += !id->done && (!pending || transferring);
+			}
+			if (showPending && content.pending && !ordinary) {
+				const auto summary = manager.pendingSummary();
+				content.pending = int(summary.batch.pending);
+				content.done = int(summary.batch.completed);
+				content.count = content.pending + content.done;
+				content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
+					lt_result_count, Lang::FormatCountDecimal(summary.batch.pending));
 			}
 			if (content.count == 1) {
 				const auto document = single->document;

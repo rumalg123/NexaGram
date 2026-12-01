@@ -1282,6 +1282,40 @@ void ExitAtQueuePublication(
 	std::_Exit(kAbruptExitCode);
 }
 
+void TestS9DownloadPresentation() {
+	using Status = Storage::DownloadStatus;
+	auto ledger = Storage::DownloadBatchLedger();
+	auto progress = Storage::DownloadBatchProgress(ledger);
+	progress.add(100, 100, Status::Finalizing);
+	progress.add(0, 100, Status::Paused);
+	Check(progress.percent() == 50 && !progress.successful(), "finalization belongs to pending work");
+	ledger.finish(100);
+	progress = Storage::DownloadBatchProgress(ledger);
+	progress.add(0, 100, Status::Paused);
+	Check(progress.percent() == 50 && progress.pending == 1, "retirement retains completed contribution");
+	progress.add(50, 100, Status::Interrupted);
+	Check(progress.bytes.written == 150 && progress.bytes.total == 300,
+		"new and resumed jobs update the same batch denominator");
+	progress.add(25, 100, Status::Failed);
+	Check(progress.failed == 1 && !progress.successful(), "unresolved failures cannot complete the batch");
+	progress.add(80, 100, Status::Cancelling);
+	Check(progress.bytes.written == 175 && progress.bytes.total == 400,
+		"cancellation removes the job contribution while cleanup remains pending");
+	ledger.finish(100);
+	progress = Storage::DownloadBatchProgress(ledger);
+	Check(progress.successful() && progress.percent() == 100, "success reaches 100 after the last retirement");
+	++ledger.cancelled;
+	Check(!Storage::DownloadBatchProgress(ledger).successful()
+		&& !Storage::DownloadBatchProgress({ .cancelled = 1 }).successful(),
+		"mixed and all-cancelled batches are not reported as successful");
+	const auto separator = u" · "_s;
+	Check(Storage::JoinDownloadContext(u"R G"_s, u"R G"_s, separator) == u"R G"_s
+		&& Storage::JoinDownloadContext({}, u"群"_s, separator) == u"群"_s
+		&& Storage::JoinDownloadContext(u"حساب"_s, u"群"_s, separator) == u"حساب · 群"_s
+		&& Storage::JoinDownloadContext({}, {}, separator).isEmpty(),
+		"metadata separator preserves distinct Unicode labels without duplicates");
+}
+
 void TestS9DownloadAdmission() {
 	using Outcome = Storage::DownloadAdmissionOutcome;
 	auto confirmation = Storage::DownloadConfirmation();
@@ -2573,6 +2607,10 @@ int main(int argc, char **argv) {
 		TestS9DownloadAdmission();
 		return ReportChecks();
 	}
+	if (args.size() == 2 && args[1] == u"--s9-presentation-only"_s) {
+		TestS9DownloadPresentation();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s3-benchmark"_s) {
 		BenchmarkS3();
 		return ReportChecks();
@@ -2669,6 +2707,7 @@ int main(int argc, char **argv) {
 	TestQueueTransactions(dir);
 	TestS8DownloadReorder(dir);
 	TestS9DownloadAdmission();
+	TestS9DownloadPresentation();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

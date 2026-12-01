@@ -142,7 +142,9 @@ void DownloadBar::refreshIcon() {
 void DownloadBar::refreshInfo(const DownloadBarProgress &progress) {
 	_info.setMarkedText(
 		st::downloadInfoStyle,
-		(_content.pending && !_content.transferring
+		(!_content.managedRemaining.isEmpty()
+			? Text::Link(_content.managedRemaining)
+			: _content.pending && !_content.transferring
 			? Text::Link(tr::lng_downloads_pending_tray(tr::now))
 			: progress.ready < progress.total
 			? tr::marked(

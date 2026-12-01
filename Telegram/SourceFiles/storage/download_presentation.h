@@ -16,6 +16,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -36,7 +37,7 @@ enum class DownloadStatus {
 	Queued, Held, StartupHeld, Draining, WaitingNetwork, WaitingRetry,
 	WaitingSource, WaitingCapacity, AdvancedDisabled, BandwidthLimited,
 	RefreshingReference,
-	WaitingStorage,
+	WaitingStorage, WaitingSlot,
 };
 
 enum class DownloadFilter { All, Active, Paused, Interrupted, Failed, Completed, Queued, Held, Blocked };
@@ -141,7 +142,7 @@ private:
 			|| status == Status::WaitingSource || status == Status::WaitingCapacity
 			|| status == Status::WaitingStorage
 			|| status == Status::AdvancedDisabled || status == Status::BandwidthLimited
-			|| status == Status::RefreshingReference;
+			|| status == Status::RefreshingReference || status == Status::WaitingSlot;
 	case DownloadFilter::Interrupted:
 		return status == Status::Interrupted || status == Status::Waiting;
 	case DownloadFilter::Failed:
@@ -203,8 +204,9 @@ struct DownloadByteTotals {
 
 	void add(qint64 ready, qint64 expected) {
 		if (expected > 0) {
-			written += std::clamp(ready, qint64(0), expected);
-			total += expected;
+			const auto limit = std::numeric_limits<qint64>::max();
+			written += std::min(std::clamp(ready, qint64(0), expected), limit - written);
+			total += std::min(expected, limit - total);
 		}
 	}
 
@@ -212,6 +214,59 @@ struct DownloadByteTotals {
 		return total ? int(100. * written / total) : 0;
 	}
 };
+
+struct DownloadBatchLedger {
+	qint64 completedBytes = 0;
+	qint64 completed = 0;
+	qint64 cancelled = 0;
+
+	void finish(qint64 size) {
+		auto bytes = DownloadByteTotals{ completedBytes, completedBytes };
+		bytes.add(size, size);
+		completedBytes = bytes.total;
+		++completed;
+	}
+};
+
+struct DownloadBatchProgress {
+	DownloadByteTotals bytes;
+	qint64 completed = 0;
+	qint64 cancelled = 0;
+	qint64 pending = 0;
+	qint64 failed = 0;
+
+	DownloadBatchProgress() = default;
+	explicit DownloadBatchProgress(DownloadBatchLedger ledger)
+	: bytes{ ledger.completedBytes, ledger.completedBytes }
+	, completed(ledger.completed)
+	, cancelled(ledger.cancelled) {
+	}
+
+	void add(qint64 ready, qint64 size, DownloadStatus status) {
+		++pending;
+		if (status != DownloadStatus::Cancelling) {
+			failed += MatchesDownloadFilter(status, DownloadFilter::Failed);
+			bytes.add(ready, size);
+		}
+	}
+
+	[[nodiscard]] int percent() const {
+		return std::min(bytes.percent(), pending ? 99 : 100);
+	}
+
+	[[nodiscard]] bool successful() const {
+		return completed && !cancelled && !pending;
+	}
+};
+
+[[nodiscard]] inline QString JoinDownloadContext(
+		const QString &first,
+		const QString &second,
+		const QString &separator) {
+	return first.isEmpty() ? second
+		: second.isEmpty() || first == second ? first
+		: first + separator + second;
+}
 
 class DownloadRate final {
 public:

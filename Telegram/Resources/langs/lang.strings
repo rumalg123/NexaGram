@@ -5996,6 +5996,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_retry_status" = "Waiting to retry";
 "lng_downloads_source_status" = "Waiting for source";
 "lng_downloads_capacity_status" = "Waiting for data center capacity";
+"lng_downloads_slot_status" = "Waiting for an app-wide download slot";
+"lng_downloads_metadata_separator" = " · ";
+"lng_downloads_batch_bytes" = "Downloaded: {size} · {result_count}";
+"lng_downloads_batch_remaining" = "Remaining to download: {size}";
+"lng_downloads_batch_success" = "Batch complete";
+"lng_downloads_batch_cancelled" = "Cancelled in this batch: {result_count}";
+"lng_downloads_batch_failed" = "Unresolved failures: {result_count}";
+"lng_downloads_account_activity" = "This account: {result_count} transferring · {total} waiting";
+"lng_downloads_slots_waiting" = "Waiting while holding a slot: {result_count}";
+"lng_downloads_waiting_dc_count" = "Waiting for data center capacity: {result_count}";
+"lng_downloads_sidebar_remaining" = "Files remaining: {result_count}";
 "lng_downloads_advanced_off_status" = "Advanced Download Manager is off";
 "lng_downloads_filter_blocked" = "Waiting or blocked";
 "lng_downloads_add_queue" = "Add to Download Queue";
@@ -6012,7 +6023,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_move_down" = "Move Down";
 "lng_downloads_move_first" = "Move to First in Priority Band";
 "lng_downloads_move_last" = "Move to Last in Priority Band";
-"lng_downloads_queue_position" = "Queue position {position}";
+"lng_downloads_queue_position" = "Saved queue order {position}";
 "lng_downloads_queue_conflict" = "This file or destination already belongs to a download. Open Downloads or choose an unused filename.";
 "lng_downloads_queue_full" = "This account can keep up to 64 pending downloads.";
 "lng_downloads_queue_invalid" = "This file or destination is no longer eligible for that action.";

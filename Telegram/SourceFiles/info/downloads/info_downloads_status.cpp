@@ -19,7 +19,7 @@ PendingRowText PendingPresentation(
 		const Data::PendingDownloadView &view,
 		bool compact) {
 	using Status = Storage::DownloadStatus;
-	const auto middle = u" · "_q;
+	const auto middle = tr::lng_downloads_metadata_separator(tr::now);
 	const auto &progress = view.transfer;
 	auto result = PendingRowText();
 	result.status = StatusText(progress.status);
@@ -58,10 +58,7 @@ PendingRowText PendingPresentation(
 				tr::now, lt_duration, Ui::FormatDurationText(*seconds));
 		}
 	}
-	result.context = view.accountName;
-	if (!view.sourceName.isEmpty()) {
-		result.context += middle + view.sourceName;
-	}
+	result.context = Storage::JoinDownloadContext(view.accountName, view.sourceName, middle);
 	if (view.queue) {
 		using Priority = Storage::DownloadQueuePriority;
 		const auto priority = view.queue->priority;
@@ -70,7 +67,7 @@ PendingRowText PendingPresentation(
 			: (priority == Priority::Low)
 			? tr::lng_downloads_priority_low(tr::now)
 			: tr::lng_downloads_priority_normal(tr::now);
-		if (!view.managedPermit && view.queueEditable) {
+		if (view.canReorder && view.queue->disposition == Storage::DownloadQueueDisposition::Ready) {
 			result.queue += middle + tr::lng_downloads_queue_position(tr::now,
 				lt_position, Lang::FormatCountDecimal(view.queue->order));
 		}
@@ -125,6 +122,7 @@ QString StatusText(Storage::DownloadStatus status) {
 	case Status::RefreshingReference: return tr::lng_downloads_refreshing_reference(tr::now);
 	case Status::WaitingSource: return tr::lng_downloads_source_status(tr::now);
 	case Status::WaitingCapacity: return tr::lng_downloads_capacity_status(tr::now);
+	case Status::WaitingSlot: return tr::lng_downloads_slot_status(tr::now);
 	case Status::AdvancedDisabled: return tr::lng_downloads_advanced_off_status(tr::now);
 	}
 	return {};

@@ -28,6 +28,7 @@ struct DownloadBarContent {
 	int done = 0;
 	int pending = 0;
 	int transferring = 0;
+	QString managedRemaining;
 };
 
 class DownloadBar final {
