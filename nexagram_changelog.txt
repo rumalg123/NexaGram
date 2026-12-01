@@ -1,4 +1,16 @@
-1.0.3.beta
+1.0.4.beta (01.12.26)
+
+- Improve Windows download recovery by keeping the previous verified checkpoint available if an update to the checkpoint is interrupted.
+- Share download capacity more consistently between managed downloads, ordinary file transfers, and playback. Recheck access to the source before continuing or publishing a managed download.
+- Preserve known Telegram waits across dialogs and, when they can be saved locally, across restarts. Bulk removal stops when Telegram requires a wait and needs fresh confirmation to continue.
+- Reduce repeated work in the Download Manager and speed up whole-chat filename searches with sparse matches.
+- Make Downloads easier to read in narrow windows. Show one progress percentage per row and keep the full filename and status available from the row menu.
+- Use native Telegram styles and theme colors for chat-status filters and badges. Wrap the filter bar and Downloads actions as space changes.
+- Align mouse and keyboard reordering with queue eligibility. Hide the reorder handle when a Telegram wait blocks the move.
+- Keep partial Smart Select matches available after a failed scan, preserve newer selections after forwarding, and distinguish confirmed and uncertain results in bulk removal.
+- Keep newer verified update information available if saving it fails, and recheck staged updates before installation.
+
+1.0.3.beta (30.11.26)
 
 - Add the opt-in Advanced Download Manager with simultaneous downloads and a persistent queue. Configure up to eight active downloads across accounts, subject to Telegram and storage limits.
 - Use Automatic or Manual queue mode, add files in bulk with Smart Select, and choose Download Now for the next eligible slot.
