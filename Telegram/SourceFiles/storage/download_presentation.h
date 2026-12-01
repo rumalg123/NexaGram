@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #pragma once
 
+#include "storage/download_policy.h"
+
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringView>
@@ -52,6 +54,16 @@ enum class DownloadSaveRoute { Native, Queue, Refused };
 	}
 	return (enabled && eligible) ? DownloadSaveRoute::Queue
 		: requireQueue ? DownloadSaveRoute::Refused : DownloadSaveRoute::Native;
+}
+
+[[nodiscard]] constexpr bool AllowsDownloadReorder(
+		DownloadStatus status,
+		std::optional<DownloadQueueMode> mode,
+		bool editable,
+		bool queued) {
+	return mode.has_value() && editable && queued
+		&& status != DownloadStatus::Verifying
+		&& status != DownloadStatus::WaitingSource;
 }
 
 [[nodiscard]] inline bool MoveDownloadToTargetRank(

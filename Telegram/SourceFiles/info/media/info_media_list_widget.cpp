@@ -1445,7 +1445,8 @@ void ListWidget::paintEvent(QPaintEvent *e) {
 			const auto row = itemGeometryByIndex(_reorderState.index);
 			const auto handle = _reorderState.section->downloadReorderHandle(
 				row, outerWidth);
-			if (!handle.isEmpty()) {
+			if (!handle.isEmpty() && context.downloadReorderFilter
+				&& (*context.downloadReorderFilter)(_reorderState.item->getItem())) {
 				st::stickersReorderIcon.paintInCenter(p, handle.translated(-row.topLeft()));
 			}
 		} else if (isOneColumn) {

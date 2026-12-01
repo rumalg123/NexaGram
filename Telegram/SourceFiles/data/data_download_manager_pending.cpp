@@ -692,12 +692,6 @@ int DownloadManager::authorizeManagedStartup(uint64 account) {
 	return count;
 }
 
-bool CanReorderQueuedDownload(const PendingDownloadView &view) {
-	return view.queue && view.queueEditable && !view.managedPermit
-		&& view.transfer.status != Storage::DownloadStatus::Verifying
-		&& view.transfer.status != Storage::DownloadStatus::WaitingSource;
-}
-
 QueueResult DownloadManager::moveQueuedDownloadTo(
 		const Storage::PendingDownloadId &from,
 		const Storage::PendingDownloadId &to) {
@@ -706,27 +700,20 @@ QueueResult DownloadManager::moveQueuedDownloadTo(
 	}
 	const auto sourceView = pendingView(from);
 	const auto targetView = pendingView(to);
-	if (!sourceView || !targetView || !CanReorderQueuedDownload(*sourceView)
-		|| !CanReorderQueuedDownload(*targetView)) {
+	if (!sourceView || !targetView || !sourceView->canReorder
+		|| !targetView->canReorder
+		|| sourceView->queue->priority != targetView->queue->priority) {
 		return QueueResult::Invalid;
 	}
-	const auto views = queuedDownloads(from.account);
-	const auto source = ranges::find(views, from, &QueuedDownload::id);
-	const auto target = ranges::find(views, to, &QueuedDownload::id);
-	if (source == end(views) || target == end(views)
-		|| source->queue.priority != target->queue.priority
-		|| source->admission != DownloadAdmissionState::Queued
-		|| target->admission != DownloadAdmissionState::Queued) {
-		return QueueResult::Invalid;
-	}
+	const auto priority = sourceView->queue->priority;
 	auto order = std::vector<QUuid>();
-	for (const auto &job : views) {
-		if (job.queue.priority == source->queue.priority) {
+	for (const auto &job : queuedDownloads(from.account)) {
+		if (job.queue.priority == priority) {
 			order.push_back(job.id.job);
 		}
 	}
 	return Storage::MoveDownloadToTargetRank(order, from.job, to.job)
-		? reorderQueuedDownloads(from.account, source->queue.priority, order)
+		? reorderQueuedDownloads(from.account, priority, order)
 		: QueueResult::Invalid;
 }
 
@@ -1031,7 +1018,7 @@ QueueResult DownloadManager::moveQueuedDownload(
 	const auto view = pendingView(id);
 	if (!view || !view->queue) {
 		return QueueResult::NotFound;
-	} else if (!CanReorderQueuedDownload(*view)) {
+	} else if (!view->canReorder) {
 		return QueueResult::Invalid;
 	}
 	const auto forward = (move == DownloadQueueMove::Down || move == DownloadQueueMove::Last);
@@ -1040,13 +1027,12 @@ QueueResult DownloadManager::moveQueuedDownload(
 	auto target = Storage::PendingDownloadId();
 	for (const auto &candidate : queue) {
 		if (candidate.queue.priority != view->queue->priority
-			|| candidate.admission != DownloadAdmissionState::Queued
 			|| candidate.queue.order == view->queue->order
 			|| (candidate.queue.order > view->queue->order) != forward) {
 			continue;
 		}
 		const auto other = pendingView(candidate.id);
-		if (!other || !CanReorderQueuedDownload(*other)) {
+		if (!other || !other->canReorder) {
 			continue;
 		}
 		if (target.job.isNull() || forward == farthest) {
@@ -1279,7 +1265,8 @@ PendingDownloadView DownloadManager::makePendingView(
 	}
 	const auto status = result.transfer.status;
 	if (job.queue) {
-		const auto enabled = Core::App().downloadSettings().advancedQueueMode().has_value();
+		const auto mode = Core::App().downloadSettings().advancedQueueMode();
+		const auto enabled = mode.has_value();
 		const auto terminal = job.state == State::Cancelling || job.state == State::Finalizing;
 		const auto running = runtime.active && runtime.active->persistentDownloadId() == job.file.id
 			&& runtime.active->canPauseDownload();
@@ -1335,6 +1322,13 @@ PendingDownloadView DownloadManager::makePendingView(
 			&& runtime.storageIssue != Storage::DownloadStorageIssue::None) {
 			result.transfer.status = Status::WaitingStorage;
 		}
+		result.canReorder = !_pendingQuitting && pendingRegistryWritable(session)
+			&& !runtime.managedPermit
+			&& Storage::AllowsDownloadReorder(
+				result.transfer.status,
+				mode,
+				result.queueEditable,
+				managedAdmission(session, job, runtime) == DownloadAdmissionState::Queued);
 		result.canPause = !terminal && running;
 		result.canResume = enabled && !terminal && !runtime.managedPermit && job.state != State::Unavailable
 			&& (result.startupHeld || result.transfer.status == Status::Failed
@@ -1438,6 +1432,7 @@ void DownloadManager::flushPendingViews() {
 	auto transitioned = base::take(_pendingViewsDirty);
 	auto hasRate = false;
 	auto observingManaged = false;
+	const auto now = crl::now();
 	for (auto &[session, data] : _sessions) {
 		for (auto &[id, runtime] : data.pendingRuntime) {
 			const auto view = runtime.active
@@ -1447,7 +1442,13 @@ void DownloadManager::flushPendingViews() {
 			auto dirty = base::take(runtime.rowDirty);
 			if (runtime.row) {
 				const auto job = findPending(session, id);
+				const auto retrying = job && job->queue && runtime.managedRetryAt > now;
+				if (std::exchange(runtime.observingManagedRetry, retrying) != retrying) {
+					dirty = transitioned = true;
+				}
+				observingManaged = observingManaged || retrying;
 				if (job && job->queue && (runtime.managedPermit
+					|| retrying
 					|| session->downloader().managedRetryUntil(job->document)
 					|| runtime.lastManagedStatus == Storage::DownloadStatus::WaitingRetry)) {
 					const auto pending = makePendingView(session, *job, runtime);

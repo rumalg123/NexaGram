@@ -228,15 +228,14 @@ void AddManagedDownloadActions(
 			}), (action == Action::Cancel) ? &st::menuIconCancel : &st::menuIconDownload);
 		}
 	}
-	if (enabled && Data::CanReorderQueuedDownload(*view)) {
+	if (view->canReorder) {
 		const auto &manager = Core::App().downloadManager();
 		const auto band = view->queue->priority;
 		const auto queue = manager.queuedDownloads(id.account);
 		const auto canTarget = [&](const auto &job) {
-			if (job.id != id && job.queue.priority == band
-				&& job.admission == Data::DownloadAdmissionState::Queued) {
+			if (job.id != id && job.queue.priority == band) {
 				const auto target = manager.pendingView(job.id);
-				return target && Data::CanReorderQueuedDownload(*target);
+				return target && target->canReorder;
 			}
 			return false;
 		};

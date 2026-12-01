@@ -102,6 +102,7 @@ struct PendingDownloadView {
 	bool startupHeld = false;
 	bool confirmStorage = false;
 	bool queueEditable = false;
+	bool canReorder = false;
 
 	[[nodiscard]] bool allows(Storage::DownloadAction action) const {
 		switch (action) {
@@ -114,7 +115,6 @@ struct PendingDownloadView {
 };
 
 using ManagedQueueAction = Storage::ManagedQueueAction;
-[[nodiscard]] bool CanReorderQueuedDownload(const PendingDownloadView &view);
 [[nodiscard]] bool AllowsManagedQueueAction(
 	const PendingDownloadView &view, ManagedQueueAction action, bool enabled);
 
@@ -340,6 +340,7 @@ private:
 		crl::time managedEligibleSince = 0;
 		crl::time managedRetryAt = 0;
 		quint64 managedNow = 0;
+		bool observingManagedRetry = false;
 		std::optional<Storage::DownloadStatus> lastManagedStatus;
 		Storage::DownloadStorageObservation storage;
 		Storage::DownloadVolumeLocation storageAnchor;

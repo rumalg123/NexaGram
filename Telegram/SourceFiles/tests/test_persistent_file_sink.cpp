@@ -1282,6 +1282,61 @@ void ExitAtQueuePublication(
 	std::_Exit(kAbruptExitCode);
 }
 
+void TestS8DownloadReorder(const QTemporaryDir &dir) {
+	using Status = Storage::DownloadStatus;
+	using Mode = Storage::DownloadQueueMode;
+	using Priority = Storage::DownloadQueuePriority;
+	using Storage::AllowsDownloadReorder;
+	for (const auto mode : { Mode::Automatic, Mode::Manual }) {
+		Check(AllowsDownloadReorder(Status::Queued, mode, true, true),
+			"editable queued row in either enabled mode");
+	}
+	Check(AllowsDownloadReorder(Status::Paused, Mode::Manual, true, true),
+		"paused disposition preserves existing reorder eligibility");
+	Check(!AllowsDownloadReorder(Status::WaitingRetry, Mode::Manual, true, false),
+		"retry-blocked download cannot be a reorder source or target");
+	Check(AllowsDownloadReorder(Status::WaitingRetry, Mode::Manual, true, true),
+		"a displayed wait alone cannot override queued admission");
+	Check(!AllowsDownloadReorder(Status::Downloading, Mode::Automatic, true, false),
+		"active download cannot be reordered");
+	Check(!AllowsDownloadReorder(Status::Verifying, Mode::Manual, true, true)
+		&& !AllowsDownloadReorder(Status::WaitingSource, Mode::Manual, true, true)
+		&& !AllowsDownloadReorder(Status::Queued, Mode::Manual, false, true)
+		&& !AllowsDownloadReorder(Status::Queued, std::nullopt, true, true),
+		"verifying, missing source, readonly and disabled rows cannot be reordered");
+	Check(AllowsDownloadReorder(Status::Queued, Mode::Manual, true, true)
+		&& !AllowsDownloadReorder(Status::WaitingRetry, Mode::Manual, true, false)
+		&& AllowsDownloadReorder(Status::Queued, Mode::Manual, true, true),
+		"eligibility follows live admission before, during and after a retry");
+
+	auto first = QueueFixture(dir, 122);
+	auto second = QueueFixture(dir, 123);
+	auto otherBand = QueueFixture(dir, 124);
+	first.queue = second.queue = Storage::PendingDownloadQueue{ .deferred = true };
+	otherBand.queue = Storage::PendingDownloadQueue{
+		.priority = Priority::High,
+		.deferred = true,
+	};
+	auto jobs = Storage::PendingDownloadList();
+	Check(Storage::AppendPendingDownloadQueue(jobs, { first, second, otherBand })
+		== Storage::DownloadQueueResult::Applied, "seed two priority bands");
+	auto order = std::vector{ first.file.id, second.file.id };
+	const auto before = Storage::SerializePendingDownloads(333, jobs);
+	Check(!Storage::MoveDownloadToTargetRank(order, first.file.id, otherBand.file.id)
+		&& !Storage::MoveDownloadToTargetRank(order, QUuid::createUuid(), second.file.id)
+		&& order == std::vector{ first.file.id, second.file.id },
+		"cross-band target and stale captured source cannot produce new ranks");
+	Check(!Storage::ReorderPendingDownloadQueue(jobs, Priority::Normal,
+		{ first.file.id, otherBand.file.id })
+		&& Storage::SerializePendingDownloads(333, jobs) == before,
+		"invalid band membership leaves the registry snapshot intact");
+	Check(Storage::MoveDownloadToTargetRank(order, first.file.id, second.file.id)
+		&& Storage::ReorderPendingDownloadQueue(jobs, Priority::Normal, order)
+		&& jobs[0].queue->order == 2 && jobs[1].queue->order == 1
+		&& jobs[2].queue->order == 3,
+		"valid same-band move changes only the intended ranks");
+}
+
 void TestQueueTransactions(const QTemporaryDir &dir) {
 	using State = Storage::PendingDownloadState;
 	using Disposition = Storage::DownloadQueueDisposition;
@@ -2505,6 +2560,10 @@ int main(int argc, char **argv) {
 	const auto dir = QTemporaryDir(QDir(QFileInfo(QDir::tempPath()).canonicalFilePath())
 		.filePath(u"64gram-sink-XXXXXX"_s));
 	Check(dir.isValid(), "temporary directory");
+	if (args.size() == 2 && args[1] == u"--s8-reorder-only"_s) {
+		TestS8DownloadReorder(dir);
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s2-requests-only"_s) {
 		TestMandatoryWaitRecovery();
 		TestLegacyMandatoryWaitMigration();
@@ -2563,6 +2622,7 @@ int main(int argc, char **argv) {
 	TestQueueRegistry(dir);
 	TestQueueOperations(dir);
 	TestQueueTransactions(dir);
+	TestS8DownloadReorder(dir);
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

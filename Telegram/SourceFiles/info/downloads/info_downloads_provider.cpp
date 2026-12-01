@@ -134,17 +134,19 @@ bool Provider::canReorder(const HistoryItem *item) const {
 	auto &manager = Core::App().downloadManager();
 	const auto view = manager.pendingView(manager.pendingIdForRow(item));
 	return view && view->id.account == _controller->session().uniqueId()
-		&& Data::CanReorderQueuedDownload(*view);
+		&& view->canReorder;
 }
 
 bool Provider::canDrop(HistoryItem *from, HistoryItem *to) const {
-	if (!canReorder(from) || !canReorder(to)) {
+	if (!from || !to || from == to || !canDragQueue()) {
 		return false;
 	}
-	auto &manager = Core::App().downloadManager();
+	const auto &manager = Core::App().downloadManager();
 	const auto first = manager.pendingView(manager.pendingIdForRow(from));
 	const auto second = manager.pendingView(manager.pendingIdForRow(to));
-	return first && second && first->id.account == second->id.account
+	return first && second && first->canReorder && second->canReorder
+		&& first->id.account == _controller->session().uniqueId()
+		&& first->id.account == second->id.account
 		&& first->queue->priority == second->queue->priority;
 }
 

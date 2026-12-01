@@ -2,6 +2,8 @@
 
 S8-A completed the cumulative source review, standalone regression pass and full-client test preparation. S1 through S7 remain conditionally accepted. Application compilation, runtime and visual acceptance, assistive technology, and real installation validation remain pending. Linux and macOS public distribution remain blocked. Stable release approval is pending.
 
+The maintainer accepted the S8-A evidence and authorized the S8A-01 correction. The focused source and standalone verification is recorded below. Overall S8 acceptance remains open.
+
 ## Reviewed revision and ancestry
 
 `stabilization/s8-combined-regression` starts at the approved S7 commit `2a8a3de7d3aedf3fb548ae13c32a974a0a135222`. The S7 review started on `stabilization/s7-interaction-accessibility` at `23482d1c1f31b657413ff87e1d50de29521918f0`. Both working and staged diff checks included the new S7 files before the commit. The complete linear ancestry above audited dev `8bf369cfadf2713080d10576a0646f97983a8a2f` is below.
@@ -26,7 +28,7 @@ The cumulative diff has 90 files, 4,747 insertions and 1,060 deletions. Review f
 | S1 ownership + S3 performance | `PersistentFileSink::checkpoint` and recovery, `ObserveDownloadStorage`, stage seeding and capacity credit | Storage accounting remains distinct from authenticated range verification. The optimization does not skip revalidation of the stage identity, sidecar authentication, flush or final publication. Check previous-sidecar restart, replaced volumes, held state and multiple simultaneous recoveries. |
 | S2 admission + S3 payload indexing | `DownloadManagerMtproto::updateDocumentPayloadTasks`, `nativeCapacity`, `managedCapacity` and payload issue/settlement | The active index tracks tasks as their payload occupancy transitions. Logical and routed DC checks remain at admission and dispatch. Draining and native/managed ownership still govern replay, cancellation and route changes. Shared playback fairness and actual dynamic configuration changes need runtime evidence. |
 | S2 waits + S3/S7 Smart Select | `reserveSmartSelectScan`, `rememberMandatoryWait`, `SmartSelectionBox` page slices and cancellation | The profile lease serializes whole-chat scans. Bounded processing and partial results do not mint another lease or clear the wait on closing. A single regex evaluation or page preparation can exceed the intended GUI slice. Test late results, cancellation and restart with controllable RPC replies. |
-| S2 authorization + S7 Downloads | `managedSourceCurrent`, selected stable IDs, `moveQueuedDownloadTo`, progress refresh and cancellation | Mutation and cancellation re-resolve account and job. Authorization and tombstone settlement stay in the existing backend. Search, focus and scrolling are presentation inputs. See S8A-01 for a reorder affordance that overstates backend availability. |
+| S2 authorization + S7 Downloads | `managedSourceCurrent`, selected stable IDs, `moveQueuedDownloadTo`, progress refresh and cancellation | Mutation and cancellation re-resolve account and job. Authorization and tombstone settlement stay in the existing backend. Search, focus and scrolling are presentation inputs. S8A-01 now shares the queue's reorder eligibility with the UI. |
 | S2 moderation + S7 confirmation | `Api::ChatParticipants` bulk preflight, mandatory-wait persistence, stop and completion callbacks, filtered peer menus | Explicit confirmation still precedes dispatch. Current target permissions are checked, one applicable request is outstanding, and Stop Remaining prevents further dispatch. A transmitted request can still complete and an uncertain outcome remains separate. Verify with a controlled batch that fails or receives a wait. |
 | S3 progress + S5/S6 Downloads | `ManagementBar::refresh`, Downloads status formatting, shared document paint and reflow | Same-value guards retain coalescing. Header reflow follows changed scope, summary or labels. Provider and paint have one Downloads percentage path. Confirm update cadence, visible details, row stability and focus under sustained progress. |
 | S4 trust + lifecycle | `RefreshForkUpdateTrust`, checked local manifest storage, updater staging and `Platform::PrepareProtectedUpdate` | In-memory trust stays newer on failed persistence. Staging and installation handoffs revalidate at their own boundaries. Standalone verification covered signed fixtures. Portable restart, protected UAC and fully lost trust evidence still have the limits in the S4 report. |
@@ -36,7 +38,9 @@ The cumulative diff has 90 files, 4,747 insertions and 1,060 deletions. Review f
 
 **S8A-01, P2, confirmed remaining integration defect in S2/S7.** `Provider::canReorder` and `canDrop` in `info_downloads_provider.cpp` use `Data::CanReorderQueuedDownload`. In `data_download_manager_pending.cpp`, `pendingView` can produce an editable, permit-free `WaitingRetry` job that the UI predicate admits. `managedAdmission` maps a future `managedRetryAt` to `Blocked` and `moveQueuedDownloadTo` requires `Queued` at both ends. A retry-blocked row in the unfiltered queue may show a reorder affordance or qualify for preview, then reject a valid-looking gesture. The backend rejects it before writing ranks. This is a source-confirmed mismatch with no claim of a new S7 regression or rendered reproduction.
 
-Reproduce with two equal-priority jobs in All, one permit-free with an active controlled mandatory wait, then try drag, row keyboard menu and keyboard reorder. Compare the eligibility shown and registry ranks before and after. For S8-C review, use the existing per-job admission determination for the presentation gate and revalidate it at mutation. Cover blocked source and target, the wait expiring mid-gesture, stale identity, and unchanged ranks on rejection. This does not block compilation or runtime testing. Review the P2 disposition before release. No other new confirmed regression was established.
+**Correction.** `makePendingView` derives `canReorder` from the existing `managedAdmission` decision, queue editability, enabled mode, and the writable registry. `Storage::AllowsDownloadReorder` keeps the previous Verifying and Waiting Source gates. The handle and drag preview use the same predicate as hit testing. Drop candidates, Alt-key moves, and mouse/keyboard/assistive activation of row menu actions use the current view. Both mutation entry points resolve stable IDs and recheck the shared decision before changing ranks. Targets still have to share the priority band and account. The S6 mirrored gutter and the S7 captured-ID check are unchanged.
+
+The row's visible text is separate from admission. A Paused or Manual-mode row can still reorder when its admission is Queued, and a displayed transport wait alone does not override that admission decision. When the per-job retry deadline changes the admission predicate, the existing coalesced view refresh repaints the handle and invalidates the old drag view. No retry deadline, request dispatch, or priority semantics changed. A menu already open during a transition still goes through mutation-time validation. Actual mouse, keyboard, RTL and assistive-technology behavior is pending in DL-05.
 
 **Risks for runtime verification.** A filesystem publication already in flight can outlast authorization invalidation or a shutdown timer. A stalled destination can delay unrelated recovery work. Production playback can expose queue draining or replay latency absent from occupancy fixtures. A storage failure before the first durable cooldown snapshot can leave no recoverable duration after process loss. S3 still has dense-match overhead and GUI work during native page preparation and some matching. Expiration retains S4's existing aggregate policy. Complete loss of local trust evidence cannot reconstruct an observed revocation. See the [issue register](nexagram-stabilization-issue-register.md) for dispositions.
 
@@ -121,37 +125,87 @@ The original 22 checksums matched at S8. Each workload uses three warmups and 31
 
 Operation counts agree with S3. Dense matching retains its measured overhead. The 100,000-name no-match test took longer for both variants than in S3. One Debug run establishes neither causation nor an application-level regression. Preserve both timings and repeat on an otherwise idle equivalent host if they drive an acceptance decision. [S3 method and full baseline](advanced-download-manager-performance-validation.md#s3-focused-performance-validation)
 
-## Maintainer build handoff
+### Regression rerun after the S8A-01 correction
 
-Use the Windows x64 Visual Studio tools matching the configured `out` and S7 commit above, plus the uncommitted S8 test overlay if running the smoke. Debug already includes `-testagent`. `DESKTOP_APP_TEST_APPS` and `TDESKTOP_RELEASE_TEST_HARNESS` can stay Off. In one Debug build, the overlay smoke and ordinary runtime checks can share the executable. The audit used the checked-out harness, including its session gate, typed widget inspection, input, capture and controlled RPC helpers. [Repository harness guide](../Telegram/SourceFiles/test/README.md) · [Launch requirements](../Telegram/SourceFiles/test/docs/launch.md) · [Checked-in overlay pattern](../Telegram/SourceFiles/test/docs/overlay-example.md)
+`TestS8DownloadReorder` invokes the production eligibility helper in both modes, from queued to blocked and back. It includes paused, active, disabled, verifying and missing-source states. Its rank checks use the production rank move and registry reorder implementations. They cover stale identities, priority-band rejection with identical registry bytes, and a valid same-band change. Existing native button and RTL geometry contracts ran again. Standalone fixtures cannot drive the live Downloads widget or establish Windows Narrator or NVDA behavior. DL-05 and V3 cover those paths.
 
 ```powershell
-git rev-parse HEAD
-git diff --exit-code HEAD -- Telegram/SourceFiles/test/test_scenario.cpp
-# Proceed only if the prior command returned 0.
-Copy-Item docs/fixtures/nexagram-s8-smoke-overlay.cpp Telegram/SourceFiles/test/test_scenario.cpp
+cmake --build out --config Debug --target test_persistent_file_sink test_bulk_member_policy test_text_contracts
+$sink = '.\out\test_persistent_file_sink\Debug\test_persistent_file_sink.exe'
+& $sink --s8-reorder-only
+& $sink --s1-integrity-only
+& $sink --m6-recovery-only
+& $sink --m7-storage-only
+& $sink --s2-requests-only
+& $sink --s3-performance-only
+& $sink
+& .\out\test_bulk_member_policy\Debug\test_bulk_member_policy.exe
+& .\out\test_text_contracts\Debug\test_text_contracts.exe
+```
+
+| Run | Passed | Failed | Skipped | Exit |
+| --- | ---: | ---: | --- | ---: |
+| Standalone build for the three targets | — | — | — | 0 |
+| S8A-01 focused | 13 | 0 | 0 | 0 |
+| S1 integrity | 97 | 0 | 0 | 0 |
+| M6 recovery | 159 | 0 | 0 | 0 |
+| M7 storage | 122 | 0 | 0 | 0 |
+| S2 requests | 253 | 0 | 0 | 0 |
+| S3 performance policy | 35 | 0 | 0 | 0 |
+| Full persistent-file-sink | 1,833 | 0 | 1 directory-symlink fixture, Windows error 1314 | 0 |
+| Full bulk member policy | 23 | 0 | 0 | 0 |
+| Offscreen text and interaction | 31 | 0 | 0 | 0 |
+
+The focused checks are also in the full sink suite. Their count includes the previously existing temporary-directory check. Build and execution logs are local under `out/s8-reorder-evidence`. The correction left style, language, updater, and benchmark resources unchanged, so the corresponding S8-A evidence above still applies.
+
+## Maintainer build handoff
+
+Use the tip of `stabilization/s8-combined-regression`, the commit titled `fix(ui): align download reorder affordance with queue eligibility`. Run from the repository root in the Windows x64 Visual Studio tools environment matching the configured `out`. Use Debug with the existing settings. `DESKTOP_APP_TEST_APPS`, `TDESKTOP_RELEASE_TEST_HARNESS` and `TDESKTOP_BUILD_UPDATE_TESTS` stay Off. Debug already includes `-testagent`. The smoke overlay must be copied into the compiled scenario slot before building. One Debug build then supplies both the automated smoke and ordinary launches. The generated project identifies target `Telegram` and output `out/Debug/NexaGram.exe`. [Repository harness guide](../Telegram/SourceFiles/test/README.md) · [Launch requirements](../Telegram/SourceFiles/test/docs/launch.md) · [Checked-in overlay pattern](../Telegram/SourceFiles/test/docs/overlay-example.md)
+
+```powershell
+$slot = 'Telegram/SourceFiles/test/test_scenario.cpp'
+git log -2 --format='%H %s'
+git diff --quiet HEAD -- $slot
+if ($LASTEXITCODE -ne 0) { throw 'Scenario slot has local edits' }
+Copy-Item docs/fixtures/nexagram-s8-smoke-overlay.cpp $slot -ErrorAction Stop
 try {
     cmake --build out --config Debug --target Telegram
     if ($LASTEXITCODE -ne 0) { throw 'Full client build failed' }
 } finally {
-    git restore --worktree -- Telegram/SourceFiles/test/test_scenario.cpp
+    git restore --worktree -- $slot
+}
+$exe = (Resolve-Path '.\out\Debug\NexaGram.exe' -ErrorAction Stop).Path
+```
+
+The restore step removes the overlay from the working tree. The built executable still contains the smoke, which runs only with `-testagent`. Keep the client's normal update and harness configuration intact. Use a fresh profile root under `out` and a run-specific evidence directory. Close other clients before setting up the test profile. On the fresh intro screen, type the existing `testmode` code with focus outside text inputs, then verify the Test environment before signing in. When using a prepared disposable profile with the Accounts list, the Debug Add Account context menu also offers Test Server. The harness needs an authenticated Test environment account already active at launch. In Settings → Advanced, enable Resumable Downloads and restart the same isolated profile, then enable Advanced Download Manager. Keep Downloads empty, leave the normal chat list visible and exit. Use a separate isolated profile for ordinary runtime checks that need different data. The setup launch uses `-noupdate` to skip applying a staged update, and the harness suppresses the background checker as well.
+
+```powershell
+$profile = Join-Path (Resolve-Path out) ('s8-profile-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $profile | Out-Null
+$profileArgs = "-workdir `"$profile`" -noupdate"
+Start-Process -FilePath $exe -ArgumentList $profileArgs -Wait
+# Repeat the previous command with this same $profileArgs if setup requires a restart.
+```
+
+After setup, run the following in the same PowerShell session.
+
+```powershell
+$evidence = Join-Path (Resolve-Path out) ('s8-client-' + [guid]::NewGuid().ToString('N'))
+$savedEvidence = $env:TDESKTOP_TEST_EVIDENCE_DIR
+$savedScale = $env:TDESKTOP_TEST_SCALE
+try {
+    $env:TDESKTOP_TEST_EVIDENCE_DIR = $evidence
+    $env:TDESKTOP_TEST_SCALE = '125'
+    $run = Start-Process -FilePath $exe -ArgumentList "$profileArgs -testagent" -Wait -PassThru
+    "Process exit: $($run.ExitCode)"
+    Select-String -LiteralPath (Join-Path $evidence 'test_log.txt') -Pattern 'TEST_RESULT|SCENARIO_RESULT|TEST_COMPLETE|SCREENSHOT'
+} finally {
+    $env:TDESKTOP_TEST_EVIDENCE_DIR = $savedEvidence
+    $env:TDESKTOP_TEST_SCALE = $savedScale
 }
 ```
 
-Use a fresh profile root under `out/s8-profile` and a run-specific evidence directory. Prepare the disposable profile using the ordinary Debug client with `-workdir` and no `-testagent`. Right-click Add Account in the Accounts list and choose Test Server. The harness needs an authenticated Test environment account already active at launch. In Settings → Advanced, enable Resumable Downloads and restart the same profile, then enable Advanced Download Manager. Keep Downloads empty, leave the normal chat list visible and exit. Use another isolated profile for non-harness checks requiring a different account environment. Do not copy a personal profile or publish screenshots from it. The ordinary setup launch uses `-noupdate` to skip applying a staged update, while the harness additionally suppresses the checker. Close other clients when setting up these isolated runs.
-
-```powershell
-$profile = Join-Path (Resolve-Path out) 's8-profile'
-New-Item -ItemType Directory -Path $profile -Force | Out-Null
-Start-Process -FilePath '.\out\Debug\Telegram.exe' -ArgumentList "-workdir `"$profile`" -noupdate" -Wait
-$env:TDESKTOP_TEST_EVIDENCE_DIR = Join-Path (Resolve-Path out) ('s8-client-' + [guid]::NewGuid().ToString('N'))
-$env:TDESKTOP_TEST_SCALE = '125'
-Start-Process -FilePath '.\out\Debug\Telegram.exe' -ArgumentList "-workdir `"$profile`" -testagent -noupdate" -Wait
-Select-String -Path (Join-Path $env:TDESKTOP_TEST_EVIDENCE_DIR 'test_log.txt') -Pattern 'TEST_RESULT|SCENARIO_RESULT|TEST_COMPLETE'
-Remove-Item Env:TDESKTOP_TEST_SCALE,Env:TDESKTOP_TEST_EVIDENCE_DIR
-```
-
-The prepared overlay asserts four in-bounds non-overlapping chat-status controls with accessible names, then inspects Pause All and Resume All in empty Downloads. It checks bounds, Telegram and Qt disabled states, the Qt accessibility state, rejected activation and the unchanged queue. It saves `screenshots/s8-chat-status.png` and `screenshots/s8-empty-downloads-actions.png` in the evidence directory. The overlay is source prepared, awaiting compilation and execution. A refusal, timeout or N/A is a blocked fixture, and a process exit by itself is insufficient. Require the scenario result and `TEST_COMPLETE`. Other full-client results in this document start as NOT RUN. [Prepared smoke overlay](fixtures/nexagram-s8-smoke-overlay.cpp)
+The prepared overlay asserts four in-bounds non-overlapping chat-status controls with accessible names, then inspects Pause All and Resume All in empty Downloads. It checks bounds, Telegram and Qt disabled states, the Qt accessibility state, rejected activation and the unchanged queue. Require `SCENARIO_RESULT: PASS (failures: 0)` with zero skipped stages, the `TEST_COMPLETE` marker, and both PNGs in `$evidence/screenshots/` named `s8-chat-status.png` and `s8-empty-downloads-actions.png`. Check `TEST_RESULT: FAIL`, `SCENARIO_RESULT: FAIL`, nonzero exit and missing markers as failures to investigate. A session refusal or N/A is a blocked fixture. The overlay is source prepared and awaiting compilation and execution. Other full-client results in this document start as NOT RUN. [Prepared smoke overlay](fixtures/nexagram-s8-smoke-overlay.cpp)
 
 Report each failure with scenario ID, commit, client configuration, OS scaling, internal scale, actual panel dimensions and language. Include expected versus actual behavior and the shortest reproducible sequence. Share relevant harness result lines, synthetic timestamps or counts, and cropped settings or test-account screenshots. Keep local profile files, access tokens, signing keys, real chat content, identifiers and full personal paths private. Use a fresh evidence directory for every run.
 
@@ -161,18 +215,21 @@ Results for all rows below are **NOT RUN**. Use disposable NTFS destinations, is
 
 | Scenario | Steps and expected result | Evidence |
 | --- | --- | --- |
-| DL-01 Operations and scope | Queue synthetic mix across two accounts. Switch Automatic and Manual, Download Now, Pause/Resume/Retry/Cancel, Pause All and Resume All, move priority, vary global and file limits. Verify job identity, account scope, expected queue/run states and validated rate bounds. | State, start and settlement counts by synthetic IDs. |
+| BOOT-01 Startup and profile compatibility | Launch the fresh test profile and a separate disposable copy of a prior-version test profile. Check startup, login/account switching, settings, held and paused intent, migrated registry entries and completed history. Restart and confirm each profile owns only its data. | Startup outcome, test-profile source version, legacy job and history counts. |
+| DL-04 Integrity and restart | Exercise first and repeated checkpoint publication, controlled NTFS replacement, cancellation tombstone, destination collision, denied writes and disconnected/replaced destination in a disposable directory or drive. Make a normal restart and a forced process exit at explicit fixture boundaries. Compare recovered valid ranges and sentinel SHA-256 before/after. | Stage/sidecar disposition, final hash, no replaced or deleted sentinel. Record directory symlink, network share and Unix results separately. |
 | DL-02 Admission and protocol | Admit native-first and managed-first with same/different DC and small/large files. Share playback and save. Feed valid, invalid and reduced app-config counts through controlled requests. Exercise replay, reference refresh, migration, CDN integrity and mandatory wait + restart. Verify bounded dispatch, draining, no duplicate file occupancy, prompt playback and no early retry. | Timestamped synthetic occupancy, route, byte and retry timeline. |
 | DL-03 Authorization | Revoke protection or access during direct and shared saves, withhold publication, deliver a stale response, then log out or revoke the session. Restart with an authenticated partial. New work and publication require current authority. Existing completed files remain intact. | Accepted payload and publication timestamps, original and final hashes. |
-| DL-04 Integrity and restart | Exercise first and repeated checkpoint publication, controlled NTFS replacement, cancellation tombstone, destination collision, denied writes and disconnected/replaced destination in a disposable directory or drive. Make a normal restart and a forced process exit at explicit fixture boundaries. Compare recovered valid ranges and sentinel SHA-256 before/after. | Stage/sidecar disposition, final hash, no replaced or deleted sentinel. Record directory symlink, network share and Unix results separately. |
-| DL-05 Queue interactions | Use mouse and keyboard inside the same priority band. Try edges, different priorities, retry-blocked peers, search and status filters. Remove a row or switch accounts mid-drag, and resize/scroll while dragging. Test disabled controls and keyboard menus. Verify one accepted mutation and unchanged ranks after rejection, scrolling, filter or focus. | Visible selection and stable IDs, before/after ranks, RTL pointer bounds. Include S8A-01. |
+| DL-01 Bandwidth, scheduling and scope | Queue synthetic mix across two accounts. Switch Automatic and Manual, Download Now, Pause/Resume/Retry/Cancel, Pause All and Resume All, move priority, vary global and file limits. Verify job identity, account scope, expected queue/run states and validated rate bounds. | State, start and settlement counts by synthetic IDs. |
+| DL-05 Queue interactions | Begin with two editable same-priority jobs in All. Exercise drag, Alt-key moves and keyboard/context-menu actions, including activation via assistive technology. Verify the handle disappears when a mocked per-job deadline blocks admission and returns when the job is queued again. Enter or leave the wait mid-drag as source and target, and invoke a stale open menu action while still blocked. Try active and paused jobs, Automatic and Manual, cross-band targets, search and status filters, stale job IDs after removal/account switch, and resizing/scrolling during drag. | One mutation for a valid move. Unchanged ranks for invalid attempts, filtering, scrolling or focus alone. Capture LTR and RTL pointer bounds, menu availability and visible selection. |
 | SS-01 Smart Select | Use loaded, whole chat and range in synthetic history. Combine filename, sender and media filters, invalid and expensive regex, Unicode, dense, sparse and zero matches. Verify matching equivalence, the cap and migrated history ordering. Cancel, close, change account, delete a candidate, then deliver a late page or a wait. Partial matches require explicit action, stale pages cannot update a new dialog, and the lease and cooldown retain their scope. | Candidate/retained counts and synthetic RPC trace, keyboard focus and feedback. |
 | FW-01 Selection retention | In classic and modern views exercise native Forward, Keep Selection, Forward as Copy and Saved Messages with albums, captions, attribution, multiple destinations and mixed results. Cancel, delete source messages, change permissions/accounts, move focus and make a newer selection before the old callback. Verify that retention stays scoped and native successful clearing respects the newer selection. | Synthetic destination outcomes and before/after source IDs. |
 | CH-01 Chat statuses | Load deleted, unavailable and restricted fixture rows in lists, archive and contacts. Check counts, search, account switching, keyboard activation, hover/selected badge placement, wrap transitions and full status in the native menu and accessible name. | Before/after toolbar screenshots and logical control rectangles. |
-| MB-01 Historical crash and selection | Open Channel Management → Member Filter → Regular Member → right-click a row with join metadata. Repeat by keyboard. Try bot/deleted filters, username/name search, pagination, duplicate names and disappearing rows. Verify scoped hidden selections and stable identities. | Repro sequence, correct menu and absence of crash, mock row identity. |
+| MB-01 Member filters and selection | Try regular, bot and deleted filters, username/name search, pagination, duplicate names and disappearing rows. Verify scoped hidden selections and stable identities. | Correct menu and selected scope, mock row identity. |
 | MB-02 Moderation | Check explicit confirmation with Cancel focused and no premature dispatch. Revoke permission before next send. Deliver mixed outcomes, timeout, late answer and mandatory wait. Stop Remaining, reopen and recreate session. Check result counts and unresolved selection. An in-flight removal may settle. A new batch requires fresh confirmation and an eligible wait. | Mock dispatch/confirmed/failed/uncertain/stopped counts, no production moderation. |
-| UP-01 Portable and protected | In a disposable portable directory or VM, use synthetic trust and a controlled feed. Deny snapshot write, restore storage, verify newer in-memory trust and revoked signer rejection. Exercise staged package/manifest substitution before elevation, restart, interrupted handoff and beta/stable eligibility. Confirm current app remains usable and rejected packages never install. | Separate portable restart and protected UAC outcome, synthetic manifest sequence, signer fixture labels. See next section. |
+| MB-03 Historical filtered-row crash | Open Channel Management → Member Filter → Regular Member → right-click a row with join metadata. Repeat via keyboard with a synthetic participant. | Repro sequence, correct menu, stable row identity and no crash. |
 | NT-01 Feature disabled | Disable Advanced Download Manager. In isolated accounts check login/switch, chat sync, send and receive, ordinary file download/upload, streaming and automatic media, forwarding, search, folders, notifications, voice/video calls, proxies, themes and shutdown/restart. | Compare against equivalent baseline or native behavior. Record any inherited defect separately. |
+
+After these functional checks, run the visual and accessibility pairs below, then PERF-01 and UP-01.
 
 ### Visual and accessibility pairs
 
@@ -190,12 +247,16 @@ Repeat the critical keyboard paths with Narrator or NVDA on Windows. Record the 
 
 ### Updater runtime fixture boundary
 
+**UP-01 — portable and protected installation, NOT RUN.** In a disposable portable directory or VM, deny snapshot write and restore storage. Verify newer in-memory trust and revoked signer rejection. Exercise staged package and manifest substitution before elevation, restart, interrupted handoff and beta/stable eligibility. Confirm the current app remains usable and rejected packages never install. Record portable restart and protected UAC separately, with synthetic manifest sequence and signer labels.
+
 The normal build serves application and UI checks with its existing trust settings. Real UP-01 handoffs need a separate disposable VM build with test-only public trust in `TDESKTOP_FORK_UPDATE_TRUST_DIR` and a private test HTTPS prefix in `TDESKTOP_FORK_UPDATE_URL`. These settings are configure-time and expect an eligible stable or beta configuration. Reuse supported build settings in an isolated build directory, prepare synthetic keys and staged packages, and block access to production feed endpoints. Use the documented portable and elevated helper routes. A staged verification pass does not stand in for either actual handoff. If a synthetic feed, protected install fixture or package-substitution timing control is unavailable, record BLOCKED rather than using production artifacts. [Build and feed configuration](../Telegram/build/updates.md) · [S4 updater procedures](nexagram-stabilization-s4-updater.md)
 
 ### Full-client performance and soak
+
+**PERF-01 — full-client performance, NOT RUN.** Complete the corresponding Debug functional scenarios before comparing timings.
 
 Compare audited dev and the accepted stabilization tip with equivalent Release binaries, compiler and LTO configuration, profile snapshots, display settings, hardware, cache state, connection, account, fixture sizes and destination. Treat a no-update isolated profiled run separately from a normal launch. Alternate run order and record cold and warm startup, median and tail timings, idle/active CPU and RAM, disk I/O, admitted and actual throughput, scheduling delay, playback stalls, Smart Select and cancel latency, repaint/coalescing counts, restart recovery and shutdown. For startup/recovery, use datasets with identical authenticated staged bytes. Compare queue and selection results and final file hashes before comparing timing. Use one or a few authorized representative transfers, controlled faults and synthetic large inventories. For a longer soak, predeclare workload/duration, keep the same account/volume conditions, repeat pause, restart and recovery at separated checkpoints, and record resource trends and any unresolved wait or permit. Do not extrapolate dense-match benchmarks to app-wide gains. [Reproducible performance procedure](advanced-download-manager-performance-validation.md)
 
 ## Disposition
 
-S8-A is complete for source and standalone scope. All seven milestones keep their previously documented acceptance limits. Application compilation and S8-B runtime verification await the maintainer build and explicit approval. S8A-01 remains open for review. Windows directory links, network shares, physical durability, Linux/macOS filesystem and installation paths, and stable release acceptance remain separate gates.
+S8-A is accepted for source and standalone scope. S8A-01 is corrected and verified by standalone fixtures, with full-client behavior pending. All seven milestones keep their previously documented acceptance limits. S8-B is ready for the maintainer build and remains pending explicit approval and executable delivery. Windows directory links, network shares, physical durability, Linux/macOS filesystem and installation paths, and stable release acceptance remain separate gates.
