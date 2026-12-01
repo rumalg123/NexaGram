@@ -145,6 +145,8 @@ The [S6 implementation report and visual matrix](nexagram-stabilization-s6-respo
 
 ## S7 interaction, accessibility and feedback
 
+The maintainer conditionally accepted S7 at `2a8a3de7d3aedf3fb548ae13c32a974a0a135222`. U05, U06 and U07 remain partially verified until full application testing.
+
 | Finding | Correction or source assessment | Disposition |
 | --- | --- | --- |
 | U05 Downloads reorder and selection | Keyboard reorder uses the drag eligibility rules and existing account and priority-band rank mutation. Drops revalidate the captured job IDs and current endpoints. Shift ranges require both visible endpoints. Keyboard menus open only on the selected visible row. Selection descriptions now follow the existing selection and structural refresh paths. | Fixed but partially verified. Standalone order and range checks passed. Full application drag, keyboard, filtering, and account-switch interaction remain open. |
@@ -155,11 +157,24 @@ The [S6 implementation report and visual matrix](nexagram-stabilization-s6-respo
 
 The [S7 report and acceptance matrix](nexagram-stabilization-s7-interaction-accessibility.md) records the source changes, tests, and consolidated S8 validation requirements. The S1 through S6 gates still apply.
 
-## NexaGram findings scheduled after S7
+## S8-A combined regression validation
 
-| Workstream | Findings and scope |
+| Category | Status and evidence |
 | --- | --- |
-| S8–S9 | Combined regression testing, then release candidate validation. |
+| Verified standalone corrections | The Windows Debug standalone pass covered S1 checkpoint ownership, the M6/M7 request and storage policies, S2 request policy, S3 performance and equivalence, S4 signed trust and updater helpers, bulk policy, and S5–S7 offscreen text and interaction contracts. Native style and language generation succeeded. |
+| Partially verified corrections | Keep the existing T03–T08, T10, T13, T14 and U01–U07 dispositions. The full sink suite skipped the Windows directory-symlink fixture with error 1314. |
+| Pending application compilation | Full Windows client and the prepared S8 harness overlay need the maintainer-built Debug client. |
+| Pending application runtime testing | Download admission and authorization, restart and recovery, queue actions, Smart Select/forwarding, moderation, ordinary native behavior with managed mode disabled, and application performance and soak testing. |
+| Pending visual validation | Narrow/short Downloads, long names and failure messages, RTL, badge adjacency, wrapped toolbar focus, live themes and mixed-monitor scaling. |
+| Pending accessibility validation | Actual focus traversal and Windows Narrator or NVDA output. Standalone geometry and offscreen events provide narrower evidence. |
+| Pending updater installation validation | Synthetic trust denial/recovery, actual portable restart, protected installation, staged substitution and channel eligibility. |
+| Pending platform verification | Windows directory links, network shares and physical power-loss behavior. Unix final-leaf cleanup, repeated checkpoint publication and source-name substitution during publication keep Linux and macOS public distribution blocked. |
+| Fundamental documented limitations | Total loss of all local cooldown or trust evidence cannot reconstruct an unknown restriction or revocation. Native filesystem calls can outlast the shutdown deadline. Keep S2 legacy-snapshot/storage caveats, S3 GUI work and dense-match overhead, and S4 aggregate manifest expiration policy. |
+| Deferred inherited findings | T01, T02, T09, T11, T12, U08 and U09 remain outside current implementation scope and retain their prior dispositions below. |
+| Newly discovered confirmed regressions | No newly introduced regression established. S8A-01 is a confirmed remaining integration defect: the Downloads reorder affordance may appear on a blocked retry row, while the backend rejects it before updating ranks. P2, source-confirmed, awaiting maintainer review. |
+| Newly discovered probable risks | No new high-confidence defect beyond S8A-01. Prior authorization/publication timing, mixed playback latency and native callback transitions still need combined client scenarios. |
+
+The [S8-A report and maintainer handoff](nexagram-stabilization-s8-combined-regression.md) record the ancestry, exact standalone runs, test skip, benchmark equivalence and timing, full-client scenario matrix and prepared harness overlay. S8-B runtime validation and S8-C corrections require separate approval. Release candidate validation and stable release approval remain pending.
 
 ## Deferred inherited issues
 
