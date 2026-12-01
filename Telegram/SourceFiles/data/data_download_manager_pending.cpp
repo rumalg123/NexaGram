@@ -461,10 +461,6 @@ void DownloadManager::loadPending(
 	}
 	data.pendingReading = true;
 	Test::DownloadDcEvent(session.get(), 0, "registry_read", 0);
-	const auto autoResume = restoredFromStorage
-		&& Core::App().downloadSettings().activation().startupResume;
-	const auto queueStartupHeld = !autoResume
-		|| !Core::App().downloadSettings().advancedQueueMode();
 	const auto strong = base::make_weak(session.get());
 	auto done = crl::guard(this, [=](std::optional<Storage::PendingDownloadRegistry> registry) {
 		const auto session = strong.get();
@@ -481,6 +477,9 @@ void DownloadManager::loadPending(
 			data.pendingStorageUnavailable = true;
 			return;
 		}
+		const auto &settings = Core::App().downloadSettings();
+		const auto autoResume = restoredFromStorage && settings.activation().startupResume;
+		const auto enabled = settings.advancedQueueMode().has_value();
 		data.pendingReady = true;
 		auto ids = std::make_shared<std::vector<QUuid>>();
 		auto records = Storage::OrderedPendingDownloads(registry->jobs);
@@ -495,8 +494,7 @@ void DownloadManager::loadPending(
 			}
 			ids->push_back(job.file.id);
 			data.pendingRuntime.emplace(job.file.id, PendingRuntime{
-				.queueStartupHeld = job.queue
-					&& (queueStartupHeld || job.stagingIdentity.isEmpty()),
+				.queueStartupHeld = Storage::ManagedDownloadStartupHeld(job, autoResume, enabled),
 				.inspected = !Storage::PendingDownloadNeedsInspection(job),
 				.startupResume = !job.queue && autoResume,
 				.managedNeedsSource = job.queue.has_value(),
@@ -504,7 +502,7 @@ void DownloadManager::loadPending(
 		}
 		data.pending = std::move(*registry);
 		data.indexPending();
-		flushPendingViews();
+		pendingLoaderUpdated(true);
 		Storage::TracePendingDownload({}, "pending jobs discovered", int(ids->size()));
 		if (data.pendingRowsRequested) {
 			showPendingPage(strong, std::move(ids), 0);
@@ -733,29 +731,6 @@ int DownloadManager::managedPermitCount(uint64 account) const {
 		}
 	}
 	return active;
-}
-
-int DownloadManager::authorizeManagedStartup(uint64 account) {
-	const auto session = pendingSession(account);
-	if (_pendingQuitting || !pendingRegistryWritable(session)
-		|| !Core::App().downloadSettings().advancedQueueMode()) {
-		return 0;
-	}
-	auto count = 0;
-	auto &data = sessionData(session);
-	for (const auto &job : data.pending.jobs) {
-		if (Storage::PendingDownloadQueueEligible(job)) {
-			auto &runtime = data.pendingRuntime[job.file.id];
-			if (std::exchange(runtime.queueStartupHeld, false)) {
-				++count;
-				Test::DownloadJobEvent(session, job.file.id, "queue_startup_authorized");
-			}
-		}
-	}
-	if (count) {
-		pendingLoaderUpdated(true);
-	}
-	return count;
 }
 
 QueueResult DownloadManager::moveQueuedDownloadTo(
@@ -1001,6 +976,7 @@ QueueResult DownloadManager::updateQueuedDownload(
 			|| job->stagingIdentity.isEmpty()))) {
 		return QueueResult::Invalid;
 	}
+	const auto before = *job;
 	if (adopting || (update.priority && *update.priority != job->queue->priority)) {
 		auto queue = job->queue.value_or(Storage::PendingDownloadQueue());
 		job->queue.reset();
@@ -1015,11 +991,13 @@ QueueResult DownloadManager::updateQueuedDownload(
 		job->queue->bytesPerSecond = *update.bytesPerSecond;
 	}
 	const auto queue = *job->queue;
-	if (!savePending(session, std::move(changed))) {
+	if (*job != before && !savePending(session, std::move(changed))) {
 		return QueueResult::WriteFailed;
 	}
 	if (update.disposition == QueueDisposition::Ready) {
-		runtime->second.queueStartupHeld = false;
+		if (std::exchange(runtime->second.queueStartupHeld, false)) {
+			Test::DownloadJobEvent(session, id.job, "queue_startup_authorized");
+		}
 		runtime->second.managedBlocked = false;
 		if (runtime->second.inspectionFailed) {
 			runtime->second.inspected = false;
@@ -1383,7 +1361,7 @@ PendingDownloadView DownloadManager::makePendingView(
 		result.queueEditable = !terminal;
 		result.managedPermit = runtime.managedPermit;
 		result.startupHeld = runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job);
-		result.confirmStorage = result.startupHeld && job.stagingIdentity.isEmpty();
+		result.confirmStorage = runtime.queueStartupHeld && job.stagingIdentity.isEmpty();
 		result.retryUntil = std::max(runtime.managedRetryAt,
 			session->downloader().managedRetryUntil(job.document));
 		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
@@ -1579,7 +1557,7 @@ void DownloadManager::flushPendingViews() {
 				const auto pending = makePendingView(session, job, runtime);
 				runtime.summaryStatus = pending.transfer.status;
 				runtime.summaryCanPause = pending.canPause;
-				runtime.summaryCanResume = pending.canResume;
+				runtime.summaryCanResume = pending.bulkResume() != Storage::BulkDownloadResume::Skip;
 			}
 			const auto status = *runtime.summaryStatus;
 			if (managedWait) {
@@ -1650,6 +1628,7 @@ struct DownloadManager::PendingBatch {
 	std::vector<Storage::PendingDownloadId> ids;
 	Storage::DownloadAction action;
 	Fn<void(DownloadActionResult)> done;
+	bool destinationsConfirmed = false;
 	DownloadActionResult result;
 	size_t next = 0;
 };
@@ -1662,7 +1641,8 @@ void DownloadManager::actOnPendingBatch(
 		uint64 account,
 		std::vector<Storage::PendingDownloadId> ids,
 		Storage::DownloadAction action,
-		Fn<void(DownloadActionResult)> done) {
+		Fn<void(DownloadActionResult)> done,
+		bool destinationsConfirmed) {
 	const auto session = pendingSession(account);
 	const auto count = int(ids.size());
 	if (!session || _pendingQuitting || pendingBatchActive(account)) {
@@ -1679,6 +1659,7 @@ void DownloadManager::actOnPendingBatch(
 		.ids = std::move(scoped),
 		.action = action,
 		.done = std::move(done),
+		.destinationsConfirmed = destinationsConfirmed,
 		.result = { .skipped = count - eligible },
 	}));
 	pendingLoaderUpdated(true);
@@ -1706,7 +1687,8 @@ void DownloadManager::continuePendingBatch(uint64 account) {
 		batch->done(batch->result);
 		return;
 	}
-	switch (applyPendingAction(batch->ids[batch->next++], batch->action)) {
+	switch (applyPendingAction(
+		batch->ids[batch->next++], batch->action, batch->destinationsConfirmed)) {
 	case PendingActionOutcome::Accepted: ++batch->result.accepted; break;
 	case PendingActionOutcome::Skipped: ++batch->result.skipped; break;
 	case PendingActionOutcome::Failed: ++batch->result.failed; break;
@@ -1722,13 +1704,19 @@ void DownloadManager::actOnPending(
 
 DownloadManager::PendingActionOutcome DownloadManager::applyPendingAction(
 		const Storage::PendingDownloadId &id,
-		Storage::DownloadAction action) {
+		Storage::DownloadAction action,
+		std::optional<bool> bulkDestinationsConfirmed) {
 	using Action = Storage::DownloadAction;
 	const auto session = pendingSession(id.account);
 	const auto view = session ? pendingView(id) : std::nullopt;
 	if (_pendingQuitting || !view || !view->allows(action)) {
 		Storage::TracePendingDownload(id.job, "job action skipped, stale or ineligible", int(action));
 		return PendingActionOutcome::Skipped;
+	}
+	if (action == Action::Resume && bulkDestinationsConfirmed) {
+		if (!Storage::AllowsBulkDownloadResume(view->bulkResume(), *bulkDestinationsConfirmed)) {
+			return PendingActionOutcome::Skipped;
+		}
 	}
 	if (view->queue && action == Action::Resume) {
 		const auto result = updateQueuedDownload(id, { .disposition = QueueDisposition::Ready });

@@ -107,6 +107,11 @@ struct PendingDownloadView {
 	bool queueEditable = false;
 	bool canReorder = false;
 
+	[[nodiscard]] Storage::BulkDownloadResume bulkResume() const {
+		return Storage::ClassifyBulkDownloadResume(
+			canResume, queue ? std::make_optional(queue->disposition) : std::nullopt, confirmStorage);
+	}
+
 	[[nodiscard]] bool allows(Storage::DownloadAction action) const {
 		switch (action) {
 		case Storage::DownloadAction::Pause: return canPause;
@@ -214,7 +219,6 @@ public:
 	[[nodiscard]] qint64 managedNetworkSpeed(uint64 account = 0) const;
 	[[nodiscard]] DownloadActionResult setManagedBandwidth(
 		uint64 account, const std::vector<Storage::PendingDownloadId> &ids, qint64 rate);
-	int authorizeManagedStartup(uint64 account);
 	[[nodiscard]] DownloadActionResult editManagedQueue(
 		uint64 account, const std::vector<Storage::PendingDownloadId> &ids, ManagedQueueAction action);
 	[[nodiscard]] Storage::DownloadQueueResult moveQueuedDownloadTo(
@@ -259,7 +263,8 @@ public:
 		uint64 account,
 		std::vector<Storage::PendingDownloadId> ids,
 		Storage::DownloadAction action,
-		Fn<void(DownloadActionResult)> done);
+		Fn<void(DownloadActionResult)> done,
+		bool destinationsConfirmed = false);
 	[[nodiscard]] bool pendingRow(not_null<const HistoryItem*> item) const;
 	void cancelPendingRow(not_null<const HistoryItem*> item);
 	[[nodiscard]] bool persistentQuitPending();
@@ -409,7 +414,9 @@ private:
 		const PendingRuntime &runtime) const;
 	enum class PendingActionOutcome { Accepted, Skipped, Failed };
 	PendingActionOutcome applyPendingAction(
-		const Storage::PendingDownloadId &id, Storage::DownloadAction action);
+		const Storage::PendingDownloadId &id,
+		Storage::DownloadAction action,
+		std::optional<bool> bulkDestinationsConfirmed = std::nullopt);
 	void continuePendingBatch(uint64 account);
 	void flushPendingViews();
 	void scheduleBandwidth();

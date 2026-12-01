@@ -105,6 +105,32 @@ inline constexpr auto kMaxDownloadQueueRate = qint64(256) * 1024 * 1024;
 [[nodiscard]] bool HasPendingDownloadQueue(const PendingDownloadList &jobs);
 [[nodiscard]] bool ValidDownloadQueuePriority(DownloadQueuePriority priority);
 [[nodiscard]] bool ValidDownloadQueueRate(qint64 bytesPerSecond);
+enum class BulkDownloadResume { Skip, Ready, ConfirmDestination };
+
+[[nodiscard]] constexpr BulkDownloadResume ClassifyBulkDownloadResume(
+		bool canResume,
+		std::optional<DownloadQueueDisposition> disposition,
+		bool confirmDestination) {
+	return (!canResume || disposition == DownloadQueueDisposition::Held)
+		? BulkDownloadResume::Skip
+		: confirmDestination ? BulkDownloadResume::ConfirmDestination
+		: BulkDownloadResume::Ready;
+}
+
+[[nodiscard]] constexpr bool AllowsBulkDownloadResume(
+		BulkDownloadResume resume,
+		bool destinationsConfirmed) {
+	return resume == BulkDownloadResume::Ready
+		|| (resume == BulkDownloadResume::ConfirmDestination && destinationsConfirmed);
+}
+
+[[nodiscard]] inline bool ManagedDownloadStartupHeld(
+		const PendingDownload &job,
+		bool autoResume,
+		bool enabled) {
+	return job.queue && (!autoResume || !enabled || job.stagingIdentity.isEmpty());
+}
+
 [[nodiscard]] bool PendingDownloadQueueEligible(const PendingDownload &job);
 [[nodiscard]] bool PendingDownloadNeedsInspection(const PendingDownload &job);
 [[nodiscard]] bool PendingDownloadManuallyPaused(const PendingDownload &job);

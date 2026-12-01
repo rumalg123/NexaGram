@@ -1673,6 +1673,84 @@ void TestS9QueueRestartWorkflow() {
 		"new successful batch survives restart at 100 percent");
 }
 
+void TestBulkResumeAfterStartup() {
+	using State = Storage::PendingDownloadState;
+	using Disposition = Storage::DownloadQueueDisposition;
+	using Policy = Storage::BulkDownloadResume;
+	constexpr auto account = quint64(42);
+	auto folder = QTemporaryDir();
+	Check(folder.isValid(), "isolated restart fixture");
+	auto initial = Storage::PendingDownloadRegistry{ .queueFormat = true };
+	for (auto i = 1; i <= 104; ++i) {
+		initial.jobs.push_back(QueueFixtureJob(folder.path(), i));
+	}
+	auto &partial = initial.jobs.front();
+	partial.queue->priority = Storage::DownloadQueuePriority::High;
+	partial.queue->deferred = false;
+	partial.state = State::Downloading;
+	{
+		auto sink = Sink(partial.file);
+		Check(sink.open(false) == Result::Ok
+			&& sink.write(0, QByteArray(kPart, 'r')) == Result::Ok
+			&& sink.checkpoint() == Result::Ok, "create an authenticated partial");
+		partial.stagingIdentity = sink.identity();
+	}
+	const auto path = folder.filePath(u"resume.bin"_s);
+	const auto codec = QueueFixtureCodec();
+	Check(Storage::StorePendingDownloadQueue(path, account, codec, {}, initial),
+		"commit 104 jobs before restart");
+	const auto recovered = Storage::LoadPendingDownloadQueue(path, account, codec);
+	Check(recovered && recovered->jobs.size() == 104, "restore all 104 jobs");
+	const auto ordered = Storage::OrderedPendingDownloads(recovered->jobs);
+	Check(ordered.front()->file.id == partial.file.id && ordered.front()->queue->order == 1,
+		"preserve priority, rank and identity");
+	const auto &staged = *ordered.front();
+	const auto &unstarted = *ordered[1];
+	auto sink = Sink(staged.file);
+	Check(sink.open(true, staged.stagingIdentity) == Result::Ok && sink.committedSize() == kPart,
+		"recover existing partial bytes");
+	Check(Storage::ManagedDownloadStartupHeld(staged, false, true)
+		&& !Storage::ManagedDownloadStartupHeld(staged, true, true)
+		&& Storage::ManagedDownloadStartupHeld(staged, true, false)
+		&& Storage::ManagedDownloadStartupHeld(unstarted, true, true),
+		"startup opt-in only clears the gate for registered partials");
+
+	const auto classify = [&](const Storage::PendingDownload &job, bool canResume) {
+		return Storage::ClassifyBulkDownloadResume(canResume, job.queue->disposition,
+			Storage::ManagedDownloadStartupHeld(job, false, true) && job.stagingIdentity.isEmpty());
+	};
+	auto ready = 0;
+	auto needsDestination = 0;
+	auto permits = 0;
+	for (const auto job : ordered) {
+		const auto policy = classify(*job, Storage::PendingDownloadQueueEligible(*job));
+		ready += Storage::AllowsBulkDownloadResume(policy, false);
+		needsDestination += policy == Policy::ConfirmDestination;
+		permits += Storage::AllowsBulkDownloadResume(policy, true)
+			&& Storage::ManagedFileSlotAvailable(permits, 8, 0);
+	}
+	Check(ready == 1 && needsDestination == 103, "registered partial can start before confirmation");
+	Check(permits == 8, "authorized queue still shares eight permits");
+	Check(Storage::AllowsBulkDownloadResume(classify(unstarted, true), true)
+		&& !Storage::AllowsBulkDownloadResume(classify(unstarted, true), false),
+		"unstarted job requires destination confirmation");
+	auto paused = staged;
+	Check(Storage::SetPendingDownloadDisposition(paused, Disposition::Paused)
+		&& Storage::AllowsBulkDownloadResume(classify(paused, true), false)
+		&& Storage::SetPendingDownloadDisposition(paused, Disposition::Ready)
+		&& Storage::PendingDownloadQueueEligible(paused),
+		"pause and explicit resume reuse the saved disposition");
+	auto held = unstarted;
+	Check(Storage::SetPendingDownloadDisposition(held, Disposition::Held)
+		&& !Storage::AllowsBulkDownloadResume(classify(held, true), true),
+		"bulk resume does not release Manual-mode holds");
+	Check(classify(staged, false) == Policy::Skip && classify(unstarted, false) == Policy::Skip,
+		"ineligible jobs reject repeated actions");
+	Check(Storage::ScopedDownloadIds(account, {
+		{ account, staged.file.id }, { account, staged.file.id }, { account + 1, unstarted.file.id },
+	}).size() == 1, "deduplicate the requested jobs and scope them by account");
+}
+
 void TestS9DownloadStorageProjection() {
 	using Work = Storage::DownloadStorageWork;
 	using Issue = Storage::DownloadStorageIssue;
@@ -3047,6 +3125,10 @@ int main(int argc, char **argv) {
 	if (args.size() == 4 && args[1] == u"--s9-queue-child"_s) {
 		ExitFromS9QueueTransaction(args[2], args[3]);
 	}
+	if (args.size() == 2 && args[1] == u"--bulk-resume-startup-only"_s) {
+		TestBulkResumeAfterStartup();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s9-restart-only"_s) {
 		TestS9QueueRestartWorkflow();
 		return ReportChecks();
@@ -3167,6 +3249,7 @@ int main(int argc, char **argv) {
 	TestS9QueueStore();
 	TestS9DownloadStorageProjection();
 	TestS9QueueRestartWorkflow();
+	TestBulkResumeAfterStartup();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

@@ -189,11 +189,10 @@ private:
 			return result;
 		}
 		for (const auto &view : manager.pendingViews(_account)) {
-			if (action == Action::Resume && view.queue
-				&& (view.queue->disposition == Storage::DownloadQueueDisposition::Held || view.startupHeld)) {
-				continue;
-			}
-			if (view.allows(action) && (!selected
+			const auto allowed = (action == Action::Resume)
+				? (view.bulkResume() != Storage::BulkDownloadResume::Skip)
+				: view.allows(action);
+			if (allowed && (!selected
 				|| ranges::find(_selected, view.id) != end(_selected))) {
 				result.push_back(view.id);
 			}
@@ -350,11 +349,11 @@ private:
 		if (Core::App().downloadSettings().advancedQueueMode()) {
 			using Managed = Data::ManagedQueueAction;
 			auto held = std::vector<Id>();
-			auto restored = false;
-			auto confirmDestinations = false;
+			auto restored = std::vector<Id>();
 			for (const auto &view : Core::App().downloadManager().pendingViews(_account)) {
-				restored = restored || view.startupHeld;
-				confirmDestinations = confirmDestinations || view.confirmStorage;
+				if (view.startupHeld && view.bulkResume() != Storage::BulkDownloadResume::Skip) {
+					restored.push_back(view.id);
+				}
 				if (Data::AllowsManagedQueueAction(view, Managed::Release, true)) {
 					held.push_back(view.id);
 				}
@@ -364,21 +363,9 @@ private:
 					ExecuteManagedActions(_controller->parentController(), held, Managed::Release);
 				}, &st::menuIconDownload);
 			}
-			if (restored) {
+			if (!restored.empty()) {
 				_menu->addAction(tr::lng_downloads_authorize_startup(tr::now), [=] {
-					const auto start = crl::guard(this, [=] {
-						const auto count = Core::App().downloadManager().authorizeManagedStartup(_account);
-						_controller->parentController()->showToast(ActionSummary({ .accepted = count }));
-					});
-					if (confirmDestinations) {
-						_controller->parentController()->show(Ui::MakeConfirmBox({
-							.text = tr::lng_downloads_storage_confirm_startup(),
-							.confirmed = start,
-							.confirmText = tr::lng_downloads_authorize_startup(),
-						}));
-					} else {
-						start();
-					}
+					dispatch(Action::Resume, restored);
 				}, &st::menuIconDownload);
 			}
 		}
@@ -423,7 +410,46 @@ private:
 		_menu->popup(_first->mapToGlobal(QPoint(0, 0)));
 	}
 
-	void dispatch(Action action, std::vector<Id> ids, bool selected = false) {
+	void reviewResumeDestinations(std::vector<Id> ids, bool selected) {
+		if (_resumeReview || _controller->session().uniqueId() != _account) {
+			return;
+		}
+		auto &manager = Core::App().downloadManager();
+		std::erase_if(ids, [&](const auto &id) {
+			const auto view = manager.pendingView(id);
+			return !view || view->bulkResume() != Storage::BulkDownloadResume::ConfirmDestination
+				|| (selected && ranges::find(_selected, id) == end(_selected));
+		});
+		if (ids.empty()) {
+			return;
+		}
+		auto box = Ui::MakeConfirmBox({
+			.text = tr::lng_downloads_storage_confirm_startup(),
+			.confirmed = crl::guard(this, [=](Fn<void()> close) {
+				if (_resumeReview) {
+					const auto resume = crl::guard(this, [=] {
+						dispatch(Action::Resume, ids, selected, true);
+					});
+					_resumeReview = nullptr;
+					close();
+					resume();
+				}
+			}),
+			.confirmText = tr::lng_downloads_authorize_startup(),
+			.confirmOnEnter = false,
+		});
+		_resumeReview = base::make_weak(box.get());
+		_controller->parentController()->show(std::move(box));
+	}
+
+	void dispatch(
+			Action action,
+			std::vector<Id> ids,
+			bool selected = false,
+			bool destinationsConfirmed = false) {
+		if (_resumeReview && action == Action::Resume) {
+			return;
+		}
 		if (selected) {
 			std::erase_if(ids, [&](const auto &id) {
 				return ranges::find(_selected, id) == end(_selected);
@@ -431,6 +457,22 @@ private:
 		}
 		if (ids.empty()) {
 			return;
+		}
+		auto needsReview = std::vector<Id>();
+		if (action == Action::Resume && !destinationsConfirmed) {
+			auto &manager = Core::App().downloadManager();
+			std::erase_if(ids, [&](const auto &id) {
+				const auto view = manager.pendingView(id);
+				if (view && view->bulkResume() == Storage::BulkDownloadResume::ConfirmDestination) {
+					needsReview.push_back(id);
+					return true;
+				}
+				return !view || view->bulkResume() == Storage::BulkDownloadResume::Skip;
+			});
+			if (ids.empty()) {
+				reviewResumeDestinations(std::move(needsReview), selected);
+				return;
+			}
 		}
 		const auto account = _account;
 		const auto run = crl::guard(this, [=] {
@@ -456,7 +498,10 @@ private:
 						+ middle + tr::lng_downloads_bulk_failed(
 							tr::now, lt_result_count, QString::number(result.failed)));
 					refresh(true);
-				}));
+					if (!needsReview.empty()) {
+						reviewResumeDestinations(needsReview, selected);
+					}
+				}), destinationsConfirmed);
 			refresh(true);
 		});
 		if (action == Action::Cancel && Storage::ConfirmDownloadCancellation(
@@ -486,6 +531,7 @@ private:
 	object_ptr<Ui::RoundButton> _second;
 	object_ptr<Ui::RoundButton> _settings;
 	base::unique_qptr<Ui::PopupMenu> _menu;
+	base::weak_ptr<Ui::GenericBox> _resumeReview;
 	std::vector<Id> _selected;
 	Storage::DownloadByteTotals _bytes;
 	QString _scopeText;
