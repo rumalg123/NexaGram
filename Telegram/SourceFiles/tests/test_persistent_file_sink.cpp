@@ -1425,6 +1425,56 @@ void TestS9QueueStore() {
 	}
 }
 
+void TestS9DownloadStorageProjection() {
+	using Work = Storage::DownloadStorageWork;
+	using Issue = Storage::DownloadStorageIssue;
+	constexpr auto size = 50 * Storage::kStorageMiB;
+	auto temporary = QTemporaryDir();
+	Check(temporary.isValid() && QDir(temporary.path()).mkdir(u"second"_s),
+		"create storage projection directories");
+	const auto a = temporary.filePath(u"job-a"_s);
+	const auto b = temporary.filePath(u"second/job-b"_s);
+	const auto existing = temporary.filePath(u"job-existing"_s);
+	const auto missing = temporary.filePath(u"missing/job-c"_s);
+	const auto result = Storage::ProjectDownloadStorage(
+		{ Work{ .destination = a, .size = size }, Work{ .destination = b, .size = size },
+			Work{ .destination = missing, .size = size } },
+		{ Work{ .destination = existing, .size = size } }, Storage::kDefaultDownloadReserve);
+	Check(result.size() == 2 && result[0].issue == Issue::None && result[0].available >= 0
+		&& result[0].added >= 2 * size && result[0].outstanding >= size,
+		"same volume grouped and previous queued demand counted once");
+	Check(result[0].after == std::max(qint64(0),
+		result[0].available - result[0].added - result[0].outstanding),
+		"available after workload accounts for queued and new allocations");
+	Check(result[1].available == -1 && result[1].after == -1 && !result[1].fits,
+		"unavailable destination has no fictional free space");
+	const auto protectedSpace = Storage::ProjectDownloadStorage(
+		{ Work{ .destination = a, .size = size } }, {}, std::numeric_limits<qint64>::max());
+	Check(protectedSpace.size() == 1 && !protectedSpace.front().fits,
+		"storage preview identifies workload that cannot preserve the reserve");
+	auto state = Storage::ManagedQueueControlState{
+		.status = Storage::DownloadStatus::Failed,
+		.enabled = true,
+		.editable = true,
+		.canResume = true,
+		.mandatoryWait = true,
+	};
+	const auto queue = Storage::PendingDownloadQueue();
+	using Action = Storage::ManagedQueueAction;
+	Check(!Storage::AllowsManagedQueueControl(queue, Action::Now, state)
+		&& !Storage::AllowsManagedQueueControl(queue, Action::Retry, state),
+		"retry cooldown disables reorder-by-now and immediate retry");
+	state.mandatoryWait = false;
+	Check(Storage::AllowsManagedQueueControl(queue, Action::Now, state)
+		&& Storage::AllowsManagedQueueControl(queue, Action::Retry, state),
+		"retry expiry restores eligible actions");
+	auto held = 0;
+	for (auto i = 0; i != 150; ++i) {
+		held += Storage::ManagedFileSlotAvailable(held, 8, 0) ? 1 : 0;
+	}
+	Check(held == 8, "150 pending jobs share a maximum of eight managed slots");
+}
+
 void TestS9DownloadPresentation() {
 	using Status = Storage::DownloadStatus;
 	auto ledger = Storage::DownloadBatchLedger();
@@ -2750,6 +2800,10 @@ int main(int argc, char **argv) {
 		TestS9DownloadAdmission();
 		return ReportChecks();
 	}
+	if (args.size() == 2 && args[1] == u"--s9-storage-only"_s) {
+		TestS9DownloadStorageProjection();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s9-queue-only"_s) {
 		TestS9QueueStore();
 		return ReportChecks();
@@ -2856,6 +2910,7 @@ int main(int argc, char **argv) {
 	TestS9DownloadAdmission();
 	TestS9DownloadPresentation();
 	TestS9QueueStore();
+	TestS9DownloadStorageProjection();
 	TestManagedAdmissionPolicy();
 	TestMixedDownloadOccupancy();
 	TestRevokedManagedPublication(dir);

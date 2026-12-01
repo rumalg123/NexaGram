@@ -143,7 +143,9 @@ void DownloadBar::refreshInfo(const DownloadBarProgress &progress) {
 	_info.setMarkedText(
 		st::downloadInfoStyle,
 		(!_content.managedRemaining.isEmpty()
-			? Text::Link(_content.managedRemaining)
+			? Text::Link(tr::lng_downloads_sidebar_progress(tr::now,
+				lt_size, FormatDownloadText(progress.ready, progress.total),
+				lt_status, _content.managedRemaining))
 			: _content.pending && !_content.transferring
 			? Text::Link(tr::lng_downloads_pending_tray(tr::now))
 			: progress.ready < progress.total

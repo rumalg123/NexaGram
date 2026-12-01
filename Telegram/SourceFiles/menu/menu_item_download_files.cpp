@@ -32,6 +32,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "test/test_download_diagnostics.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/text/text_utilities.h"
+#include "ui/text/format_values.h"
 #include "ui/toast/toast.h"
 #include "ui/widgets/popup_menu.h"
 #include "window/window_controller.h"
@@ -42,6 +43,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 #include <QtCore/QStringList>
+
+#include <limits>
 
 namespace Menu {
 namespace {
@@ -64,11 +67,16 @@ DocumentData *ManagedSource(Main::Session &session, FullMsgId id) {
 
 using Outcome = Storage::DownloadAdmissionOutcome;
 using Outcomes = base::flat_map<FullMsgId, Outcome>;
+using ReviewedDocuments = base::flat_map<FullMsgId, uint64>;
 using ResolvedSelection = Fn<void(const Selection&)>;
 
 struct QueueSelectionPlan {
 	Outcomes outcomes;
 	std::vector<Data::EnqueueDownloadRequest> requests;
+	std::vector<Storage::DownloadStorageWork> planned;
+	qint64 knownBytes = 0;
+	qint64 plannedBytes = 0;
+	int unknownSizes = 0;
 };
 
 QString AdmissionSummary(
@@ -104,7 +112,8 @@ QueueSelectionPlan PlanQueueSelection(
 		not_null<Main::Session*> session,
 		const Selection &ids,
 		const QString &folder,
-		const Outcomes &ordinary) {
+		const Outcomes &ordinary,
+		const ReviewedDocuments *reviewed = nullptr) {
 	using Destination = Data::DownloadManager::PendingDestination;
 	auto result = QueueSelectionPlan{ .outcomes = ordinary };
 	auto &manager = Core::App().downloadManager();
@@ -113,8 +122,17 @@ QueueSelectionPlan PlanQueueSelection(
 	const auto enabled = ManagedSelectionEnabled();
 	const auto ready = enabled && !folder.isEmpty() && QDir().mkpath(folder);
 	auto names = base::flat_set<QString>();
+	auto nextSuffix = QHash<QString, int>();
 	auto documents = base::flat_set<uint64>();
 	for (const auto &id : ids) {
+		const auto item = session->data().message(id);
+		const auto media = item ? item->media() : nullptr;
+		const auto original = media ? media->document() : nullptr;
+		if (original && original->size > 0) {
+			result.knownBytes = Storage::AddStorageBytes(result.knownBytes, original->size);
+		} else {
+			++result.unknownSizes;
+		}
 		if (result.outcomes.contains(id)) {
 			continue;
 		}
@@ -123,7 +141,14 @@ QueueSelectionPlan PlanQueueSelection(
 			result.outcomes.emplace(id, session->data().message(id)
 				? Outcome::Ineligible : Outcome::Unavailable);
 			continue;
-		} else if (manager.hasPendingDocument(account, document->id)) {
+		} else if (reviewed) {
+			const auto original = reviewed->find(id);
+			if (original == reviewed->end() || original->second != document->id) {
+				result.outcomes.emplace(id, Outcome::Unavailable);
+				continue;
+			}
+		}
+		if (manager.hasPendingDocument(account, document->id)) {
 			result.outcomes.emplace(id, Outcome::AlreadyQueued);
 			continue;
 		} else if (document->loading() || documents.contains(document->id)) {
@@ -150,7 +175,12 @@ QueueSelectionPlan PlanQueueSelection(
 		const auto extension = info.suffix().isEmpty() ? QString() : u"."_q + info.suffix();
 		const auto prefix = requested.chopped(extension.size());
 		auto path = QDir::fromNativeSeparators(requested);
-		for (auto number = 2;; ++number) {
+		const auto stem = path.normalized(QString::NormalizationForm_C).toCaseFolded();
+		auto number = nextSuffix.value(stem, 2);
+		if (number > 2) {
+			path = prefix + u" (%1)"_q.arg(number - 1) + extension;
+		}
+		for (;;) {
 			const auto available = manager.pendingDestination(path);
 			if (available == Destination::Checking || available == Destination::Unavailable) {
 				result.outcomes.emplace(id, Outcome::DestinationUnavailable);
@@ -159,12 +189,19 @@ QueueSelectionPlan PlanQueueSelection(
 			const auto key = QFileInfo(path).fileName().normalized(QString::NormalizationForm_C).toCaseFolded();
 			if (available == Destination::Available && Storage::PersistentDownloadPathMissing(path)
 				&& names.emplace(key).second) {
+				result.planned.push_back({ .destination = path, .size = document->size });
+				result.plannedBytes = Storage::AddStorageBytes(result.plannedBytes, document->size);
 				result.requests.push_back({ id, document->id, std::move(path) });
 				documents.emplace(document->id);
+				nextSuffix.insert(stem, number);
 				break;
 			}
-			path = QDir::fromNativeSeparators(prefix + u" (%1)"_q.arg(number) + extension);
-			if (number == 1024 || !Storage::SafePersistentDownloadPath(path)) {
+			if (number == std::numeric_limits<int>::max()) {
+				result.outcomes.emplace(id, Outcome::Conflict);
+				break;
+			}
+			path = QDir::fromNativeSeparators(prefix + u" (%1)"_q.arg(number++) + extension);
+			if (!Storage::SafePersistentDownloadPath(path)) {
 				result.outcomes.emplace(id, Outcome::Conflict);
 				break;
 			}
@@ -207,6 +244,11 @@ void QueueSelectionInFolder(
 		report(preview.outcomes);
 		return;
 	}
+	auto reviewed = ReviewedDocuments();
+	for (const auto &request : preview.requests) {
+		reviewed.emplace(request.source, request.document);
+	}
+	const auto earlierOutcomes = preview.outcomes;
 	const auto gate = std::make_shared<Storage::DownloadConfirmation>();
 	const auto commit = crl::guard(controller.get(), [=](Fn<void()> close) {
 		if (!gate->begin()
@@ -214,7 +256,7 @@ void QueueSelectionInFolder(
 			|| controller->session().uniqueId() != account) {
 			return;
 		}
-		auto plan = PlanQueueSelection(session, ids, folder, ordinary);
+		auto plan = PlanQueueSelection(session, ids, folder, earlierOutcomes, &reviewed);
 		auto &manager = Core::App().downloadManager();
 		using Result = Storage::DownloadQueueResult;
 		const auto batch = plan.requests.empty()
@@ -249,16 +291,55 @@ void QueueSelectionInFolder(
 		}
 		report(plan.outcomes);
 	});
-	if (preview.outcomes.empty()) {
-		commit(nullptr);
-		return;
+	auto summary = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
+		+ AdmissionSummary(preview.outcomes, int(preview.requests.size()))
+		+ u"\n"_q + tr::lng_downloads_review_known_size(tr::now,
+			lt_size, Ui::FormatSizeText(preview.knownBytes))
+		+ u"\n"_q + tr::lng_downloads_review_added_size(tr::now,
+			lt_size, Ui::FormatSizeText(preview.plannedBytes));
+	if (preview.unknownSizes) {
+		summary += u"\n"_q + tr::lng_downloads_review_unknown_sizes(tr::now,
+			lt_result_count, Lang::FormatCountDecimal(preview.unknownSizes));
 	}
-	controller->show(Ui::MakeConfirmBox({
-		.text = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
-			+ AdmissionSummary(preview.outcomes, int(preview.requests.size())),
-		.confirmed = Fn<void(Fn<void()>)>(commit),
-		.confirmText = tr::lng_downloads_add_queue(),
-	}));
+	const auto &settings = Core::App().downloadSettings();
+	const auto reserve = settings.diskProtectionEnabled() ? settings.minimumDownloadReserve() : 0;
+	auto outstanding = Core::App().downloadManager().pendingStorageWork();
+	crl::async([=, planned = preview.planned, outstanding = std::move(outstanding)] {
+		auto volumes = Storage::ProjectDownloadStorage(planned, outstanding, reserve);
+		crl::on_main([=, volumes = std::move(volumes)] {
+			const auto window = weak.get();
+			if (!window || window->window().sessionController() != window
+				|| window->session().uniqueId() != account) {
+				return;
+			}
+			auto text = summary;
+			for (const auto &volume : volumes) {
+				text += u"\n\n"_q + tr::lng_downloads_review_volume(tr::now,
+					lt_path, QDir::toNativeSeparators(volume.destination));
+				if (volume.available < 0) {
+					text += u"\n"_q + tr::lng_downloads_review_storage_unknown(tr::now);
+					continue;
+				}
+				text += u"\n"_q + tr::lng_downloads_review_free(tr::now,
+					lt_size, Ui::FormatSizeText(volume.available));
+				text += u"\n"_q + tr::lng_downloads_review_queued(tr::now,
+					lt_size, Ui::FormatSizeText(volume.outstanding));
+				text += u"\n"_q + tr::lng_downloads_review_reserve(tr::now,
+					lt_size, Ui::FormatSizeText(volume.reserve));
+				text += u"\n"_q + tr::lng_downloads_review_after(tr::now,
+					lt_size, Ui::FormatSizeText(volume.after));
+				if (!volume.fits) {
+					text += u"\n"_q + tr::lng_downloads_review_wait_for_space(tr::now);
+				}
+			}
+			window->show(Ui::MakeConfirmBox({
+				.text = std::move(text),
+				.confirmed = Fn<void(Fn<void()>)>(commit),
+				.confirmText = tr::lng_downloads_add_queue(),
+				.labelBreakEverywhere = true,
+			}));
+		});
+	});
 }
 
 void AddQueueSelectionAction(

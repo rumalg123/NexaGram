@@ -301,7 +301,8 @@ void DownloadManager::SessionData::indexPending() {
 		const auto &job = pending.jobs[i];
 		pendingIndexes.insert(job.file.id, i);
 		pendingDocuments.insert(job.document);
-		pendingDestinations.insert(Storage::PendingDownloadDestinationKey(job.file.destination));
+		pendingDestinations.insert(
+			Storage::PendingDownloadDestinationKey(job.file.destination), job.file.id);
 	}
 }
 
@@ -667,6 +668,36 @@ Storage::PendingDownloadId DownloadManager::managedDownloadFor(uint64 account, u
 	return {};
 }
 
+std::vector<Storage::DownloadStorageWork> DownloadManager::pendingStorageWork() const {
+	auto result = std::vector<Storage::DownloadStorageWork>();
+	for (const auto &[session, data] : _sessions) {
+		for (const auto &job : data.pending.jobs) {
+			if (job.state == State::Cancelling) {
+				continue;
+			}
+			auto work = Storage::DownloadStorageWork{
+				.destination = job.file.destination,
+				.size = job.file.size,
+			};
+			const auto i = data.pendingRuntime.find(job.file.id);
+			if (i != data.pendingRuntime.end() && !job.stagingIdentity.isEmpty()) {
+				const auto &runtime = i->second;
+				const auto view = runtime.active
+					? runtime.active->persistentTransferView()
+					: std::nullopt;
+				work.verified = view ? view->committed : runtime.inspectedBytes;
+				if (work.verified > 0) {
+					work.stage = Sink(job.file).stagingPath();
+					work.checkpoint = Sink::CheckpointPath(job.file);
+					work.stageIdentity = job.stagingIdentity;
+				}
+			}
+			result.push_back(std::move(work));
+		}
+	}
+	return result;
+}
+
 PendingDownloadSummary DownloadManager::pendingSummary(uint64 account) const {
 	if (!account) {
 		return _pendingSummary;
@@ -754,6 +785,7 @@ bool AllowsManagedQueueAction(
 		.canPause = view.canPause,
 		.canResume = view.canResume,
 		.canCancel = view.canCancel,
+		.mandatoryWait = view.retryUntil > crl::now(),
 	});
 }
 
@@ -1324,6 +1356,9 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::Paused;
 			} else if (job.queue->disposition == QueueDisposition::Held) {
 				result.transfer.status = Status::Held;
+			} else if (result.retryUntil > crl::now()
+				|| (running && session->downloader().managedRequestsWaiting(job.file.id))) {
+				result.transfer.status = Status::WaitingRetry;
 			} else if ((runtime.inspectionFailed || runtime.managedBlocked || job.state == State::Retryable)
 				&& runtime.storageIssue == Storage::DownloadStorageIssue::None) {
 				result.transfer.status = Status::Failed;
@@ -1331,14 +1366,10 @@ PendingDownloadView DownloadManager::makePendingView(
 				result.transfer.status = Status::AdvancedDisabled;
 			} else if (result.startupHeld) {
 				result.transfer.status = Status::StartupHeld;
-			} else if (runtime.storageIssue != Storage::DownloadStorageIssue::None
-				&& result.retryUntil <= crl::now()) {
+			} else if (runtime.storageIssue != Storage::DownloadStorageIssue::None) {
 				result.transfer.status = Status::WaitingStorage;
 			} else if ((!runtime.managedPermit || running) && !base::NetworkReachability::Instance()->available()) {
 				result.transfer.status = Status::WaitingNetwork;
-			} else if (result.retryUntil > crl::now()
-				|| (running && session->downloader().managedRequestsWaiting(job.file.id))) {
-				result.transfer.status = Status::WaitingRetry;
 			} else if (runtime.managedDraining) {
 				result.transfer.status = Status::Draining;
 			} else if (runtime.managedPermit && session->downloader().managedRefreshing(job.file.id)) {
@@ -2762,12 +2793,10 @@ void DownloadManager::scheduleManagedDownloads() {
 			continue;
 		}
 		const auto &path = job.file.destination;
+		const auto key = Storage::PendingDownloadDestinationKey(path);
 		const auto reserved = std::any_of(begin(_sessions), end(_sessions), [&](const auto &owner) {
-			const auto &jobs = owner.second.pending.jobs;
-			return std::any_of(begin(jobs), end(jobs), [&](const auto &record) {
-				return (owner.first.get() != session || record.file.id != id.job)
-					&& SameDestination(record.file.destination, path);
-			});
+			const auto other = owner.second.pendingDestinations.value(key);
+			return !other.isNull() && (owner.first.get() != session || other != id.job);
 		});
 		if (reserved || pendingDestinationActive(path, id)) {
 			runtime.managedBlocked = true;

@@ -37,6 +37,8 @@ PendingRowText PendingPresentation(
 	if (!issue.isEmpty()) {
 		result.status = (progress.status == Status::WaitingStorage)
 			? issue
+			: (progress.status == Status::WaitingRetry)
+			? result.status + middle + issue
 			: issue + middle + result.status;
 	}
 	if (view.total > 0) {
@@ -85,7 +87,21 @@ QString PendingDetails(const Data::PendingDownloadView &view) {
 	if (!text.queue.isEmpty()) {
 		lines.push_back(text.queue);
 	}
-	lines.push_back(text.context);
+	if (!view.accountName.isEmpty()) {
+		lines.push_back(tr::lng_downloads_details_account(tr::now, lt_user, view.accountName));
+	}
+	if (!view.sourceName.isEmpty()) {
+		lines.push_back(tr::lng_downloads_details_source(tr::now, lt_user, view.sourceName));
+	}
+	using Issue = Storage::DownloadStorageIssue;
+	if (view.storageIssue == Issue::Space) {
+		lines.push_back(tr::lng_downloads_details_free_space(tr::now));
+	} else if (view.storageIssue == Issue::Unavailable) {
+		lines.push_back(tr::lng_downloads_details_reconnect(tr::now));
+	} else if (view.storageIssue == Issue::Permission || view.storageIssue == Issue::ReadOnly
+		|| view.storageIssue == Issue::Write || view.transfer.issue == Storage::DownloadIssue::Storage) {
+		lines.push_back(tr::lng_downloads_details_check_destination(tr::now));
+	}
 	lines.push_back(tr::lng_downloads_committed_progress(
 		tr::now, lt_size, Ui::FormatSizeText(view.transfer.committed)));
 	if (!view.destination.isEmpty()) {

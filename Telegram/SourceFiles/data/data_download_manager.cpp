@@ -1551,12 +1551,16 @@ rpl::producer<Ui::DownloadBarProgress> MakeDownloadBarProgress() {
 		auto &manager = Core::App().downloadManager();
 		const auto update = [=, &manager] {
 			auto bytes = Storage::DownloadByteTotals();
+			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
+			if (showPending) {
+				bytes = manager.pendingSummary().batch.bytes;
+			}
 			for (const auto entry : manager.loadingList()) {
-				if (entry->done || entry->hiddenByView) {
+				if (entry->hiddenByView) {
 					continue;
 				}
 				if (const auto pending = manager.pendingView(entry->pending)) {
-					if (pending->transfer.status == Storage::DownloadStatus::Downloading) {
+					if (!showPending && pending->transfer.status == Storage::DownloadStatus::Downloading) {
 						bytes.add(pending->transfer.written, pending->total);
 					}
 				} else {
@@ -1659,15 +1663,17 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 				content.pending += bool(pending);
 				content.transferring += !id->done && (!pending || transferring);
 			}
-			if (showPending && content.pending && !ordinary) {
-				const auto summary = manager.pendingSummary();
+			const auto summary = manager.pendingSummary();
+			if (showPending && summary.batch.pending && !ordinary) {
 				content.pending = int(summary.batch.pending);
 				content.done = int(summary.batch.completed);
 				content.count = content.pending + content.done;
 				content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
 					lt_result_count, Lang::FormatCountDecimal(summary.batch.pending));
 			}
-			if (content.count == 1) {
+			if (content.count == 1 && !single) {
+				content.singleName = TextWithEntities::Simple(tr::lng_downloads_pending_tray(tr::now));
+			} else if (content.count == 1) {
 				const auto document = single->document;
 				const auto thumbnailed = (single->item
 					&& document->hasThumbnail())

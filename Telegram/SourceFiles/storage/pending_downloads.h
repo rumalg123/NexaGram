@@ -50,6 +50,7 @@ struct ManagedQueueControlState {
 	bool canPause = false;
 	bool canResume = false;
 	bool canCancel = false;
+	bool mandatoryWait = false;
 };
 
 [[nodiscard]] bool AllowsManagedQueueControl(

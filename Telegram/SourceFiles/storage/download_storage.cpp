@@ -7,6 +7,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "storage/download_storage.h"
 
+#include <QtCore/QHash>
+
 #include "storage/persistent_file_sink.h"
 
 #include <QtCore/QDir>
@@ -157,6 +159,7 @@ DownloadStorageObservation ReadStorage(const QString &destination, bool capacity
 		volume = root.toCaseFolded().toUtf8();
 		result.remote = true;
 	}
+	result.volumePath = root;
 	result.location = { volume, FileIdentity(info),
 		Identity(info.dwVolumeSerialNumber, 0).left(8) };
 	if (capacity) {
@@ -215,6 +218,7 @@ DownloadStorageObservation ReadStorage(const QString &destination, bool capacity
 		}
 		result.remote = storage.fileSystemType() == "cifs" || storage.fileSystemType() == "smbfs"
 			|| storage.fileSystemType().startsWith("nfs");
+		result.volumePath = storage.rootPath();
 		result.available = storage.bytesAvailable();
 		if (storage.blockSize() > 0) {
 			result.unit = storage.blockSize();
@@ -289,6 +293,82 @@ DownloadStorageObservation ObserveDownloadStorage(
 	}
 	capacity.physicallyCovered = credit;
 	return capacity;
+}
+
+std::vector<DownloadStorageProjection> ProjectDownloadStorage(
+		const std::vector<DownloadStorageWork> &planned,
+		const std::vector<DownloadStorageWork> &queued,
+		qint64 reserve) {
+	auto result = std::vector<DownloadStorageProjection>();
+	auto ids = QHash<QByteArray, size_t>();
+	auto directories = QHash<QString, DownloadStorageObservation>();
+	const auto observe = [&](const QString &destination) {
+		const auto directory = QFileInfo(destination).absolutePath();
+		if (const auto found = directories.constFind(directory); found != directories.cend()) {
+			return *found;
+		}
+		const auto observed = ReadStorage(destination, true);
+		directories.insert(directory, observed);
+		return observed;
+	};
+	auto units = std::vector<qint64>();
+	for (const auto &work : planned) {
+		const auto capacity = observe(work.destination);
+		const auto path = QFileInfo(work.destination).absolutePath();
+		const auto key = capacity.location.valid()
+			? QByteArray("volume:") + capacity.location.volume
+			: QByteArray("path:") + path.toUtf8();
+		auto i = ids.constFind(key);
+		if (i == ids.cend()) {
+			i = ids.insert(key, result.size());
+			result.push_back({
+				.destination = capacity.volumePath.isEmpty() ? path : capacity.volumePath,
+				.issue = capacity.issue,
+				.available = capacity.available,
+				.reserve = reserve,
+			});
+			units.push_back(capacity.unit);
+		}
+		auto &estimate = result[i.value()];
+		if (capacity.issue != DownloadStorageIssue::None) {
+			estimate.issue = capacity.issue;
+			estimate.available = -1;
+		} else if (estimate.available >= 0) {
+			estimate.available = std::min(estimate.available, capacity.available);
+		}
+		estimate.added = AddStorageBytes(estimate.added,
+			DownloadStorageClaim(work.size, 0, units[i.value()]));
+	}
+	for (const auto &work : queued) {
+		const auto capacity = observe(work.destination);
+		if (!capacity.location.valid()) {
+			continue;
+		}
+		const auto i = ids.constFind(QByteArray("volume:") + capacity.location.volume);
+		if (i == ids.cend()) {
+			continue;
+		}
+		auto physical = qint64(0);
+		if (work.verified > 0 && !work.stageIdentity.isEmpty()) {
+			const auto observed = ObserveDownloadStorage(work.destination, work.stage,
+				work.checkpoint, work.stageIdentity, work.verified, true);
+			if (observed.location == capacity.location && observed.issue == DownloadStorageIssue::None) {
+				physical = observed.physicallyCovered;
+			}
+		}
+		auto &estimate = result[*i];
+		estimate.outstanding = AddStorageBytes(estimate.outstanding,
+			DownloadStorageClaim(work.size, physical, units[*i]));
+	}
+	for (auto &estimate : result) {
+		if (estimate.available >= 0) {
+			const auto demand = AddStorageBytes(estimate.outstanding, estimate.added);
+			estimate.after = std::max(qint64(0), estimate.available - demand);
+			estimate.fits = DownloadStorageFits(
+				estimate.available, estimate.reserve, estimate.outstanding, estimate.added);
+		}
+	}
+	return result;
 }
 
 } // namespace Storage

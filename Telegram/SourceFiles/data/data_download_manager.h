@@ -200,6 +200,7 @@ public:
 	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] PendingDownloadSummary pendingSummary(uint64 account = 0) const;
+	[[nodiscard]] std::vector<Storage::DownloadStorageWork> pendingStorageWork() const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
 	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,
 		const QUuid &id, uint64 documentId, int64 size) const;
@@ -379,7 +380,7 @@ private:
 		Storage::PendingDownloadRegistry pending;
 		QHash<QUuid, size_t> pendingIndexes;
 		QSet<uint64> pendingDocuments;
-		QSet<QString> pendingDestinations;
+		QHash<QString, QUuid> pendingDestinations;
 		QHash<const HistoryItem*, QUuid> pendingRowIds;
 		void indexPending();
 		PendingDownloadSummary pendingSummary;

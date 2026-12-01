@@ -60,7 +60,34 @@ struct DownloadStorageObservation {
 	qint64 unit = 65536;
 	qint64 physicallyCovered = 0;
 	bool remote = false;
+	QString volumePath;
 };
+
+struct DownloadStorageWork {
+	QString destination;
+	qint64 size = 0;
+	QString stage;
+	QString checkpoint;
+	QByteArray stageIdentity;
+	qint64 verified = 0;
+};
+
+struct DownloadStorageProjection {
+	QString destination;
+	DownloadStorageIssue issue = DownloadStorageIssue::Unavailable;
+	qint64 available = -1;
+	qint64 reserve = 0;
+	qint64 after = -1;
+	qint64 outstanding = 0;
+	qint64 added = 0;
+	bool fits = false;
+};
+
+[[nodiscard]] std::vector<DownloadStorageProjection> ProjectDownloadStorage(
+	const std::vector<DownloadStorageWork> &planned,
+	const std::vector<DownloadStorageWork> &queued,
+	qint64 reserve);
+
 
 [[nodiscard]] DownloadVolumeLocation DownloadStorageLocation(const QString &destination);
 [[nodiscard]] DownloadStorageObservation ObserveDownloadStorage(
