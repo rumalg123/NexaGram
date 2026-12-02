@@ -6,8 +6,11 @@
 
 - Pause, resume, retry, or cancel eligible Telegram file saves. Downloads can recover verified progress after a restart or interruption.
 - Direct MTProto files and streaming-backed videos and audio use the same Downloads panel. Playback can continue while a file download is paused or cancelled.
-- Pause All, Resume All, and actions on a selection work within the current account. Search by filename or filter by status. The panel shows progress, speed, and estimated time when available.
-- Configure persistence, automatic startup resume, individual cancel confirmation, and the pending indicator in Advanced. [Read the download guide](docs/resumable-downloads.md).
+- Enable Advanced Download Manager to add eligible files individually or in bulk to a persistent queue with no fixed pending-file cap. Review the selected size and estimated storage impact before adding a batch.
+- Use Automatic or Manual queue mode, hold or release jobs, change priority, and reorder eligible jobs within the same priority group using the drag handle, keyboard, or row menu.
+- Set a maximum of up to eight managed slots across all accounts, plus global and per-file speed limits. A file can wait for data center capacity even when app-wide slots are free. [How download slots work](docs/resumable-downloads.md#download-slots-and-data-center-capacity)
+- Use Pause All, Resume All, and selected actions for the current account. Search by filename, filter by status, and check batch totals, files remaining, or a row's full filename, destination, and status.
+- Configure automatic startup resume, the free-space reserve, individual cancellation confirmation, and the pending indicator in Advanced. [Read the download guide](docs/resumable-downloads.md)
 
 ## Message selection and forwarding
 

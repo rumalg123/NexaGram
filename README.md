@@ -12,9 +12,11 @@ NexaGram is an unofficial Telegram desktop client built on [Telegram Desktop](ht
 
 ## First launch
 
-The first public Windows x64 release is planned as **NexaGram 1.0.0 beta**. Install it in a separate directory or extract the portable ZIP to a new folder, then sign in. NexaGram uses its own profile and signed update feed. Existing Telegram Desktop and 64Gram installations keep their own profiles.
+NexaGram betas are available for Windows x64. For a new installation, install NexaGram in a separate directory or extract the portable ZIP to a new folder, then sign in. NexaGram uses its own profile and signed update feed. Existing Telegram Desktop and 64Gram installations keep their own profiles.
 
 Open **Settings → Advanced → Resumable Downloads** to enable [resumable downloads](docs/resumable-downloads.md), then restart NexaGram. The option to resume interrupted downloads on startup is separate and defaults to Off. **Install beta versions** in Advanced controls eligibility for future beta updates on installations configured for signed updates.
+
+Enable **Advanced Download Manager** in Advanced settings to queue files in bulk, set priorities, and use up to eight managed download slots shared across accounts. Pending files have no fixed count cap. Telegram's data center limits can allow fewer transfers at once. [Download queue and capacity guide](docs/resumable-downloads.md#download-slots-and-data-center-capacity)
 
 **About** shows the NexaGram version followed by the Telegram Desktop upstream version and the original 64Gram base version.
 

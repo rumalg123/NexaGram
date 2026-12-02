@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 import argparse
 
 def parse_changelog(changelog_path):
-    version_re = re.compile(r'([\d.-]+)\s+(\w+)?\s*\((\d{2}.\d{2}\.\d{2})\)')
+    version_re = re.compile(r'([\d.-]+)(?:[.\s]+([A-Za-z]\w*))?\s+\((\d{2}\.\d{2}\.\d{2})\)')
     entry_re = re.compile(r'-\s(.*)')
 
     with open(changelog_path, "r", encoding="utf-8") as f:

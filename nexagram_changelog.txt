@@ -1,3 +1,13 @@
+1.0.5.beta (02.12.26)
+
+- Remove the 64-file cap on pending managed downloads per account. Existing queues carry over, and the simultaneous download setting still allows up to eight managed slots across accounts.
+- Fix bulk download confirmation so a selection is submitted once. Report what was queued, already queued, already saved, started as an ordinary download, skipped, or failed. Keep unresolved messages selected for another try.
+- Show the selected size and estimated impact on the destination drive before adding a batch. Keep the free-space reserve in effect when transfers start.
+- Keep completed files in the batch totals. Show downloaded and remaining size, files remaining, and app-wide slot usage separately, and fix the stray question mark in the download indicator.
+- Fix Resume All after restart. Eligible downloads with verified destinations can resume while older jobs that need confirmation are reviewed separately. Unstarted jobs can also resume on startup after NexaGram has verified their saved destinations.
+- Stop repeated reserved-path pop-ups when browsing messages with files already in the queue.
+- Sync changes from 64Gram and official Telegram Desktop.
+
 1.0.4.beta (01.12.26)
 
 - Improve Windows download recovery by keeping the previous verified checkpoint available if an update to the checkpoint is interrupted.
