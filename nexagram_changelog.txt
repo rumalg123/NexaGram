@@ -7,6 +7,12 @@
 - Fix Resume All after restart. Eligible downloads with verified destinations can resume while older jobs that need confirmation are reviewed separately. Unstarted jobs can also resume on startup after NexaGram has verified their saved destinations.
 - Stop repeated reserved-path pop-ups when browsing messages with files already in the queue.
 - Sync changes from 64Gram and official Telegram Desktop.
+- Keep downloads moving after Telegram changes a file reference or delivery route. Preserve files that replaced an ordinary download's partial file, and report final write errors instead of marking the download complete.
+- Choose or change video covers in groups and supergroups, and step through videos frame by frame more reliably in the media viewer.
+- Improve protection for restricted videos in screen captures and system media controls.
+- Right-click messages in chat search results to open them in a new window or access chat actions. Keep unread markers stable while scrolling and refresh the favorites list after removing a sticker.
+- Hide Mini Apps and their open dialogs when NexaGram locks, and fix a crash if a Mini App download cannot write its file.
+- Fix Instant View when a window closes during a join request or when its account session ends.
 
 1.0.4.beta (01.12.26)
 
