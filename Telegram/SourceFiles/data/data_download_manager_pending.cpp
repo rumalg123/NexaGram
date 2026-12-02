@@ -55,6 +55,14 @@ using QueueResult = Storage::DownloadQueueResult;
 using QueuePriority = Storage::DownloadQueuePriority;
 using QueueDisposition = Storage::DownloadQueueDisposition;
 
+void RepaintManagedDocument(not_null<Main::Session*> session, const Job &job) {
+	if (job.queue) {
+		if (const auto document = session->data().documentLoaded(job.document)) {
+			session->data().requestDocumentViewRepaint(document);
+		}
+	}
+}
+
 FullMsgId SourceId(const Job &job) {
 	return { PeerId(job.peer), MsgId(job.message) };
 }
@@ -503,6 +511,11 @@ void DownloadManager::loadPending(
 		}
 		data.pending = std::move(*registry);
 		data.indexPending();
+		for (const auto &job : data.pending.jobs) {
+			if (Storage::ShowsManagedDownloadInChat(job)) {
+				RepaintManagedDocument(session, job);
+			}
+		}
 		pendingLoaderUpdated(true);
 		Storage::TracePendingDownload({}, "pending jobs discovered", int(ids->size()));
 		if (data.pendingRowsRequested) {
@@ -656,6 +669,7 @@ EnqueueDownloadResult DownloadManager::enqueueDownloads(
 		Test::RegisterDownloadJob(session, id.job, job->document, int(job->state), "queue_registered");
 		Test::DownloadJobEvent(session, id.job, "queue_disposition", int(job->queue->disposition), job->queue->order);
 		rows->push_back(id.job);
+		RepaintManagedDocument(session, *job);
 	}
 	if (sessionData(session).pendingRowsRequested) {
 		showPendingPage(base::make_weak(session), std::move(rows), 0);
@@ -676,6 +690,19 @@ Storage::PendingDownloadId DownloadManager::managedDownloadFor(uint64 account, u
 		}
 	}
 	return {};
+}
+
+bool DownloadManager::hasManagedDownloadInChat(
+		not_null<Main::Session*> session,
+		uint64 document) const {
+	const auto owner = _sessions.find(session);
+	if (owner == end(_sessions)) {
+		return false;
+	}
+	const auto &data = owner->second;
+	const auto index = data.pendingDocuments.constFind(document);
+	return index != data.pendingDocuments.cend()
+		&& Storage::ShowsManagedDownloadInChat(data.pending.jobs[*index]);
 }
 
 std::vector<Storage::DownloadStorageWork> DownloadManager::pendingStorageWork() const {
@@ -1190,6 +1217,11 @@ bool DownloadManager::updatePending(
 	Storage::TracePendingDownload(jobId, saved ? "job state" : "job state write failed", int(state));
 	Test::DownloadJobEvent(session.get(), jobId, "job_state", int(state), saved);
 	if (saved) {
+		if (state == State::Cancelling) {
+			if (const auto job = findPending(session, jobId)) {
+				RepaintManagedDocument(session, *job);
+			}
+		}
 		pendingLoaderUpdated(true);
 	}
 	return saved;
@@ -3249,6 +3281,7 @@ void DownloadManager::erasePending(
 		hidePendingRow(session, id);
 		Test::DownloadJobEvent(session.get(), id, "job_retire");
 		sessionData(session).pendingRuntime.remove(id);
+		RepaintManagedDocument(session, retired);
 		Storage::TracePendingDownload(id, "job retired");
 	} else if (const auto current = findPending(session, id); current && current->queue) {
 		pendingStorageFault(session, id, Storage::DownloadStorageIssue::Profile);

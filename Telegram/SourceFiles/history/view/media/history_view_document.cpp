@@ -739,12 +739,15 @@ void Document::draw(
 		}
 	}
 	bool loaded = dataLoaded(), displayLoading = _data->displayLoading();
+	const auto queued = showsQueuedDownload(_data);
 	const auto sti = context.imageStyle();
 	const auto stm = context.messageStyle();
 
 	int captionw = width - st::msgPadding.left() - st::msgPadding.right();
 
-	if (displayLoading && !mediaEditor) {
+	if (queued && _animation) {
+		_animation->radial.stop();
+	} else if (displayLoading && !mediaEditor && !queued) {
 		ensureAnimation();
 		if (!_animation->radial.animating()) {
 			_animation->radial.start(dataProgress());
@@ -777,7 +780,7 @@ void Document::draw(
 		}
 
 		if (!mediaEditor
-			&& (radial
+			&& (queued || radial
 				|| (!loaded && !_data->loading())
 				|| _data->waitingForAlbum())) {
 			const auto backOpacity = (loaded && !_data->uploading()) ? radialOpacity : 1.;
@@ -799,7 +802,9 @@ void Document::draw(
 				? &sti->historyFileThumbCancel
 				: nullptr;
 			p.setOpacity(backOpacity);
-			if (previous && radialOpacity > 0. && radialOpacity < 1.) {
+			if (queued) {
+				st::historyDownloadQueued.paintInCenter(p, inner, sti->historyFileThumbRadialFg->c);
+			} else if (previous && radialOpacity > 0. && radialOpacity < 1.) {
 				PaintInterpolatedIcon(p, icon, *previous, radialOpacity, inner);
 			} else {
 				icon.paintInCenter(p, inner);
@@ -811,7 +816,8 @@ void Document::draw(
 			}
 		}
 
-		if (_data->status != FileUploadFailed && !mediaEditor) {
+		if (_data->status != FileUploadFailed && !mediaEditor
+			&& (!queued || (loaded && !_data->loading()))) {
 			const auto &lnk = (_data->loading() || _data->uploading())
 				? thumbed->linkcancell
 				: dataLoaded()
@@ -870,6 +876,7 @@ void Document::draw(
 					? sti->historyFileThumbWaiting
 					: stm->historyFileWaiting;
 			} else if (!mediaEditor
+				&& !queued
 				&& !cornerDownload
 				&& (_data->loading() || _data->uploading())) {
 				return _data->isSongWithCover()
@@ -920,6 +927,8 @@ void Document::draw(
 					auto hq = PainterHighQualityEnabler(q);
 					q.drawArc(inner - Margins(stepInside), from, len);
 				}
+			} else if (queued && !cornerDownload && !_dataMedia->canBePlayed()) {
+				st::historyDownloadQueued.paintInCenter(q, inner, stm->historyFileRadialFg->c);
 			} else if (previous && radialOpacity > 0. && radialOpacity < 1.) {
 				PaintInterpolatedIcon(q, icon, *previous, radialOpacity, inner);
 			} else {
@@ -987,7 +996,7 @@ void Document::draw(
 		}
 
 		if (!mediaEditor) {
-			drawCornerDownload(p, context, mode);
+			drawCornerDownload(p, context, mode, queued);
 		}
 	}
 	auto namewidth = width - nameleft - nameright;
@@ -1071,6 +1080,10 @@ void Document::draw(
 	}
 
 	auto statusText = voiceStatusOverride.isEmpty() ? _statusText : voiceStatusOverride;
+	if (queued && !showPause && voiceStatusOverride.isEmpty()) {
+		statusText = st::normalFont->elided(
+			tr::lng_downloads_attachment_in_queue(tr::now), std::max(0, statuswidth));
+	}
 	p.setFont(st::normalFont);
 	p.setPen(stm->mediaFg);
 	p.drawTextLeft(nameleft, statustop, width, statusText);
@@ -1228,10 +1241,9 @@ bool Document::downloadInCorner() const {
 void Document::drawCornerDownload(
 		Painter &p,
 		const PaintContext &context,
-		LayoutMode mode) const {
-	if (dataLoaded()
-		|| _data->loadedInMediaCache()
-		|| !downloadInCorner()) {
+		LayoutMode mode,
+		bool queued) const {
+	if (!downloadInCorner() || (!queued && (dataLoaded() || _data->loadedInMediaCache()))) {
 		return;
 	}
 	auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
@@ -1268,7 +1280,11 @@ void Document::drawCornerDownload(
 			q.setBrush(Qt::NoBrush);
 			q.drawEllipse(inner);
 		}
-		icon.paintInCenter(q, inner);
+		if (queued) {
+			st::historyDownloadQueued.paintInCenter(q, inner, stm->historyFileRadialFg->c);
+		} else {
+			icon.paintInCenter(q, inner);
+		}
 		if (_animation && _animation->radial.animating()) {
 			const auto rinner = inner.marginsRemoved(QMargins(st::historyAudioRadialLine, st::historyAudioRadialLine, st::historyAudioRadialLine, st::historyAudioRadialLine));
 			_animation->radial.draw(q, rinner, st::historyAudioRadialLine, stm->historyFileRadialFg);
@@ -1294,9 +1310,8 @@ TextState Document::cornerDownloadTextState(
 		StateRequest request,
 		LayoutMode mode) const {
 	auto result = TextState(_parent);
-	if (dataLoaded()
-		|| _data->loadedInMediaCache()
-		|| !downloadInCorner()) {
+	const auto queued = showsQueuedDownload(_data);
+	if (!downloadInCorner() || (!queued && (dataLoaded() || _data->loadedInMediaCache()))) {
 		return result;
 	}
 	auto topMinus = isBubbleTop() ? 0 : st::msgFileTopMinus;
@@ -1308,7 +1323,7 @@ TextState Document::cornerDownloadTextState(
 	const auto size = st::historyAudioDownloadSize;
 	const auto inner = style::rtlrect(st.padding.left() + shift, st.padding.top() - topMinus + shift, size, size, width());
 	if (inner.contains(point)) {
-		result.link = _data->loading() ? _cancell : _savel;
+		result.link = (!queued && _data->loading()) ? _cancell : _savel;
 	}
 	return result;
 }
@@ -1332,6 +1347,7 @@ TextState Document::textState(
 
 	ensureDataMediaCreated();
 	bool loaded = dataLoaded();
+	const auto queued = showsQueuedDownload(_data);
 
 	updateStatusText();
 
@@ -1353,12 +1369,16 @@ TextState Document::textState(
 	const auto filenameMoused = QRect(nameleft, nametop, namewidth, st::semiboldFont->height).contains(point);
 	_tooltipFilename.setMoused(filenameMoused);
 	if (const auto thumbed = Get<HistoryDocumentThumbed>()) {
-		if ((_data->loading() || _data->uploading()) && rthumb.contains(point)) {
+		if (queued && inner.contains(point)) {
+			result.link = _savel;
+			return result;
+		}
+		if (!queued && (_data->loading() || _data->uploading()) && rthumb.contains(point)) {
 			result.link = _cancell;
 			return result;
 		}
 
-		if (_data->status != FileUploadFailed) {
+		if (_data->status != FileUploadFailed && (!queued || (loaded && !_data->loading()))) {
 			if (style::rtlrect(nameleft, linktop, thumbed->linkw, st::semiboldFont->height, width).contains(point)) {
 				result.link = (_data->loading() || _data->uploading())
 					? thumbed->linkcancell
@@ -1372,9 +1392,14 @@ TextState Document::textState(
 		if (const auto state = cornerDownloadTextState(point, request, mode); state.link) {
 			return state;
 		}
-		if ((_data->loading() || _data->uploading()) && inner.contains(point) && !downloadInCorner()) {
-			result.link = _cancell;
-			return result;
+		if (inner.contains(point) && !downloadInCorner()) {
+			if (queued && !_dataMedia->canBePlayed()) {
+				result.link = _savel;
+				return result;
+			} else if (!queued && (_data->loading() || _data->uploading())) {
+				result.link = _cancell;
+				return result;
+			}
 		}
 	}
 

@@ -244,7 +244,7 @@ private:
 
 	void validateRoundingMask(QSize size) const;
 
-	[[nodiscard]] bool downloadInCorner() const;
+	[[nodiscard]] bool downloadInCorner(bool queued = false) const;
 	void drawCornerStatus(
 		Painter &p,
 		const PaintContext &context,

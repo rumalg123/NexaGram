@@ -562,9 +562,9 @@ void Gif::validateRoundingMask(QSize size) const {
 	}
 }
 
-bool Gif::downloadInCorner() const {
+bool Gif::downloadInCorner(bool queued) const {
 	return _data->isVideoFile()
-		&& (_data->loading() || !autoplayEnabled())
+		&& (queued || _data->loading() || !autoplayEnabled())
 		&& _realParent->allowsMediaDownloadControls()
 		&& _data->canBeStreamed()
 		&& !_data->inappPlaybackFailed();
@@ -635,9 +635,10 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
 	const auto displayLoading = (item->isSending() || _data->displayLoading());
 	const auto st = context.st;
 	const auto sti = context.imageStyle();
-	const auto cornerDownload = downloadInCorner();
-	const auto autoplay = autoplayEligible(true);
 	const auto mediaEditor = (_parent->context() == Context::MediaEditor);
+	const auto queued = showsQueuedDownload(_data);
+	const auto cornerDownload = downloadInCorner(queued);
+	const auto autoplay = autoplayEligible(true);
 	const auto activeRoundPlaying = activeRoundStreamed();
 
 	auto paintx = 0, painty = 0, paintw = width(), painth = height();
@@ -712,8 +713,11 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
 		? &_streamed->instance
 		: nullptr;
 
-	if (displayLoading
+	if (queued && _animation) {
+		_animation->radial.stop();
+	} else if (displayLoading
 		&& !mediaEditor
+		&& !queued
 		&& (!streamedForWaiting
 			|| item->isSending()
 			|| _data->uploading()
@@ -882,6 +886,8 @@ void Gif::draw(Painter &p, const PaintContext &context) const {
 				sti->historyFileThumbRadialFg,
 				context.paused);
 			PaintTtlSingleViewBadge(p, inner, _realParent, context);
+		} else if (queued && !cornerDownload && icon == &sti->historyFileThumbDownload) {
+			st::historyDownloadQueued.paintInCenter(p, inner, sti->historyFileThumbRadialFg->c);
 		} else if (icon) {
 			icon->paintInCenter(p, inner);
 		}
@@ -1348,18 +1354,24 @@ void Gif::drawCornerStatus(
 		Painter &p,
 		const PaintContext &context,
 		QPoint position) const {
-	if (!needCornerStatusDisplay()) {
+	const auto queued = showsQueuedDownload(_data);
+	if (!queued && !needCornerStatusDisplay()) {
 		return;
 	}
 	const auto own = activeOwnStreamed();
-	const auto download = downloadInCorner()
-		&& !dataLoaded()
-		&& !_data->loadedInMediaCache();
+	const auto download = downloadInCorner(queued)
+		&& (queued || (!dataLoaded() && !_data->loadedInMediaCache()));
+	const auto queueText = queued
+		? st::normalFont->elided(tr::lng_downloads_attachment_in_queue(tr::now),
+			std::max(0, width() - 2 * st::msgDateImgDelta
+				- 2 * st::msgDateImgPadding.x()
+				- (download ? st::historyVideoDownloadSize + 2 * st::msgDateImgPadding.y() : 0)))
+		: QString();
 	PaintVideoCornerStatus(p, context, {
-		.text = ((own && !own->frozenStatusText.isEmpty())
+		.text = (queued && !download) ? queueText : ((own && !own->frozenStatusText.isEmpty())
 			? own->frozenStatusText
 			: _statusText),
-		.downloadSize = _downloadSize,
+		.downloadSize = queued ? queueText : _downloadSize,
 		.position = position,
 		.outerWidth = width(),
 		.radial = ((_animation && _animation->radial.animating())
@@ -1367,6 +1379,7 @@ void Gif::drawCornerStatus(
 			: nullptr),
 		.download = download,
 		.loading = _data->loading(),
+		.queued = queued,
 		.mute = (_streamed && _data->isVideoFile() && !download),
 	});
 }
@@ -1376,11 +1389,13 @@ TextState Gif::cornerStatusTextState(
 		StateRequest request,
 		QPoint position) const {
 	auto result = TextState(_parent);
-	if (!needCornerStatusDisplay() || !downloadInCorner() || dataLoaded()) {
+	const auto queued = showsQueuedDownload(_data);
+	if (!downloadInCorner(queued)
+		|| (!queued && (!needCornerStatusDisplay() || dataLoaded() || _data->loadedInMediaCache()))) {
 		return result;
 	}
-	if (VideoCornerDownloadRect(position).contains(point)) {
-		result.link = _data->loading() ? _cancell : _savel;
+	if (VideoCornerDownloadRect(position, queued ? width() : 0).contains(point)) {
+		result.link = (!queued && _data->loading()) ? _cancell : _savel;
 	}
 	return result;
 }
@@ -1788,6 +1803,7 @@ void Gif::drawGrouped(
 	ensureDataMediaCreated();
 	const auto item = _parent->data();
 	const auto mediaEditor = (_parent->context() == Context::MediaEditor);
+	const auto queued = showsQueuedDownload(_data);
 	const auto loaded = dataLoaded();
 	const auto displayLoading = item->isSending()
 		|| item->hasFailed()
@@ -1795,7 +1811,7 @@ void Gif::drawGrouped(
 	const auto st = context.st;
 	const auto sti = context.imageStyle();
 	_smallGroupPart = !fullFeaturedGrouped(sides);
-	const auto cornerDownload = !_smallGroupPart && downloadInCorner();
+	const auto cornerDownload = !_smallGroupPart && downloadInCorner(queued);
 
 	const auto revealed = mediaEditor ? 1. : revealedProgress();
 	const auto fullHiddenBySpoiler = (revealed == 0.);
@@ -1827,8 +1843,11 @@ void Gif::drawGrouped(
 		? &_streamed->instance
 		: nullptr;
 
-	if (displayLoading
+	if (queued && _animation) {
+		_animation->radial.stop();
+	} else if (displayLoading
 		&& !mediaEditor
+		&& !queued
 		&& (!streamedForWaiting
 			|| item->isSending()
 			|| _data->uploading()
@@ -1960,7 +1979,9 @@ void Gif::drawGrouped(
 		const auto previous = _data->waitingForAlbum()
 			? &sti->historyFileThumbCancel
 			: nullptr;
-		if (icon) {
+		if (queued && !cornerDownload && icon == &sti->historyFileThumbDownload) {
+			st::historyDownloadQueued.paintInCenter(p, inner, sti->historyFileThumbRadialFg->c);
+		} else if (icon) {
 			if (previous && radialOpacity > 0. && radialOpacity < 1.) {
 				PaintInterpolatedIcon(p, *icon, *previous, radialOpacity, inner);
 			} else {
@@ -1992,6 +2013,25 @@ void Gif::drawGrouped(
 	}
 	if (!_smallGroupPart && !mediaEditor) {
 		drawCornerStatus(p, context, geometry.topLeft());
+	} else if (queued && !_sensitiveSpoiler
+		&& (!paintInCenter || currentAction(false) != Action::Download)) {
+		const auto size = st::historyAudioDownloadSize;
+		const auto skip = st::msgDateImgDelta;
+		if (geometry.width() >= size + 2 * skip && geometry.height() >= size + 2 * skip) {
+			const auto left = style::RightToLeft()
+				? geometry.x() + geometry.width() - size - skip
+				: geometry.x() + skip;
+			const auto badge = QRect(left, geometry.y() + skip, size, size);
+			p.save();
+			{
+				PainterHighQualityEnabler hq(p);
+				p.setPen(Qt::NoPen);
+				p.setBrush(sti->msgDateImgBg);
+				p.drawEllipse(badge);
+			}
+			st::historyDownloadQueued.paintInCenter(p, badge, sti->historyFileThumbRadialFg->c);
+			p.restore();
+		}
 	}
 }
 
@@ -2034,11 +2074,12 @@ Gif::Action Gif::currentAction(bool fullFeatured) const {
 		|| autoplayEligible(fullFeatured)) {
 		return Action::Streaming;
 	}
-	const auto cornerDownload = fullFeatured && downloadInCorner();
+	const auto queued = showsQueuedDownload(_data);
+	const auto cornerDownload = fullFeatured && downloadInCorner(queued);
 	if ((dataLoaded() || _dataMedia->canBePlayed())
-		&& (!_data->displayLoading() || cornerDownload)) {
+		&& (queued || !_data->displayLoading() || cornerDownload)) {
 		return Action::Open;
-	} else if (_data->loading()) {
+	} else if (!queued && _data->loading()) {
 		return Action::Cancel;
 	}
 	return Action::Download;

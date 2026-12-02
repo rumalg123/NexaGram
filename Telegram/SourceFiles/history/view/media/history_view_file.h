@@ -54,6 +54,7 @@ protected:
 		not_null<DocumentData*> document,
 		not_null<HistoryItem*> realParent,
 		Fn<bool()> openHook = nullptr);
+	[[nodiscard]] bool showsQueuedDownload(not_null<DocumentData*> document) const;
 
 	// >= 0 will contain download / upload string, _statusSize = loaded bytes
 	// < 0 will contain played string, _statusSize = -(seconds + 1) played

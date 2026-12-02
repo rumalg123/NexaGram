@@ -18,14 +18,15 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace HistoryView {
 
-QRect VideoCornerDownloadRect(QPoint position) {
+QRect VideoCornerDownloadRect(QPoint position, int outerWidth) {
 	const auto padding = st::msgDateImgPadding;
 	const auto statusX = position.x() + st::msgDateImgDelta + padding.x();
 	const auto statusY = position.y() + st::msgDateImgDelta + padding.y();
-	return Rect(
-		statusX + padding.y() - padding.x(),
-		statusY,
-		Size(st::historyVideoDownloadSize));
+	const auto left = statusX + padding.y() - padding.x();
+	const auto size = st::historyVideoDownloadSize;
+	return outerWidth
+		? style::rtlrect(left, statusY, size, size, outerWidth)
+		: Rect(left, statusY, Size(size));
 }
 
 void PaintVideoCornerStatus(
@@ -84,12 +85,16 @@ void PaintVideoCornerStatus(
 			outerWidth,
 			status.downloadSize,
 			textWidth);
-		const auto inner = VideoCornerDownloadRect(position);
+		const auto inner = VideoCornerDownloadRect(position, status.queued ? outerWidth : 0);
 		const auto &icon = status.loading
 			? sti->historyVideoCancel
 			: sti->historyVideoDownload;
-		icon.paintInCenter(p, inner);
-		if (status.radial) {
+		if (status.queued) {
+			st::historyDownloadQueued.paintInCenter(p, inner, sti->historyFileThumbRadialFg->c);
+		} else {
+			icon.paintInCenter(p, inner);
+		}
+		if (status.radial && !status.queued) {
 			const auto line = st::historyVideoRadialLine;
 			status.radial->draw(
 				p,

@@ -85,6 +85,7 @@ historyFileThumbPauseSelected: icon {{ "history_file_pause", historyFileThumbIco
 historyFileThumbPlaySelected: icon {{ "history_file_play", historyFileThumbIconFgSelected }};
 historyFileThumbWaiting: icon {{ "mediaview/save_check", historyFileThumbIconFg }};
 historyFileThumbWaitingSelected: icon {{ "mediaview/save_check", historyFileThumbIconFgSelected }};
+historyDownloadQueued: icon {{ "dialogs/dialogs_sending", historyFileThumbIconFg }};
 historySentSelectedIcon: icon {{ "history_sent", historyOutIconFgSelected, point(2px, 4px) }};
 historySentInvertedIcon: icon {{ "history_sent", historyIconFgInverted, point(2px, 4px) }};
 historyReceivedSelectedIcon: icon {{ "history_received", historyOutIconFgSelected, point(2px, 4px) }};

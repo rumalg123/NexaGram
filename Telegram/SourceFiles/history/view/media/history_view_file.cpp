@@ -7,7 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "history/view/media/history_view_file.h"
 
+#include "core/application.h"
 #include "data/data_document.h"
+#include "data/data_download_manager.h"
 #include "data/data_file_click_handler.h"
 #include "data/data_session.h"
 #include "history/view/media/history_view_media_common.h"
@@ -175,6 +177,16 @@ void File::setDocumentLinks(
 				_parent->delegate()->elementCancelUpload(id);
 			}),
 			context));
+}
+
+bool File::showsQueuedDownload(not_null<DocumentData*> document) const {
+	return _parent->context() != Context::MediaEditor
+		&& (!document->loading() || document->persistentDownloadPaused())
+		&& !document->uploading()
+		&& Core::App().downloadManager().hasManagedDownloadInChat(
+			&document->session(), document->id)
+		&& _realParent->allowsMediaDownloadControls()
+		&& document->persistentSourceAllowed(_realParent->fullId());
 }
 
 File::~File() = default;

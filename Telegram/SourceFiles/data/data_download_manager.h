@@ -204,6 +204,7 @@ public:
 		uint64 account, const std::vector<EnqueueDownloadRequest> &requests);
 	[[nodiscard]] std::vector<QueuedDownload> queuedDownloads(uint64 account) const;
 	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
+	[[nodiscard]] bool hasManagedDownloadInChat(not_null<Main::Session*> session, uint64 document) const;
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] PendingDownloadSummary pendingSummary(uint64 account = 0) const;
 	[[nodiscard]] Storage::DownloadBatchProgress downloadBarBatch(

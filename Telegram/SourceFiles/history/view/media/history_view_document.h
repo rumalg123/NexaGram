@@ -148,7 +148,8 @@ private:
 	void drawCornerDownload(
 		Painter &p,
 		const PaintContext &context,
-		LayoutMode mode) const;
+		LayoutMode mode,
+		bool queued) const;
 	void paintPlaybackBlobs(
 		Painter &p,
 		const PaintContext &context,

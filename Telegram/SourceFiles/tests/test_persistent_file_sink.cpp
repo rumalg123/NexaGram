@@ -1860,6 +1860,23 @@ void TestS9DownloadStorageProjection() {
 
 void TestS9DownloadPresentation() {
 	using Status = Storage::DownloadStatus;
+	using State = Storage::PendingDownloadState;
+	auto attachment = Storage::PendingDownload();
+	Check(!Storage::ShowsManagedDownloadInChat(attachment),
+		"ordinary and legacy downloads keep their original chat presentation");
+	attachment.queue.emplace();
+	Check(Storage::ShowsManagedDownloadInChat(attachment),
+		"a persisted managed job can be shown before its transfer starts");
+	attachment.queue->disposition = Storage::DownloadQueueDisposition::Held;
+	Check(Storage::ShowsManagedDownloadInChat(attachment),
+		"a held file is still in the queue");
+	attachment.state = State::Paused;
+	Check(Storage::ShowsManagedDownloadInChat(attachment),
+		"a paused job retains its queue membership");
+	attachment.state = State::Cancelling;
+	Check(!Storage::ShowsManagedDownloadInChat(attachment),
+		"a cancelled download's cleanup record stays out of chat");
+
 	auto ledger = Storage::DownloadBatchLedger();
 	auto progress = Storage::DownloadBatchProgress(ledger);
 	progress.add(100, 100, Status::Finalizing);

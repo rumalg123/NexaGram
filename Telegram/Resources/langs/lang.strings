@@ -5990,6 +5990,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_advanced_manual_about" = "New downloads are held until release. In Automatic mode, new downloads start as slots become available. Existing holds stay in place when you change modes.";
 "lng_downloads_open_manager" = "Open Download Manager";
 "lng_downloads_queue_status" = "Queued";
+"lng_downloads_attachment_in_queue" = "In download queue";
 "lng_downloads_held_status" = "Held";
 "lng_downloads_startup_status" = "Waiting for startup authorization";
 "lng_downloads_drain_status" = "Draining";

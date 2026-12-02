@@ -26,6 +26,7 @@ struct VideoCornerStatus {
 	Ui::RadialAnimation *radial = nullptr;
 	bool download = false;
 	bool loading = false;
+	bool queued = false;
 	bool mute = false;
 };
 
@@ -34,7 +35,7 @@ void PaintVideoCornerStatus(
 	const Ui::ChatPaintContext &context,
 	const VideoCornerStatus &status);
 
-[[nodiscard]] QRect VideoCornerDownloadRect(QPoint position);
+[[nodiscard]] QRect VideoCornerDownloadRect(QPoint position, int outerWidth = 0);
 
 void PaintVideoTimestampMark(
 	Painter &p,

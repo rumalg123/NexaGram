@@ -75,6 +75,10 @@ struct PendingDownload {
 	bool operator==(const PendingDownload &) const = default;
 };
 
+[[nodiscard]] inline bool ShowsManagedDownloadInChat(const PendingDownload &job) {
+	return job.queue.has_value() && job.state != PendingDownloadState::Cancelling;
+}
+
 using PendingDownloadList = std::vector<PendingDownload>;
 
 struct PendingDownloadRegistry {
