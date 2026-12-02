@@ -1893,25 +1893,32 @@ void TestS9DownloadPresentation() {
 
 	const auto first = Storage::PendingDownloadId{ 1, QUuid::createUuid() };
 	const auto second = Storage::PendingDownloadId{ 2, QUuid::createUuid() };
-	auto running = Storage::DownloadBatchProgress();
-	running.add(40, 80, Status::Downloading);
-	running.add(10, 60, Status::Downloading);
+	auto firstActive = Storage::DownloadBatchProgress();
+	firstActive.add(40, 80, Status::Downloading);
+	auto secondActive = Storage::DownloadBatchProgress();
+	secondActive.add(10, 60, Status::Paused);
 	auto runningRows = Storage::DownloadIndicatorRows();
 	runningRows.add(first, 40, 80, false);
 	runningRows.add(second, 10, 60, false);
 	runningRows.add({}, 5, 20, false);
+	auto running = Storage::DownloadBatchProgress();
+	runningRows.addAccountBatch(running, first.account, firstActive, true);
+	runningRows.addAccountBatch(running, second.account, secondActive, true);
 	const auto before = runningRows.progress(running, {}, true);
 	Check(before.written == 55 && before.total == 160 && runningRows.count == 1,
 		"sidebar counts resumable files from both accounts and adds ordinary transfers once");
 
 	auto retired = Storage::DownloadBatchLedger();
 	retired.finish(80);
-	auto afterRetirement = Storage::DownloadBatchProgress(retired);
-	afterRetirement.add(10, 60, Status::Downloading);
+	const auto firstCompleted = Storage::DownloadBatchProgress(retired);
+	auto sameBatch = firstCompleted;
+	sameBatch.add(10, 60, Status::Downloading);
 	auto retainedRows = Storage::DownloadIndicatorRows();
 	retainedRows.add(first, 80, 80, true);
 	retainedRows.add(second, 10, 60, false);
 	retainedRows.add({}, 5, 20, false);
+	auto afterRetirement = Storage::DownloadBatchProgress();
+	retainedRows.addAccountBatch(afterRetirement, first.account, sameBatch, true);
 	const auto after = retainedRows.progress(afterRetirement, {}, true);
 	Check(after.written == 95 && after.total == before.total
 		&& retainedRows.count == runningRows.count && retainedRows.completed == 0,
@@ -1920,9 +1927,26 @@ void TestS9DownloadPresentation() {
 	Check(activeOnly.written == 15 && activeOnly.total == 80,
 		"with idle pending downloads hidden, sidebar counts only active resumable bytes plus ordinary downloads");
 
-	retired.finish(60);
-	const auto settled = Storage::DownloadBatchProgress(retired);
-	Check(retainedRows.showsBatch(settled, true) && !runningRows.showsBatch(settled, true),
+	auto crossAccount = Storage::DownloadBatchProgress();
+	retainedRows.addAccountBatch(crossAccount, first.account, firstCompleted, true);
+	retainedRows.addAccountBatch(crossAccount, second.account, secondActive, true);
+	const auto scoped = retainedRows.progress(crossAccount, {}, true);
+	Check(crossAccount.remainingFiles() == 1 && crossAccount.completed == 0
+		&& scoped.written == 15 && scoped.total == 80,
+		"a settled batch in another account does not inflate a paused job's sidebar totals");
+
+	auto secondLedger = Storage::DownloadBatchLedger();
+	secondLedger.finish(60);
+	const auto secondCompleted = Storage::DownloadBatchProgress(secondLedger);
+	auto settled = Storage::DownloadBatchProgress();
+	retainedRows.addAccountBatch(settled, first.account, firstCompleted, false);
+	retainedRows.addAccountBatch(settled, second.account, secondCompleted, false);
+	Check(retainedRows.showsBatch(settled, true) && settled.completed == 1
+		&& settled.bytes.total == 80,
+		"only the account with a visible completion supplies a finished batch");
+	auto cleared = Storage::DownloadBatchProgress();
+	runningRows.addAccountBatch(cleared, first.account, firstCompleted, false);
+	Check(!runningRows.showsBatch(cleared, true),
 		"completed resumable totals disappear after their last visible completion is cleared");
 }
 
@@ -1947,7 +1971,7 @@ void TestS9DownloadAdmission() {
 		"reconciled job identities can leave the selection");
 	Check(!Storage::ResolvedDownloadAdmission(Outcome::Unavailable)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::Ineligible)
-		&& !Storage::ResolvedDownloadAdmission(Outcome::Unavailable)
+		&& !Storage::ResolvedDownloadAdmission(Outcome::NativePlanned)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::DestinationUnavailable)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::WriteFailed)
 		&& !Storage::ResolvedDownloadAdmission(Outcome::Conflict),
@@ -1965,6 +1989,11 @@ void TestS9DownloadAdmission() {
 		&& counts[int(Outcome::Queued)] == 91
 		&& counts[int(Outcome::NativeStarted)] == 1,
 		"every selected identity has one result including ordinary and unsaved work");
+	outcomes[1].second = Outcome::NativePlanned;
+	const auto preview = Storage::CountDownloadAdmissions(outcomes);
+	Check(preview[int(Outcome::NativePlanned)] == 1
+		&& preview[int(Outcome::NativeStarted)] == 0,
+		"mixed preview accounts for an ordinary download before it is authorized");
 }
 
 void TestS8DownloadReorder(const QTemporaryDir &dir) {

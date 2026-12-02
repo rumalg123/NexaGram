@@ -1561,7 +1561,8 @@ rpl::producer<Ui::DownloadBarProgress> MakeDownloadBarProgress() {
 					rows.add(entry->pending, entry->ready, entry->total, entry->done);
 				}
 			}
-			const auto bytes = rows.progress(summary.batch, summary.transferringBytes, showPending);
+			const auto batch = showPending ? manager.downloadBarBatch(rows) : Storage::DownloadBatchProgress();
+			const auto bytes = rows.progress(batch, summary.transferringBytes, showPending);
 			consumer.put_next(Ui::DownloadBarProgress{ bytes.written, bytes.total });
 		};
 		const auto timer = lifetime.make_state<base::Timer>(update);
@@ -1641,6 +1642,7 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 			auto ordinaryItem = (const DownloadObject*) nullptr;
 			auto resumableItem = (const DownloadObject*) nullptr;
 			auto rows = Storage::DownloadIndicatorRows();
+			const auto summary = manager.pendingSummary();
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
 			for (const auto id : manager.loadingList()) {
 				if (id->hiddenByView) {
@@ -1648,6 +1650,9 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 				}
 				rows.add(id->pending, id->ready, id->total, id->done);
 				const auto resumable = !id->pending.job.isNull();
+				if (resumable && id->done && summary.batch.remainingFiles()) {
+					continue;
+				}
 				const auto pending = (!resumable || showPending || id->done)
 					? std::nullopt
 					: manager.pendingView(id->pending);
@@ -1658,14 +1663,14 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 					single = &id->object;
 				}
 			}
-			const auto summary = manager.pendingSummary();
 			content.count = rows.count;
 			content.done = rows.completed;
 			content.transferring = rows.count - rows.completed + summary.transferring;
-			if (rows.showsBatch(summary.batch, showPending)) {
-				content.pending = int(summary.batch.remainingFiles());
-				content.count += content.pending + int(summary.batch.completed);
-				content.done += int(summary.batch.completed);
+			const auto batch = showPending ? manager.downloadBarBatch(rows) : Storage::DownloadBatchProgress();
+			if (rows.showsBatch(batch, showPending)) {
+				content.pending = int(batch.remainingFiles());
+				content.count += content.pending + int(batch.completed);
+				content.done += int(batch.completed);
 				if (content.pending) {
 					content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
 						lt_result_count, Lang::FormatCountDecimal(content.count - content.done));

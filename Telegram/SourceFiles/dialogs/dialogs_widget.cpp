@@ -1717,12 +1717,32 @@ void Widget::setupDownloadBar() {
 
 			_downloadBar->clicks(
 			) | rpl::on_next([=] {
-				auto &&list = Core::App().downloadManager().loadingList();
+				auto &manager = Core::App().downloadManager();
 				const auto guard = gsl::finally([] {
 					Core::App().downloadManager().clearIfFinished();
 				});
+				const auto current = &controller()->session();
+				if (const auto owner = manager.pendingDownloadBarSession(current)) {
+					const auto show = [](not_null<Window::SessionController*> controller) {
+						controller->showSection(Info::Downloads::Make(controller->session().user()));
+					};
+					if (owner == current) {
+						show(controller());
+					} else {
+						controller()->window().invokeForSessionController(
+							&owner->account(),
+							nullptr,
+							[=, account = owner->uniqueId()](not_null<Window::SessionController*> controller) {
+								if (controller->session().uniqueId() == account) {
+									show(controller);
+									controller->window().activate();
+								}
+							});
+					}
+					return;
+				}
 				auto first = (HistoryItem*)nullptr;
-				for (const auto id : list) {
+				for (const auto id : manager.loadingList()) {
 					if (!first) {
 						first = id->object.item;
 					} else {

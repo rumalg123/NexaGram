@@ -6038,6 +6038,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_queue_added" = "Added to the download queue.";
 "lng_downloads_queue_duplicate_count" = "Duplicates: {result_count}";
 "lng_downloads_queue_review" = "Add these eligible files to this account's download queue?";
+"lng_downloads_mixed_review" = "Download the selected files? Eligible files will be added to this account's download queue.";
 "lng_downloads_queue_eligible_count" = "Eligible: {result_count}";
 "lng_downloads_review_known_size" = "Known size of selected files: {size}";
 "lng_downloads_review_added_size" = "Size to add to the managed queue: {size}";
@@ -6052,6 +6053,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_downloads_selection_total" = "Selected: {result_count}";
 "lng_downloads_selection_already_queued" = "Already queued: {result_count}";
 "lng_downloads_selection_already_downloaded" = "Already saved: {result_count}";
+"lng_downloads_selection_native_planned" = "To download outside the managed queue: {result_count}";
 "lng_downloads_selection_native_started" = "Sent to ordinary downloads: {result_count}";
 "lng_downloads_selection_unavailable" = "Source unavailable: {result_count}";
 "lng_downloads_selection_ineligible" = "Ineligible: {result_count}";

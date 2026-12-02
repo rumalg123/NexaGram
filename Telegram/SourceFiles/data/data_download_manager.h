@@ -206,6 +206,10 @@ public:
 	[[nodiscard]] Storage::PendingDownloadId managedDownloadFor(uint64 account, uint64 document) const;
 	[[nodiscard]] bool hasPendingDocument(uint64 account, uint64 document) const;
 	[[nodiscard]] PendingDownloadSummary pendingSummary(uint64 account = 0) const;
+	[[nodiscard]] Storage::DownloadBatchProgress downloadBarBatch(
+		const Storage::DownloadIndicatorRows &rows) const;
+	[[nodiscard]] Main::Session *pendingDownloadBarSession(
+		not_null<Main::Session*> current) const;
 	[[nodiscard]] std::vector<Storage::DownloadStorageWork> pendingStorageWork() const;
 	[[nodiscard]] int managedPermitCount(uint64 account = 0) const;
 	[[nodiscard]] bool managedSourceCurrent(not_null<Main::Session*> session,

@@ -70,6 +70,7 @@ using Outcome = Storage::DownloadAdmissionOutcome;
 using Outcomes = base::flat_map<FullMsgId, Outcome>;
 using ReviewedDocuments = base::flat_map<FullMsgId, uint64>;
 using ResolvedSelection = Fn<void(const Selection&)>;
+using OrdinaryDownloads = Fn<Outcomes(const QString&, const Outcomes&)>;
 
 struct QueueSelectionPlan {
 	Outcomes outcomes;
@@ -100,6 +101,7 @@ QString AdmissionSummary(
 	add(Outcome::Queued, tr::lng_downloads_bulk_accepted);
 	add(Outcome::AlreadyQueued, tr::lng_downloads_selection_already_queued);
 	add(Outcome::AlreadyDownloaded, tr::lng_downloads_selection_already_downloaded);
+	add(Outcome::NativePlanned, tr::lng_downloads_selection_native_planned);
 	add(Outcome::NativeStarted, tr::lng_downloads_selection_native_started);
 	add(Outcome::Unavailable, tr::lng_downloads_selection_unavailable);
 	add(Outcome::Ineligible, tr::lng_downloads_selection_ineligible);
@@ -216,7 +218,8 @@ void QueueSelectionInFolder(
 		const Selection &ids,
 		QString folder,
 		ResolvedSelection done,
-		Outcomes ordinary = {}) {
+		Outcomes ordinary = {},
+		OrdinaryDownloads startOrdinary = nullptr) {
 	const auto session = &controller->session();
 	const auto account = session->uniqueId();
 	if (folder.isEmpty()) {
@@ -241,8 +244,20 @@ void QueueSelectionInFolder(
 		}
 	});
 	const auto preview = PlanQueueSelection(session, ids, folder, ordinary);
+	const auto resolveOrdinary = [=](Outcomes outcomes) {
+		if (startOrdinary) {
+			const auto results = startOrdinary(folder, outcomes);
+			for (auto &[id, outcome] : outcomes) {
+				if (outcome == Outcome::NativePlanned) {
+					const auto result = results.find(id);
+					outcome = (result != results.end()) ? result->second : Outcome::Unavailable;
+				}
+			}
+		}
+		return outcomes;
+	};
 	if (preview.requests.empty()) {
-		report(preview.outcomes);
+		report(resolveOrdinary(preview.outcomes));
 		return;
 	}
 	auto reviewed = ReviewedDocuments();
@@ -257,7 +272,12 @@ void QueueSelectionInFolder(
 			|| controller->session().uniqueId() != account) {
 			return;
 		}
-		auto plan = PlanQueueSelection(session, ids, folder, earlierOutcomes, &reviewed);
+		auto plan = PlanQueueSelection(
+			session,
+			ids,
+			folder,
+			resolveOrdinary(earlierOutcomes),
+			&reviewed);
 		auto &manager = Core::App().downloadManager();
 		using Result = Storage::DownloadQueueResult;
 		const auto batch = plan.requests.empty()
@@ -292,7 +312,9 @@ void QueueSelectionInFolder(
 		}
 		report(plan.outcomes);
 	});
-	auto summary = tr::lng_downloads_queue_review(tr::now) + u"\n"_q
+	const auto mixed = !ordinary.empty();
+	auto summary = (mixed ? tr::lng_downloads_mixed_review(tr::now)
+		: tr::lng_downloads_queue_review(tr::now)) + u"\n"_q
 		+ AdmissionSummary(preview.outcomes, int(preview.requests.size()))
 		+ u"\n"_q + tr::lng_downloads_review_known_size(tr::now,
 			lt_size, Ui::FormatSizeText(preview.knownBytes))
@@ -336,7 +358,8 @@ void QueueSelectionInFolder(
 			window->show(Ui::MakeConfirmBox({
 				.text = std::move(text),
 				.confirmed = Fn<void(Fn<void()>)>(commit),
-				.confirmText = tr::lng_downloads_add_queue(),
+				.confirmText = mixed ? tr::lng_context_save_documents_selected()
+					: tr::lng_downloads_add_queue(),
 				.labelBreakEverywhere = true,
 			}));
 		});
@@ -524,7 +547,7 @@ void AddAction(
 	};
 	const auto saveDocuments = [=](
 			const QString &folderPath,
-			bool queueEligible,
+			const Outcomes *planned,
 			Outcomes &outcomes) {
 		const auto nameKey = [](const QString &path) {
 			return QFileInfo(path).fileName().normalized(
@@ -542,12 +565,19 @@ void AddAction(
 		}
 		auto savedDocuments = base::flat_set<not_null<DocumentData*>>();
 		for (const auto &[document, origin] : documents) {
+			if (planned) {
+				const auto i = planned->find(origin);
+				if (i == planned->end() || i->second != Outcome::NativePlanned) {
+					continue;
+				}
+			}
 			const auto current = document->owner().message(origin);
 			if (!current || current->forbidsSaving() || !current->media() || current->media()->document() != document) {
 				outcomes.emplace(origin, current ? Outcome::Ineligible : Outcome::Unavailable);
 				continue;
 			}
-			if (queueEligible && document->persistentSourceAllowed(origin)) {
+			if (planned && document->persistentSourceAllowed(origin)) {
+				outcomes.emplace(origin, Outcome::Ineligible);
 				continue;
 			}
 			if (!savedDocuments.emplace(document).second) {
@@ -609,14 +639,34 @@ void AddAction(
 				return;
 			}
 			const auto manage = queueEligible || ManagedSelectionEnabled();
-			auto outcomes = Outcomes();
-			saveImages(folderPath, outcomes);
-			saveDocuments(folderPath, manage, outcomes);
 			if (!manage) {
+				auto outcomes = Outcomes();
+				saveImages(folderPath, outcomes);
+				saveDocuments(folderPath, nullptr, outcomes);
 				callback();
-			} else {
-				QueueSelectionInFolder(window, ids, folderPath, resolved, std::move(outcomes));
+				return;
 			}
+			auto ordinary = Outcomes();
+			for (const auto &photo : photos) {
+				ordinary.emplace(photo.second, Outcome::NativePlanned);
+			}
+			for (const auto &document : documents) {
+				if (!ManagedSource(window->session(), document.second)) {
+					ordinary.emplace(document.second, Outcome::NativePlanned);
+				}
+			}
+			QueueSelectionInFolder(
+				window,
+				ids,
+				folderPath,
+				resolved,
+				std::move(ordinary),
+				[=](const QString &folder, const Outcomes &planned) {
+					auto outcomes = Outcomes();
+					saveImages(folder, outcomes);
+					saveDocuments(folder, &planned, outcomes);
+					return outcomes;
+				});
 		};
 		const auto controller = weak.get();
 		if (!controller) {

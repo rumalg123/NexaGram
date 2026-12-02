@@ -55,6 +55,7 @@ enum class DownloadAdmissionOutcome {
 	AlreadyQueued,
 	AlreadyDownloaded,
 	NativeStarted,
+	NativePlanned,
 	Unavailable,
 	Ineligible,
 	DestinationUnavailable,
@@ -253,6 +254,15 @@ struct DownloadBatchProgress {
 		}
 	}
 
+	void addBatch(const DownloadBatchProgress &other) {
+		bytes.add(other.bytes.written, other.bytes.total);
+		completed += other.completed;
+		cancelled += other.cancelled;
+		pending += other.pending;
+		cancelling += other.cancelling;
+		failed += other.failed;
+	}
+
 	[[nodiscard]] int percent() const {
 		return std::min(bytes.percent(), pending ? 99 : 100);
 	}
@@ -270,7 +280,7 @@ struct DownloadIndicatorRows {
 	DownloadByteTotals bytes;
 	int count = 0;
 	int completed = 0;
-	bool completedResumableVisible = false;
+	QSet<quint64> visibleCompletions;
 
 	void add(
 			const PendingDownloadId &pending,
@@ -278,7 +288,9 @@ struct DownloadIndicatorRows {
 			qint64 total,
 			bool done) {
 		if (!pending.job.isNull()) {
-			completedResumableVisible = completedResumableVisible || done;
+			if (done) {
+				visibleCompletions.insert(pending.account);
+			}
 			return;
 		}
 		bytes.add(ready, total);
@@ -286,10 +298,20 @@ struct DownloadIndicatorRows {
 		completed += done;
 	}
 
+	void addAccountBatch(
+			DownloadBatchProgress &result,
+			quint64 account,
+			const DownloadBatchProgress &batch,
+			bool somePending) const {
+		if (somePending ? (batch.remainingFiles() > 0) : visibleCompletions.contains(account)) {
+			result.addBatch(batch);
+		}
+	}
+
 	[[nodiscard]] bool showsBatch(
 			const DownloadBatchProgress &batch,
 			bool showPending) const {
-		return showPending && (batch.remainingFiles() || completedResumableVisible);
+		return showPending && (batch.remainingFiles() || batch.completed);
 	}
 
 	[[nodiscard]] DownloadByteTotals progress(

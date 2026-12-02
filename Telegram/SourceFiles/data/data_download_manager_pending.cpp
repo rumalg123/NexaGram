@@ -717,6 +717,34 @@ PendingDownloadSummary DownloadManager::pendingSummary(uint64 account) const {
 	return result;
 }
 
+Storage::DownloadBatchProgress DownloadManager::downloadBarBatch(
+		const Storage::DownloadIndicatorRows &rows) const {
+	auto result = Storage::DownloadBatchProgress();
+	const auto somePending = (_pendingSummary.batch.remainingFiles() > 0);
+	for (const auto &[session, data] : _sessions) {
+		rows.addAccountBatch(result, session->uniqueId(), data.pendingSummary.batch, somePending);
+	}
+	return result;
+}
+
+Main::Session *DownloadManager::pendingDownloadBarSession(
+		not_null<Main::Session*> current) const {
+	const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
+	auto owner = static_cast<Main::Session*>(nullptr);
+	for (const auto &[session, data] : _sessions) {
+		const auto &summary = data.pendingSummary;
+		if (showPending ? !summary.batch.remainingFiles() : !summary.transferring) {
+			continue;
+		} else if (session.get() == current.get()) {
+			return current.get();
+		}
+		if (!owner) {
+			owner = session.get();
+		}
+	}
+	return owner;
+}
+
 bool DownloadManager::hasPendingDocument(uint64 account, uint64 document) const {
 	const auto session = pendingSession(account);
 	return session && sessionData(session).pendingDocuments.contains(document);
@@ -1606,14 +1634,9 @@ void DownloadManager::flushPendingViews() {
 			hasRate = hasRate || rate;
 		}
 		data.pendingSummary = summary;
-		_pendingSummary.batch.bytes.add(summary.batch.bytes.written, summary.batch.bytes.total);
-		_pendingSummary.batch.completed += summary.batch.completed;
-		_pendingSummary.batch.cancelled += summary.batch.cancelled;
-		_pendingSummary.batch.pending += summary.batch.pending;
-		_pendingSummary.batch.cancelling += summary.batch.cancelling;
+		_pendingSummary.batch.addBatch(summary.batch);
 		_pendingSummary.transferringBytes.add(
 			summary.transferringBytes.written, summary.transferringBytes.total);
-		_pendingSummary.batch.failed += summary.batch.failed;
 		_pendingSummary.transferring += summary.transferring;
 		_pendingSummary.managed = _pendingSummary.managed || summary.managed;
 	}
