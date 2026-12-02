@@ -44,9 +44,11 @@ PendingRowText PendingPresentation(
 	if (view.total > 0) {
 		auto bytes = Storage::DownloadByteTotals();
 		bytes.add(progress.written, view.total);
+		const auto percent = std::min(bytes.percent(),
+			(progress.status == Status::Completed) ? 100 : 99);
 		result.transfer = Ui::FormatDownloadText(bytes.written, bytes.total)
 			+ middle + tr::lng_downloads_progress_percent(tr::now,
-				lt_result_count, Lang::FormatCountDecimal(bytes.percent()));
+				lt_result_count, Lang::FormatCountDecimal(percent));
 	} else {
 		result.transfer = Ui::FormatSizeText(progress.written);
 	}
@@ -54,8 +56,10 @@ PendingRowText PendingPresentation(
 		result.transfer += middle + (view.queue
 			? BandwidthLimitText(progress.bytesPerSecond)
 			: TransferRateText(progress.bytesPerSecond));
-		if (const auto seconds = Storage::DownloadEta(
-				progress.written, view.total, progress.bytesPerSecond)) {
+		const auto seconds = (progress.status == Status::Downloading)
+			? Storage::DownloadEta(progress.written, view.total, progress.bytesPerSecond)
+			: std::nullopt;
+		if (seconds) {
 			result.transfer += middle + tr::lng_downloads_transfer_eta(
 				tr::now, lt_duration, Ui::FormatDurationText(*seconds));
 		}

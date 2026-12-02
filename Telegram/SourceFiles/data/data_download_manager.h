@@ -361,6 +361,7 @@ private:
 		bool rowDirty = false;
 		bool displayingRate = false;
 		int64 inspectedBytes = 0;
+		int64 summaryWritten = 0;
 		Storage::DownloadIssue issue = Storage::DownloadIssue::None;
 		bool managedPermit = false;
 		bool managedDraining = false;
@@ -423,6 +424,7 @@ private:
 		std::optional<bool> bulkDestinationsConfirmed = std::nullopt);
 	void continuePendingBatch(uint64 account);
 	void flushPendingViews();
+	void flushPendingBytes();
 	void scheduleBandwidth();
 	void scanPending();
 	void resolvePending();
@@ -526,6 +528,7 @@ private:
 
 	base::flat_map<not_null<Main::Session*>, SessionData> _sessions;
 	PendingDownloadSummary _pendingSummary;
+	base::flat_set<std::pair<uint64, QUuid>> _pendingByteChanges;
 	base::flat_set<not_null<const HistoryItem*>> _loading;
 	base::flat_set<not_null<DocumentData*>> _loadingDocuments;
 	base::flat_set<not_null<const HistoryItem*>> _loadingDone;
@@ -546,6 +549,7 @@ private:
 	base::Timer _clearLoadingTimer;
 	base::Timer _pendingQuitTimer;
 	base::Timer _pendingViewTimer;
+	base::Timer _pendingBytesTimer;
 	base::Timer _managedRetryTimer;
 	base::Timer _bandwidthTimer;
 	base::Timer _storageTimer;

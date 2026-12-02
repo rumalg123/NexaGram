@@ -213,7 +213,32 @@ struct DownloadByteTotals {
 	[[nodiscard]] int percent() const {
 		return total ? int(100. * written / total) : 0;
 	}
+
+	void replaceWritten(qint64 previous, qint64 current) {
+		written += current - previous;
+	}
 };
+
+[[nodiscard]] inline double DownloadProgressFraction(qint64 ready, qint64 total) {
+	return (total > 0) ? std::clamp(ready, qint64(0), total) / double(total) : 0.;
+}
+
+[[nodiscard]] inline int DownloadProgressArcLength(
+		double displayed,
+		double confirmed,
+		int fullLength) {
+	const auto progress = std::clamp(displayed, 0., confirmed);
+	return std::min(int(progress * fullLength), fullLength - fullLength / 100);
+}
+
+[[nodiscard]] constexpr bool AnimateDownloadProgress(
+		qint64 previousReady,
+		qint64 previousTotal,
+		qint64 ready,
+		qint64 total,
+		bool animationsEnabled) {
+	return animationsEnabled && total > 0 && total == previousTotal && ready > previousReady;
+}
 
 struct DownloadBatchLedger {
 	qint64 completedBytes = 0;

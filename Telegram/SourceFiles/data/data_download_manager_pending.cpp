@@ -41,6 +41,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtCore/QFileInfo>
 
 #include <algorithm>
+#include <limits>
 #include <type_traits>
 #include <utility>
 
@@ -1544,6 +1545,12 @@ void DownloadManager::pendingLoaderUpdated(
 			auto &runtime = sessionData(session).pendingRuntime;
 			if (const auto i = runtime.find(id.job); i != runtime.end()) {
 				i->second.rowDirty = true;
+				if (!transition) {
+					_pendingByteChanges.emplace(id.account, id.job);
+					if (!_pendingBytesTimer.isActive()) {
+						_pendingBytesTimer.callOnce(crl::time(180));
+					}
+				}
 			}
 		}
 	}
@@ -1552,7 +1559,59 @@ void DownloadManager::pendingLoaderUpdated(
 	}
 }
 
+void DownloadManager::flushPendingBytes() {
+	const auto changes = base::take(_pendingByteChanges);
+	if (_pendingViewsDirty) {
+		return;
+	}
+	using Status = Storage::DownloadStatus;
+	auto changed = false;
+	for (const auto &[account, id] : changes) {
+		const auto session = pendingSession(account);
+		const auto job = session ? findPending(session, id) : nullptr;
+		if (!job) {
+			continue;
+		}
+		auto &data = sessionData(session);
+		const auto i = data.pendingRuntime.find(id);
+		if (i == end(data.pendingRuntime)) {
+			continue;
+		}
+		auto &runtime = i->second;
+		if (!runtime.summaryStatus || *runtime.summaryStatus == Status::Cancelling
+			|| !runtime.active || runtime.active->persistentDownloadId() != id
+			|| _pendingSummary.batch.bytes.total == std::numeric_limits<qint64>::max()) {
+			continue;
+		}
+		const auto view = runtime.active->persistentTransferView();
+		if (!view) {
+			continue;
+		}
+		const auto ready = std::clamp(view->written, int64(0), job->file.size);
+		const auto previous = std::exchange(runtime.summaryWritten, ready);
+		if (ready == previous) {
+			continue;
+		}
+		data.pendingSummary.batch.bytes.replaceWritten(previous, ready);
+		_pendingSummary.batch.bytes.replaceWritten(previous, ready);
+		if (*runtime.summaryStatus == Status::Downloading) {
+			data.pendingSummary.transferringBytes.replaceWritten(previous, ready);
+			_pendingSummary.transferringBytes.replaceWritten(previous, ready);
+		}
+		changed = true;
+		runtime.rowDirty = false;
+		if (runtime.row) {
+			session->data().requestItemRepaint(runtime.row);
+		}
+	}
+	if (changed) {
+		_pendingProgressChanged.fire({});
+	}
+}
+
 void DownloadManager::flushPendingViews() {
+	_pendingBytesTimer.cancel();
+	_pendingByteChanges.clear();
 	auto transitioned = base::take(_pendingViewsDirty);
 	const auto structural = transitioned;
 	auto hasRate = false;
@@ -1610,10 +1669,12 @@ void DownloadManager::flushPendingViews() {
 			} else {
 				runtime.lastManagedStatus.reset();
 			}
-			summary.batch.add(view ? view->written : runtime.inspectedBytes, job.file.size, status);
+			runtime.summaryWritten = std::clamp(
+				view ? view->written : runtime.inspectedBytes, int64(0), job.file.size);
+			summary.batch.add(runtime.summaryWritten, job.file.size, status);
 			const auto transferring = status == Status::Downloading;
 			if (transferring) {
-				summary.transferringBytes.add(view ? view->written : 0, job.file.size);
+				summary.transferringBytes.add(runtime.summaryWritten, job.file.size);
 			}
 			summary.transferring += transferring;
 			summary.waiting += status == Status::Queued || Storage::MatchesDownloadFilter(status, Filter::Blocked);
@@ -3341,6 +3402,8 @@ bool DownloadManager::persistentQuitPending() {
 	}
 	_pendingQuitting = true;
 	_pendingViewTimer.cancel();
+	_pendingBytesTimer.cancel();
+	_pendingByteChanges.clear();
 	_managedRetryTimer.cancel();
 	_storageTimer.cancel();
 	_bandwidthTimer.cancel();

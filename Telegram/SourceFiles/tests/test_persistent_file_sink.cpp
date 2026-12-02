@@ -2459,6 +2459,54 @@ void TestDownloadPresentation() {
 	Check(rate.rate(4000) == 0, "transfer after idle starts a fresh sample");
 }
 
+void TestDownloadProgressRefresh() {
+	using namespace Storage;
+	const auto fullCircle = 360 * 16;
+	const auto previous = DownloadProgressFraction(20, 100);
+	const auto next = DownloadProgressFraction(30, 100);
+	Check(AnimateDownloadProgress(20, 100, 30, 100, true),
+		"confirmed growth can animate at a fixed total");
+	Check(!AnimateDownloadProgress(20, 100, 20, 100, true)
+		&& !AnimateDownloadProgress(20, 100, 19, 100, true)
+		&& !AnimateDownloadProgress(20, 100, 30, 120, true)
+		&& !AnimateDownloadProgress(20, 100, 30, 100, false),
+		"unchanged progress, corrections and disabled animations do not restart a tween");
+	Check(DownloadProgressArcLength((previous + next) / 2, next, fullCircle)
+		== fullCircle / 4,
+		"the ring can show intermediate progress during a confirmed advance");
+	Check(DownloadProgressArcLength(next, previous, fullCircle)
+		== fullCircle / 5
+		&& DownloadProgressArcLength(1., 1., fullCircle) == fullCircle - fullCircle / 100
+		&& DownloadProgressFraction(30, 0) == 0.,
+		"the ring honors corrections, remains open until completion and handles unknown totals");
+
+	auto first = DownloadByteTotals();
+	auto second = DownloadByteTotals();
+	for (auto i = 0; i != 60; ++i) {
+		first.add((i < 10) ? 20 : 0, 100);
+	}
+	for (auto i = 0; i != 70; ++i) {
+		second.add((i < 30) ? 20 : 0, 100);
+	}
+	auto all = DownloadByteTotals();
+	all.add(first.written, first.total);
+	all.add(second.written, second.total);
+	for (auto i = 0; i != 8; ++i) {
+		auto &account = (i < 5) ? first : second;
+		account.replaceWritten(20, 24);
+		all.replaceWritten(20, 24);
+	}
+	Check(first.written == 220 && second.written == 612 && all.written == 832
+		&& all.total == 13000,
+		"eight changed jobs update two existing account snapshots with 130 pending files");
+	first.replaceWritten(24, 24);
+	all.replaceWritten(24, 24);
+	first.replaceWritten(24, 10);
+	all.replaceWritten(24, 10);
+	Check(first.written == 206 && second.written == 612 && all.written == 818,
+		"duplicate events and recovery corrections preserve aggregate accounting");
+}
+
 void TestDownloadPreferences() {
 	using Preference = Storage::DownloadPreference;
 	auto prefs = QMap<QByteArray, QByteArray>();
@@ -2702,10 +2750,18 @@ void TestManagedBandwidthMeter() {
 	meter.add(kBandwidthChunk, 4000);
 	Check(meter.speed(4000) == kMinDownloadQueueRate && meter.speed(7500) > 0,
 		"sparse minimum-rate chunks produce a measurement that survives the next interval");
+	Check(meter.usefulSpeed(7500) > 0 && meter.usefulSpeed(12000) == 0,
+		"a slow download retains its estimate between expected deliveries but loses it when stalled");
 	meter.add(0, 19000);
 	Check(!meter.speed(20000), "zero-byte or duplicate deliveries do not extend the window");
 	meter.reset();
 	Check(!meter.speed(4000), "no rate or ETA state survives an explicit transfer reset");
+	for (auto at = 4000; at <= 6000; at += 100) {
+		meter.add(kBandwidthChunk, at);
+	}
+	Check(meter.usefulSpeed(6100) > 0 && meter.usefulSpeed(8000) == 0
+		&& meter.usefulSpeed(14000) == 0 && meter.speed(8000) > 0,
+		"a stalled fast transfer hides its useful rate without altering the network meter");
 	Check(ParseDownloadBandwidth(u"32"_s, 1024) == kMinDownloadQueueRate
 		&& ParseDownloadBandwidth(u"256"_s, 1024 * 1024) == kMaxDownloadQueueRate
 		&& ParseDownloadBandwidth(u"0"_s) == 0
@@ -3276,6 +3332,12 @@ int main(int argc, char **argv) {
 		TestS9DownloadPresentation();
 		return ReportChecks();
 	}
+	if (args.size() == 2 && args[1] == u"--progress-refresh-only"_s) {
+		TestDownloadProgressRefresh();
+		TestDownloadPresentation();
+		TestManagedBandwidthMeter();
+		return ReportChecks();
+	}
 	if (args.size() == 2 && args[1] == u"--s3-benchmark"_s) {
 		BenchmarkS3();
 		return ReportChecks();
@@ -3400,6 +3462,7 @@ int main(int argc, char **argv) {
 	TestStreamingMaximumOffsets();
 	TestDownloadActions();
 	TestDownloadPresentation();
+	TestDownloadProgressRefresh();
 	TestDownloadPreferences();
 	TestDownloadOverridesAndPolicy();
 	TestS3SmartSelection();

@@ -221,7 +221,7 @@ std::optional<DownloadTransferView> PersistentFileLoader::persistentTransferView
 		.written = state.ready,
 		.committed = state.committed,
 		.bytesPerSecond = (status == DownloadStatus::Downloading)
-			? (state.job.queue ? state.usefulRate.speed(crl::now()) : state.rate.rate(crl::now()))
+			? (state.job.queue ? state.usefulRate.usefulSpeed(crl::now()) : state.rate.rate(crl::now()))
 			: 0,
 	};
 }
@@ -547,9 +547,6 @@ void PersistentFileLoader::checkpointPersistent() {
 			_persistent->requests.outstanding(), 0, _persistent->ready, committed);
 		if (result != Sink::Result::Ok) {
 			failPersistent(result);
-		} else {
-			Core::App().downloadManager().pendingLoaderUpdated(
-				false, { session().uniqueId(), _persistent->id });
 		}
 	});
 	state.worker.with([=, cancelled = state.cancelled](Sink &sink) mutable {

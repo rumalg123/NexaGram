@@ -12,6 +12,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/shadow.h"
 #include "ui/wrap/slide_wrap.h"
 
+#include <optional>
+
 namespace Ui {
 
 class RippleButton;
@@ -19,6 +21,8 @@ class RippleButton;
 struct DownloadBarProgress {
 	int64 ready = 0;
 	int64 total = 0;
+	bool resumable = false;
+	bool operator==(const DownloadBarProgress &) const = default;
 };
 
 struct DownloadBarContent {
@@ -55,6 +59,9 @@ private:
 	void refreshIcon();
 	void refreshThumbnail();
 	void refreshInfo(const DownloadBarProgress &progress);
+	void refreshProgress();
+	void repaintProgress();
+	[[nodiscard]] QRect progressRect() const;
 	void radialAnimationCallback(crl::time now);
 	[[nodiscard]] float64 computeProgress() const;
 
@@ -63,6 +70,8 @@ private:
 	DownloadBarContent _content;
 	rpl::variable<DownloadBarProgress> _progress;
 	Ui::Animations::Simple _finishedAnimation;
+	Ui::Animations::Simple _confirmedAnimation;
+	std::optional<DownloadBarProgress> _confirmedProgress;
 	bool _finished = false;
 	QImage _documentIconLarge;
 	QImage _documentIcon;
@@ -73,6 +82,7 @@ private:
 	QImage _thumbnailDone;
 	Text::String _title;
 	Text::String _info;
+	TextWithEntities _infoText;
 	RadialAnimation _radial;
 
 };

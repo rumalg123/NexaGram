@@ -166,6 +166,7 @@ struct DownloadManager::DeleteFilesDescriptor {
 DownloadManager::DownloadManager()
 : _clearLoadingTimer([=] { clearLoading(); })
 , _pendingViewTimer([=] { flushPendingViews(); })
+, _pendingBytesTimer([=] { flushPendingBytes(); })
 , _managedRetryTimer([=] { wakeManagedDownloads(); })
 , _bandwidthTimer([=] { scheduleBandwidth(); })
 , _storageTimer([=] { checkManagedStorage(); }) {
@@ -1552,31 +1553,37 @@ rpl::producer<Ui::DownloadBarProgress> MakeDownloadBarProgress() {
 	return [](auto consumer) {
 		auto lifetime = rpl::lifetime();
 		auto &manager = Core::App().downloadManager();
+		const auto rows = lifetime.make_state<Storage::DownloadIndicatorRows>();
 		const auto update = [=, &manager] {
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
 			const auto summary = manager.pendingSummary();
-			auto rows = Storage::DownloadIndicatorRows();
+			const auto batch = showPending ? manager.downloadBarBatch(*rows) : Storage::DownloadBatchProgress();
+			const auto bytes = rows->progress(batch, summary.transferringBytes, showPending);
+			const auto resumable = rows->showsBatch(batch, showPending)
+				|| (!showPending && summary.transferring > 0);
+			consumer.put_next(Ui::DownloadBarProgress{ bytes.written, bytes.total, resumable });
+		};
+		const auto refreshRows = [=, &manager] {
+			*rows = {};
 			for (const auto entry : manager.loadingList()) {
 				if (!entry->hiddenByView) {
-					rows.add(entry->pending, entry->ready, entry->total, entry->done);
+					rows->add(entry->pending, entry->ready, entry->total, entry->done);
 				}
 			}
-			const auto batch = showPending ? manager.downloadBarBatch(rows) : Storage::DownloadBatchProgress();
-			const auto bytes = rows.progress(batch, summary.transferringBytes, showPending);
-			consumer.put_next(Ui::DownloadBarProgress{ bytes.written, bytes.total });
+			update();
 		};
-		const auto timer = lifetime.make_state<base::Timer>(update);
+		const auto timer = lifetime.make_state<base::Timer>(refreshRows);
+		manager.pendingProgressChanged() | rpl::on_next(update, lifetime);
+		manager.loadingListChanges() | rpl::on_next(refreshRows, lifetime);
 		rpl::merge(
 			manager.loadingProgressValue() | rpl::to_empty,
-			manager.pendingProgressChanged(),
-			manager.loadingListChanges(),
 			Core::App().downloadSettings().changes()
 		) | rpl::on_next([=] {
 			if (!timer->isActive()) {
 				timer->callOnce(crl::time(250));
 			}
 		}, lifetime);
-		update();
+		refreshRows();
 		return lifetime;
 	};
 }

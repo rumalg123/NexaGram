@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/controls/download_bar.h"
 
 #include "lang/lang_keys.h"
+#include "storage/download_presentation.h"
 #include "ui/image/image_prepare.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_utilities.h"
@@ -18,6 +19,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 namespace Ui {
 namespace {
+
+constexpr auto kConfirmedProgressDuration = crl::time(180);
 
 [[nodiscard]] QImage Make(const QImage &image, int size) {
 	if (image.isNull()) {
@@ -59,24 +62,28 @@ DownloadBar::DownloadBar(
 
 	_progress.value(
 	) | rpl::on_next([=](const DownloadBarProgress &progress) {
+		refreshProgress();
 		refreshInfo(progress);
+	}, lifetime());
+	anim::Disables() | rpl::on_next([=](bool disabled) {
+		if (disabled && _confirmedProgress) {
+			_confirmedAnimation.stop();
+			repaintProgress();
+		}
 	}, lifetime());
 }
 
 DownloadBar::~DownloadBar() = default;
 
 void DownloadBar::show(DownloadBarContent &&content) {
-	_button.toggle(content.count > 0, anim::type::normal);
 	if (!content.count) {
+		_content = {};
+		refreshProgress();
+		_button.toggle(false, anim::type::normal);
 		return;
 	}
+	_button.toggle(true, anim::type::normal);
 	_content = content;
-	const auto idle = _content.pending && !_content.transferring;
-	if (idle) {
-		_radial.stop();
-	} else if (!_radial.animating()) {
-		_radial.start(computeProgress());
-	}
 	const auto finished = (_content.done == _content.count);
 	if (_finished != finished) {
 		_finished = finished;
@@ -93,7 +100,9 @@ void DownloadBar::show(DownloadBarContent &&content) {
 			? tr::bold(
 				tr::lng_profile_files(tr::now, lt_count, content.count))
 			: content.singleName));
+	refreshProgress();
 	refreshInfo(_progress.current());
+	_button.entity()->update();
 }
 
 void DownloadBar::refreshThumbnail() {
@@ -140,9 +149,10 @@ void DownloadBar::refreshIcon() {
 }
 
 void DownloadBar::refreshInfo(const DownloadBarProgress &progress) {
-	_info.setMarkedText(
-		st::downloadInfoStyle,
-		(!_content.managedRemaining.isEmpty()
+	if (!_content.count) {
+		return;
+	}
+	auto text = !_content.managedRemaining.isEmpty()
 			? Text::Link(tr::lng_downloads_sidebar_progress(tr::now,
 				lt_size, FormatDownloadText(progress.ready, progress.total),
 				lt_status, _content.managedRemaining))
@@ -153,8 +163,71 @@ void DownloadBar::refreshInfo(const DownloadBarProgress &progress) {
 				FormatDownloadText(progress.ready, progress.total))
 			: Text::Link((_content.count > 1)
 				? tr::lng_downloads_view_in_section(tr::now)
-				: tr::lng_downloads_view_in_chat(tr::now))));
-	_button.entity()->update();
+				: tr::lng_downloads_view_in_chat(tr::now));
+	if (_infoText == text) {
+		return;
+	}
+	_infoText = std::move(text);
+	_info.setMarkedText(st::downloadInfoStyle, _infoText);
+	const auto button = _button.entity();
+	const auto top = st::downloadInfoTop;
+	button->update(0, top, button->width(), button->height() - top);
+}
+
+void DownloadBar::refreshProgress() {
+	const auto progress = _progress.current();
+	if (!_content.count || !progress.resumable) {
+		if (_confirmedProgress) {
+			_confirmedProgress.reset();
+			_confirmedAnimation.stop();
+			repaintProgress();
+		}
+		if (!_content.count || (_content.pending && !_content.transferring)) {
+			_radial.stop();
+		} else if (!_finished && !_radial.animating()) {
+			_radial.start(computeProgress());
+		}
+		return;
+	}
+	if (_radial.animating()) {
+		_radial.stop();
+	}
+	if (_confirmedProgress == progress) {
+		return;
+	}
+	const auto previous = std::exchange(_confirmedProgress, progress);
+	const auto target = computeProgress();
+	if (previous && Storage::AnimateDownloadProgress(
+			previous->ready, previous->total, progress.ready, progress.total,
+			!anim::Disabled() && _button.entity()->isVisible()) && !_finished) {
+		if (_confirmedAnimation.animating()) {
+			_confirmedAnimation.change(target, kConfirmedProgressDuration);
+		} else {
+			_confirmedAnimation.start(
+				[=] { repaintProgress(); },
+				Storage::DownloadProgressFraction(previous->ready, previous->total),
+				target,
+				kConfirmedProgressDuration,
+				anim::linear,
+				Animations::Simple::Tracking::None);
+		}
+	} else {
+		_confirmedAnimation.stop();
+	}
+	repaintProgress();
+}
+
+QRect DownloadBar::progressRect() const {
+	const auto button = _button.entity();
+	const auto size = st::downloadLoadingSize;
+	const auto added = 3 * st::downloadLoadingLine;
+	return QRect(st::downloadLoadingLeft - added,
+		(button->height() - size) / 2 - added,
+		size + added * 2, size + added * 2);
+}
+
+void DownloadBar::repaintProgress() {
+	_button.entity()->update(progressRect());
 }
 
 bool DownloadBar::isHidden() const {
@@ -196,23 +269,28 @@ void DownloadBar::paint(Painter &p, QRect clip) {
 	button->paintRipple(p, 0, 0);
 
 	const auto finished = _finishedAnimation.value(_finished ? 1. : 0.);
-	const auto size = st::downloadLoadingSize;
 	const auto added = 3 * st::downloadLoadingLine;
-	const auto skipx = st::downloadLoadingLeft;
-	const auto skipy = (button->height() - size) / 2;
-	const auto full = QRect(
-		skipx - added,
-		skipy - added,
-		size + added * 2,
-		size + added * 2);
+	const auto full = progressRect();
 	if (full.intersects(clip)) {
 		const auto done = (finished == 1.);
-		const auto loading = _radial.computeState();
+		const auto loading = [&] {
+			if (!_confirmedProgress) {
+				return _radial.animating() ? _radial.computeState() : RadialState{};
+			}
+			const auto target = computeProgress();
+			const auto length = Storage::DownloadProgressArcLength(
+				_confirmedAnimation.value(target), target, arc::kFullLength);
+			return RadialState{ (length && !done) ? 1. - finished : 0.,
+				arc::kQuarterLength - (style::RightToLeft() ? 0 : length), length };
+		}();
 		if (loading.shown > 0) {
 			auto hq = PainterHighQualityEnabler(p);
 			p.setOpacity(loading.shown);
 			auto pen = st::windowBgActive->p;
 			pen.setWidth(st::downloadLoadingLine);
+			if (_confirmedProgress) {
+				pen.setCapStyle(Qt::FlatCap);
+			}
 			p.setPen(pen);
 			p.setBrush(Qt::NoBrush);
 			const auto m = added / 2.;
@@ -298,24 +376,14 @@ void DownloadBar::paint(Painter &p, QRect clip) {
 
 float64 DownloadBar::computeProgress() const {
 	const auto now = _progress.current();
-	return now.total ? (now.ready / float64(now.total)) : 0.;
+	return Storage::DownloadProgressFraction(now.ready, now.total);
 }
 
 void DownloadBar::radialAnimationCallback(crl::time now) {
 	const auto finished = (_content.done == _content.count);
 	const auto updated = _radial.update(computeProgress(), finished, now);
 	if (!anim::Disabled() || updated) {
-		const auto button = _button.entity();
-		const auto size = st::downloadLoadingSize;
-		const auto added = 3 * st::downloadLoadingLine;
-		const auto skipx = st::downloadLoadingLeft;
-		const auto skipy = (button->height() - size) / 2;
-		const auto full = QRect(
-			skipx - added,
-			skipy - added,
-			size + added * 2,
-			size + added * 2);
-		button->update(full);
+		repaintProgress();
 	}
 }
 

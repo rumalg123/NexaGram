@@ -295,6 +295,8 @@ private:
 		} else if (!settings.activation().enabled) {
 			summary = tr::lng_downloads_resumable_disabled(tr::now);
 		}
+		const auto oldScopeHeight = _scope->height();
+		const auto oldSummaryHeight = _summary->height();
 		const auto scopeChanged = (_scopeText != scope);
 		const auto summaryChanged = (_summaryText != summary);
 		if (scopeChanged) {
@@ -305,7 +307,8 @@ private:
 			_summaryText = std::move(summary);
 			_summary->setText(_summaryText);
 		}
-		auto relayout = scopeChanged || summaryChanged;
+		auto relayout = (_scope->height() != oldScopeHeight)
+			|| (_summary->height() != oldSummaryHeight);
 		if (controls) {
 			relayout |= setButton(0, _filter.data(), (_currentFilter == Filter::All)
 				? tr::lng_downloads_filter_menu(tr::now)

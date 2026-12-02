@@ -116,6 +116,9 @@ public:
 		if (!_first || now - _last >= kWindow) {
 			reset();
 			_first = now;
+		} else if (now > _last) {
+			const auto interval = now - _last;
+			_interval = _interval ? (2 * _interval + interval) / 3 : interval;
 		}
 		const auto second = now / 1000;
 		auto &sample = _samples[second % _samples.size()];
@@ -143,6 +146,11 @@ public:
 		return bytes * 1000 / window;
 	}
 
+	[[nodiscard]] qint64 usefulSpeed(qint64 now) const {
+		const auto silence = std::clamp(2 * _interval, qint64(2000), kWindow);
+		return now - _last < silence ? speed(now) : 0;
+	}
+
 	void reset() { *this = DownloadBandwidthMeter(); }
 
 private:
@@ -154,6 +162,7 @@ private:
 	std::array<Sample, 17> _samples = {};
 	std::optional<qint64> _first;
 	qint64 _last = 0;
+	qint64 _interval = 0;
 	qint64 _deliveries = 0;
 
 };

@@ -1743,7 +1743,10 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 				st::normalFont->elided(_status.text(), availwidth));
 		}
 	}
-	if (pending && datetop >= 0 && availwidth > 0) {
+	const auto pendingTop = datetop - 2 * st::lineWidth;
+	const auto pendingHeight = 2 * (st::normalFont->height + st::lineWidth);
+	if (pending && datetop >= 0 && availwidth > 0
+		&& clip.intersects(style::rtlrect(nameleft, pendingTop, availwidth, pendingHeight, _width))) {
 		p.drawTextLeft(nameleft, datetop, _width,
 			st::normalFont->elided(external->transfer, availwidth));
 		const auto context = external->queue.isEmpty()
@@ -1755,14 +1758,14 @@ void Document::paint(Painter &p, const QRect &clip, TextSelection selection, con
 			st::normalFont->elided(context, availwidth));
 		if (external->total > 0) {
 			const auto bar = style::rtlrect(
-				nameleft, datetop - 2 * st::lineWidth, availwidth, st::lineWidth, _width);
-			const auto ready = int(availwidth * std::clamp(
-				external->ready / float64(external->total), 0., 1.));
+				nameleft, pendingTop, availwidth, st::lineWidth, _width);
+			const auto ready = std::min(availwidth - 1, int(availwidth * std::clamp(
+				external->ready / float64(external->total), 0., 1.)));
 			p.fillRect(bar, st::linksBorderFg);
 			p.fillRect(style::rtlrect(
 				nameleft, bar.y(), ready, bar.height(), _width), st::windowBgActive);
 		}
-	} else if (datetop >= 0 && clip.intersects(style::rtlrect(nameleft, datetop, _datew, st::normalFont->height, _width))) {
+	} else if (!pending && datetop >= 0 && clip.intersects(style::rtlrect(nameleft, datetop, _datew, st::normalFont->height, _width))) {
 		p.setFont((_msgl && ClickHandler::showAsActive(_msgl))
 			? st::normalFont->underline()
 			: st::normalFont);
