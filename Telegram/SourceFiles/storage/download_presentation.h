@@ -266,6 +266,46 @@ struct DownloadBatchProgress {
 	}
 };
 
+struct DownloadIndicatorRows {
+	DownloadByteTotals bytes;
+	int count = 0;
+	int completed = 0;
+	bool completedResumableVisible = false;
+
+	void add(
+			const PendingDownloadId &pending,
+			qint64 ready,
+			qint64 total,
+			bool done) {
+		if (!pending.job.isNull()) {
+			completedResumableVisible = completedResumableVisible || done;
+			return;
+		}
+		bytes.add(ready, total);
+		++count;
+		completed += done;
+	}
+
+	[[nodiscard]] bool showsBatch(
+			const DownloadBatchProgress &batch,
+			bool showPending) const {
+		return showPending && (batch.remainingFiles() || completedResumableVisible);
+	}
+
+	[[nodiscard]] DownloadByteTotals progress(
+			const DownloadBatchProgress &batch,
+			DownloadByteTotals transferring,
+			bool showPending) const {
+		auto result = bytes;
+		if (showsBatch(batch, showPending)) {
+			result.add(batch.bytes.written, batch.bytes.total);
+		} else if (!showPending) {
+			result.add(transferring.written, transferring.total);
+		}
+		return result;
+	}
+};
+
 [[nodiscard]] inline QString JoinDownloadContext(
 		const QString &first,
 		const QString &second,

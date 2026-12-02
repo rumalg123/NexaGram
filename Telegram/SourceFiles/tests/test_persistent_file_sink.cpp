@@ -1890,6 +1890,40 @@ void TestS9DownloadPresentation() {
 		&& Storage::JoinDownloadContext(u"حساب"_s, u"群"_s, separator) == u"حساب · 群"_s
 		&& Storage::JoinDownloadContext({}, {}, separator).isEmpty(),
 		"metadata separator preserves distinct Unicode labels without duplicates");
+
+	const auto first = Storage::PendingDownloadId{ 1, QUuid::createUuid() };
+	const auto second = Storage::PendingDownloadId{ 2, QUuid::createUuid() };
+	auto running = Storage::DownloadBatchProgress();
+	running.add(40, 80, Status::Downloading);
+	running.add(10, 60, Status::Downloading);
+	auto runningRows = Storage::DownloadIndicatorRows();
+	runningRows.add(first, 40, 80, false);
+	runningRows.add(second, 10, 60, false);
+	runningRows.add({}, 5, 20, false);
+	const auto before = runningRows.progress(running, {}, true);
+	Check(before.written == 55 && before.total == 160 && runningRows.count == 1,
+		"sidebar counts resumable files from both accounts and adds ordinary transfers once");
+
+	auto retired = Storage::DownloadBatchLedger();
+	retired.finish(80);
+	auto afterRetirement = Storage::DownloadBatchProgress(retired);
+	afterRetirement.add(10, 60, Status::Downloading);
+	auto retainedRows = Storage::DownloadIndicatorRows();
+	retainedRows.add(first, 80, 80, true);
+	retainedRows.add(second, 10, 60, false);
+	retainedRows.add({}, 5, 20, false);
+	const auto after = retainedRows.progress(afterRetirement, {}, true);
+	Check(after.written == 95 && after.total == before.total
+		&& retainedRows.count == runningRows.count && retainedRows.completed == 0,
+		"a retained completed resumable row cannot inflate the sidebar denominator or ordinary count");
+	const auto activeOnly = retainedRows.progress(afterRetirement, { 10, 60 }, false);
+	Check(activeOnly.written == 15 && activeOnly.total == 80,
+		"with idle pending downloads hidden, sidebar counts only active resumable bytes plus ordinary downloads");
+
+	retired.finish(60);
+	const auto settled = Storage::DownloadBatchProgress(retired);
+	Check(retainedRows.showsBatch(settled, true) && !runningRows.showsBatch(settled, true),
+		"completed resumable totals disappear after their last visible completion is cleared");
 }
 
 void TestS9DownloadAdmission() {

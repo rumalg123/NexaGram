@@ -1555,21 +1555,21 @@ rpl::producer<Ui::DownloadBarProgress> MakeDownloadBarProgress() {
 		const auto update = [=, &manager] {
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
 			const auto summary = manager.pendingSummary();
-			auto bytes = showPending ? summary.batch.bytes : summary.transferringBytes;
+			auto rows = Storage::DownloadIndicatorRows();
 			for (const auto entry : manager.loadingList()) {
-				if (entry->hiddenByView) {
-					continue;
-				}
-				if (!manager.pendingView(entry->pending)) {
-					bytes.add(entry->ready, entry->total);
+				if (!entry->hiddenByView) {
+					rows.add(entry->pending, entry->ready, entry->total, entry->done);
 				}
 			}
+			const auto bytes = rows.progress(summary.batch, summary.transferringBytes, showPending);
 			consumer.put_next(Ui::DownloadBarProgress{ bytes.written, bytes.total });
 		};
 		const auto timer = lifetime.make_state<base::Timer>(update);
 		rpl::merge(
 			manager.loadingProgressValue() | rpl::to_empty,
-			manager.pendingProgressChanged()
+			manager.pendingProgressChanged(),
+			manager.loadingListChanges(),
+			Core::App().downloadSettings().changes()
 		) | rpl::on_next([=] {
 			if (!timer->isActive()) {
 				timer->callOnce(crl::time(250));
@@ -1638,40 +1638,43 @@ rpl::producer<Ui::DownloadBarContent> MakeDownloadBarContent() {
 
 		const auto notify = [=, &manager] {
 			auto content = Ui::DownloadBarContent();
-			auto single = (const DownloadObject*) nullptr;
-			auto ordinary = false;
+			auto ordinaryItem = (const DownloadObject*) nullptr;
+			auto resumableItem = (const DownloadObject*) nullptr;
+			auto rows = Storage::DownloadIndicatorRows();
 			const auto showPending = Core::App().downloadSettings().preferences().pendingIndicator;
 			for (const auto id : manager.loadingList()) {
 				if (id->hiddenByView) {
 					continue;
 				}
-				const auto pending = id->done ? std::nullopt : manager.pendingView(id->pending);
+				rows.add(id->pending, id->ready, id->total, id->done);
+				const auto resumable = !id->pending.job.isNull();
+				const auto pending = (!resumable || showPending || id->done)
+					? std::nullopt
+					: manager.pendingView(id->pending);
 				const auto transferring = pending && (pending->transfer.status
 					== Storage::DownloadStatus::Downloading);
-				if (!Storage::ShowDownloadIndicatorEntry(bool(pending), transferring, showPending)) {
-					continue;
-				}
-				if (!single) {
+				auto &single = resumable ? resumableItem : ordinaryItem;
+				if (!single && Storage::ShowDownloadIndicatorEntry(resumable, transferring, showPending)) {
 					single = &id->object;
 				}
-				++content.count;
-				ordinary = ordinary || !pending;
-				content.done += id->done;
-				content.pending += bool(pending);
-				content.transferring += !id->done && (!pending || transferring);
 			}
 			const auto summary = manager.pendingSummary();
-			if (!ordinary) {
-				if (showPending && summary.batch.remainingFiles()) {
-					content.pending = int(summary.batch.remainingFiles());
-					content.done = int(summary.batch.completed);
-					content.count = content.pending + content.done;
+			content.count = rows.count;
+			content.done = rows.completed;
+			content.transferring = rows.count - rows.completed + summary.transferring;
+			if (rows.showsBatch(summary.batch, showPending)) {
+				content.pending = int(summary.batch.remainingFiles());
+				content.count += content.pending + int(summary.batch.completed);
+				content.done += int(summary.batch.completed);
+				if (content.pending) {
 					content.managedRemaining = tr::lng_downloads_sidebar_remaining(tr::now,
-						lt_result_count, Lang::FormatCountDecimal(content.pending));
-				} else if (!showPending && summary.transferring) {
-					content.pending = content.transferring = content.count = summary.transferring;
+						lt_result_count, Lang::FormatCountDecimal(content.count - content.done));
 				}
+			} else if (!showPending) {
+				content.pending = summary.transferring;
+				content.count += content.pending;
 			}
+			const auto single = rows.count ? ordinaryItem : resumableItem;
 			if (content.count == 1 && !single) {
 				content.singleName = TextWithEntities::Simple(tr::lng_downloads_pending_tray(tr::now));
 			} else if (content.count == 1) {
