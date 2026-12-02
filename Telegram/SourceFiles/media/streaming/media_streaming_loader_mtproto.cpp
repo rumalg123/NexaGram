@@ -56,10 +56,15 @@ void LoaderMtproto::load(int64 offset) {
 	_downloadRequested.remove(offset);
 	promotePlaybackOffset(offset);
 	if (_downloader) {
+		const auto weak = base::make_weak(this);
 		auto bytes = _downloader->readLoadedPart(offset);
-		if (!bytes.isEmpty()) {
+		if (!weak) {
+			return;
+		} else if (!bytes.isEmpty()) {
 			cancelForOffset(offset);
-			_parts.fire({ .offset = offset, .bytes = std::move(bytes), .fromCache = true });
+			if (weak) {
+				_parts.fire({ .offset = offset, .bytes = std::move(bytes), .fromCache = true });
+			}
 			return;
 		}
 	}
@@ -137,6 +142,8 @@ void LoaderMtproto::cancelForOffset(int64 offset) {
 		cancelRequestForOffset(offset);
 		if (readyToRequest()) {
 			addToQueueWithPriority();
+		} else {
+			api().session().downloader().checkSendNextAfterSuccess(dcId());
 		}
 	} else {
 		_requested.remove(offset);
@@ -208,17 +215,17 @@ int64 LoaderMtproto::takeNextRequestOffset() {
 }
 
 int64 LoaderMtproto::takeOffset(bool download) {
-	const auto offset = download ? _downloadRequested.take() : _requested.take();
-	Assert(offset.has_value());
+	const auto entry = download ? _downloadRequested.take() : _requested.take();
+	Assert(entry.has_value());
 
+	const auto offset = entry->value;
 	const auto time = crl::now();
 	if (!_firstRequestStart) {
 		_firstRequestStart = time;
 	}
-	_stats.push_back({ .start = crl::now(), .offset = *offset });
+	_stats.push_back({ .start = crl::now(), .offset = offset });
 
-	Ensures(offset.has_value());
-	return *offset;
+	return offset;
 }
 
 bool LoaderMtproto::feedPart(int64 offset, const QByteArray &bytes, bool playbackResponse) {

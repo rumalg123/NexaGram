@@ -3419,6 +3419,10 @@ void ApiWrap::requestRecentStickers(
 	}).send();
 }
 
+void ApiWrap::refreshFavedStickers() {
+	requestFavedStickers(std::nullopt);
+}
+
 void ApiWrap::requestFavedStickers(std::optional<TimeId> now) {
 	if (now) {
 		if (!_session->data().stickers().favedUpdateNeeded(*now)

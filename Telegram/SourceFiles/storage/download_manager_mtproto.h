@@ -314,6 +314,7 @@ private:
 	void failFinishedRequest(const RequestData &requestData, bool hashes);
 	bool makeRequest(RequestData requestData, bool retry = true);
 	[[nodiscard]] MTP::DcId effectiveDc() const;
+	[[nodiscard]] bool hasPayloadPartCapacity() const;
 	[[nodiscard]] bool readyForNativeDispatch() const;
 	[[nodiscard]] bool hasNativeRetry() const;
 	[[nodiscard]] bool readyForManagedDispatch() const;

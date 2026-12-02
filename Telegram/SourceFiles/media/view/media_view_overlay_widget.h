@@ -75,6 +75,7 @@ struct TrackState;
 } // namespace Media::Player
 
 namespace Media::Streaming {
+enum class FrameSeek;
 struct Information;
 struct Update;
 struct FrameWithInfo;
@@ -439,10 +440,12 @@ private:
 
 	void displayPhoto(
 		not_null<PhotoData*> photo,
-		anim::activation activation = anim::activation::normal);
+		anim::activation activation = anim::activation::normal,
+		bool screenshotProtected = false);
 	void displayDocument(
 		DocumentData *document,
 		anim::activation activation = anim::activation::normal,
+		bool screenshotProtected = false,
 		const Data::CloudTheme &cloud = Data::CloudTheme(),
 		const StartStreaming &startStreaming = StartStreaming());
 	void displayVideoStream(
@@ -465,7 +468,14 @@ private:
 	void seekRelativeTime(crl::time time);
 	void restartAtProgress(float64 progress);
 	void restartAtSeekPosition(crl::time position);
+	void startStreamingAt(crl::time position);
+	void startStreamingAt(
+		crl::time position,
+		Streaming::FrameSeek frameSeek,
+		std::optional<int64> videoSeekPts);
+	void cancelPendingFrameSteps();
 	void flushPendingFrameStep();
+	[[nodiscard]] bool streamedDocumentLoadFailed() const;
 
 	void refreshClipControllerGeometry();
 	void refreshCaptionGeometry();
@@ -633,7 +643,7 @@ private:
 
 	Window::SessionController *findWindow(bool switchTo = true) const;
 
-	void refreshScreenshotProtection();
+	void refreshScreenshotProtection(bool carry);
 	[[nodiscard]] bool contentNeedsScreenshotProtection() const;
 
 	bool _opengl = false;
@@ -888,7 +898,7 @@ private:
 	Ui::Animations::Simple _speedBoostAnimation;
 	base::Timer _speedBoostHoldTimer;
 	base::Timer _frameStepThrottle;
-	int _frameStepPending = 0;
+	std::optional<Streaming::FrameSeek> _frameStepPending;
 	Ui::Animations::Basic _speedBoostTicker;
 	float64 _speedBoostPhase = 0.;
 	crl::time _speedBoostLastFrame = 0;

@@ -34,6 +34,8 @@ constexpr auto kStartWaitedInSession = 4 * kDownloadPartSize;
 constexpr auto kMaxWaitedInSession = 16 * kDownloadPartSize;
 constexpr auto kStartSessionsCount = 1;
 constexpr auto kMaxSessionsCount = 8;
+constexpr auto kMaxTaskDataParts = 2 * kMaxSessionsCount
+	* (kMaxWaitedInSession / kDownloadPartSize);
 constexpr auto kMaxTrackedSessionRemoves = 64;
 constexpr auto kRetryAddSessionTimeout = 8 * crl::time(1000);
 constexpr auto kRetryAddSessionSuccesses = 3;
@@ -1154,8 +1156,16 @@ int64 DownloadMtprotoTask::takeManagedRequestOffset() {
 	return takeNextRequestOffset();
 }
 
+bool DownloadMtprotoTask::hasPayloadPartCapacity() const {
+	const auto parts = int(_sentRequests.size())
+		- (_cdnHashesRequestId ? 1 : 0)
+		+ int(_cdnUncheckedParts.size());
+	return parts < kMaxTaskDataParts;
+}
+
 bool DownloadMtprotoTask::readyForNativeDispatch() const {
-	return !_owner->managedRetryUntil(documentObjectId())
+	return hasPayloadPartCapacity()
+		&& !_owner->managedRetryUntil(documentObjectId())
 		&& (readyForNative() || hasNativeRetry()) && _owner->nativeCapacity(*this, effectiveDc());
 }
 
@@ -1167,9 +1177,10 @@ bool DownloadMtprotoTask::hasNativeRetry() const {
 }
 
 bool DownloadMtprotoTask::readyForManagedDispatch() const {
-	return readyForManaged() || std::any_of(begin(_managedRetries), end(_managedRetries), [&](const auto &data) {
-		return data.managedOnly() && data.managed == managedJob();
-	});
+	return hasPayloadPartCapacity() && (readyForManaged()
+		|| std::any_of(begin(_managedRetries), end(_managedRetries), [&](const auto &data) {
+			return data.managedOnly() && data.managed == managedJob();
+		}));
 }
 
 bool DownloadMtprotoTask::ownsManagedRequest(const QUuid &id) const {
@@ -1718,6 +1729,13 @@ void DownloadMtprotoTask::getCdnFileHashesDone(
 	const auto requestData = finishSentRequest(
 		requestId,
 		FinishRequestReason::Redirect);
+	const auto owner = base::make_weak(_owner.get());
+	const auto dcId = this->dcId();
+	const auto guard = gsl::finally([=] {
+		if (owner) {
+			owner->checkSendNextAfterSuccess(dcId);
+		}
+	});
 	addCdnHashes(result.v);
 	auto someMoreChecked = false;
 	for (auto i = _cdnUncheckedParts.begin(); i != _cdnUncheckedParts.cend();) {
