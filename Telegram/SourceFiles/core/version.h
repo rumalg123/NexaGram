@@ -26,4 +26,4 @@ constexpr auto AppVersionStr = "1.0.5";
 constexpr auto AppBetaVersion = true;
 constexpr auto AppAlphaVersion = TDESKTOP_ALPHA_VERSION;
 constexpr auto Base64GramVersion = "1.2.14";
-constexpr auto UpstreamVersion = "7.4.7";
+constexpr auto UpstreamVersion = "7.5";

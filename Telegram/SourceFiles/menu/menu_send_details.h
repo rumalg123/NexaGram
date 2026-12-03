@@ -65,6 +65,7 @@ struct Details {
 	bool replyToForward = false;
 	bool saveUnformattedPossible = false;
 	bool sendUnformattedPossible = false;
+	std::optional<bool> silentByDefault;
 };
 
 } // namespace SendMenu

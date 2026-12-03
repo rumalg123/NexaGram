@@ -5,5 +5,5 @@ AppVersionStr      1.0.5
 BetaChannel        1
 AlphaVersion       0
 AppVersionOriginal 1.0.5.beta
-UpstreamVersion    7.4.7
+UpstreamVersion    7.5
 Base64GramVersion  1.2.14
