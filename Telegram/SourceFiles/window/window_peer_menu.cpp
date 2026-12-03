@@ -150,7 +150,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_wallet.h"
 #include "styles/style_window.h" // st::windowMinWidth
 
-#include <QAction>
 #include <QtWidgets/QApplication>
 #include <api/api_text_entities.h>
 #include <history/view/history_view_pinned_section.h>
@@ -248,13 +247,14 @@ base::options::toggle ViewProfileInChatsListContextMenu({
 	.defaultValue = true,
 });
 
-void SetActionText(not_null<QAction*> action, rpl::producer<QString> &&text) {
-	const auto lifetime = Ui::CreateChild<rpl::lifetime>(action.get());
+void SetActionText(
+		not_null<Ui::Menu::ItemBase*> action,
+		rpl::producer<QString> &&text) {
 	std::move(
 		text
 	) | rpl::on_next([=](const QString &actionText) {
 		action->setText(actionText);
-	}, *lifetime);
+	}, action->lifetime());
 }
 
 void PeerMenuAddMuteSubmenuAction(
@@ -1878,18 +1878,16 @@ void Filler::addViewAsMessages() {
 		auto owned = base::make_unique_q<Ui::Menu::Action>(
 			popupMenu->menu(),
 			popupMenu->menu()->st(),
-			Ui::Menu::CreateAction(
-				popupMenu->menu(),
-				tr::lng_forum_view_as_messages(tr::now),
-				[=, weak = base::make_weak(popupMenu)] {
-					if (filterOutChatPreview()) {
-					} else {
-						open();
-						if (const auto strong = weak.get()) {
-							strong->hideMenu(false);
-						}
+			tr::lng_forum_view_as_messages(tr::now),
+			[=, weak = base::make_weak(popupMenu)] {
+				if (filterOutChatPreview()) {
+				} else {
+					open();
+					if (const auto strong = weak.get()) {
+						strong->hideMenu(false);
 					}
-				}),
+				}
+			},
 			&st::menuIconAsMessages,
 			&st::menuIconAsMessages);
 		owned->setPreventClose(true);
@@ -1985,7 +1983,7 @@ void Filler::addVideoChat() {
 		_controller,
 		_request,
 		Ui::Menu::CreateAddActionCallback(&test));
-	if (test.actions().size() < 2) {
+	if (test.items().size() < 2) {
 		FillVideoChatMenu(_controller, _request, _addAction);
 		return;
 	}
@@ -2260,38 +2258,41 @@ void Filler::addToggleFee() {
 			removeFee);
 	}, feeRemoved ? &st::menuIconEarn : &st::menuIconCancelFee);
 	_addAction({ .isSeparator = true });
-	_addAction({ .make = [=](not_null<Ui::PopupMenu*> menuParent) {
-		const auto actionParent = menuParent->menu();
-		const auto text = feeRemoved
-			? tr::lng_context_fee_free(
-				tr::now,
-				lt_name,
-				TextWithEntities{ user->shortName() },
-				tr::marked)
-			: tr::lng_context_fee_now(
-				tr::now,
-				lt_name,
-				TextWithEntities{ user->shortName() },
-				lt_amount,
-				tr::marked().append(
-					st::starIconEmojiMiniFont
-				).append(Lang::FormatCountDecimal(
-					user->owner().commonStarsPerMessage(parent)
-				)),
-				tr::marked);
-		const auto action = Ui::CreateChild<QAction>(actionParent);
-		action->setDisabled(true);
-		auto result = base::make_unique_q<Ui::Menu::Action>(
-			actionParent,
-			st::windowFeeItem,
-			action,
-			nullptr,
-			nullptr);
-		result->setMarkedText(text, QString(), Core::TextContext({
-			.session = &user->session(),
-		}));
-		return result;
-	} });
+	_addAction({
+		.make = [=](not_null<Ui::PopupMenu*> menuParent) {
+			const auto actionParent = menuParent->menu();
+			const auto text = feeRemoved
+				? tr::lng_context_fee_free(
+					tr::now,
+					lt_name,
+					TextWithEntities{ user->shortName() },
+					tr::marked)
+				: tr::lng_context_fee_now(
+					tr::now,
+					lt_name,
+					TextWithEntities{ user->shortName() },
+					lt_amount,
+					tr::marked().append(
+						st::starIconEmojiMiniFont
+					).append(
+						Lang::FormatCountDecimal(
+							user->owner().commonStarsPerMessage(parent))),
+					tr::marked);
+			auto result = base::make_unique_q<Ui::Menu::Action>(
+				actionParent,
+				st::windowFeeItem,
+				QString(),
+				nullptr,
+				nullptr,
+				nullptr);
+			result->setEnabled(false);
+			const auto context = Core::TextContext({
+				.session = &user->session(),
+			});
+			result->setMarkedText(text, QString(), context);
+			return result;
+		},
+	});
 }
 
 void Filler::addSetPersonalChannel() {
@@ -3971,13 +3972,13 @@ base::weak_qptr<Ui::BoxContent> ShowForwardMessagesBox(
 				auto item = base::make_unique_q<Menu::ItemWithCheck>(
 					state->menu->menu(),
 					st::popupMenuWithIcons.menu,
-					Ui::CreateChild<QAction>(state->menu->menu().get()),
+					QString(),
+					nullptr,
 					nullptr,
 					nullptr);
 				std::move(
 					text
-				) | rpl::on_next([action = item->action()](
-						QString text) {
+				) | rpl::on_next([action = item.get()](QString text) {
 					action->setText(text);
 				}, item->lifetime());
 				item->init(checked);
