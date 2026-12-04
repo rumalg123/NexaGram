@@ -1,3 +1,14 @@
+1.0.6 (04.12.26)
+
+- Make managed download progress smoother. Downloaded sizes update more often, circular indicators flicker less, and speed and time estimates clear when a transfer stops making progress.
+- Show when a file is already in the download queue directly on eligible chat attachments, including forwarded copies of the same file within the same account.
+- Keep finished batches from other accounts out of the sidebar total while downloads are still pending. Open the Downloads panel for an account with remaining work from the sidebar indicator.
+- Review mixed Download Selected batches before any saves begin. Cancelling the review also cancels the planned ordinary downloads.
+- Update the Telegram Desktop base to 7.5, including News for channel posts and recommendations, on-device dictation and voice transcription, interactive bot profiles, and Gram staking in Money where available.
+- Share app audio during one-to-one screen sharing. Include fixes for group calls and live streams.
+- Improve sharing to forum topics and communities, share contact details, and choose silent delivery by default for individual chats.
+- Translate recognized text in the media viewer, prevent duplicate Save As dialogs there, and fix crashes when closing dialogs with an open menu.
+
 1.0.5.beta (02.12.26)
 
 - Remove the 64-file cap on pending managed downloads per account. Existing queues carry over, and the simultaneous download setting still allows up to eight managed slots across accounts.
