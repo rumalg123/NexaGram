@@ -843,7 +843,7 @@ void psSendToMenu(bool send, bool silent) {
 		"You can disable send to menu item in NexaGram settings.");
 }
 
-// Stub while we still support Windows 7.
+// Stubs while we still support Windows 7.
 extern "C" {
 
 STDAPI GetDpiForMonitor(
@@ -853,6 +853,14 @@ STDAPI GetDpiForMonitor(
 		_Out_ UINT *dpiY) {
 	return Dlls::GetDpiForMonitor
 		? Dlls::GetDpiForMonitor(hmonitor, dpiType, dpiX, dpiY)
+		: E_FAIL;
+}
+
+STDAPI GetScaleFactorForMonitor(
+		_In_ HMONITOR hMon,
+		_Out_ DEVICE_SCALE_FACTOR *pScale) {
+	return Dlls::GetScaleFactorForMonitor
+		? Dlls::GetScaleFactorForMonitor(hMon, pScale)
 		: E_FAIL;
 }
 

@@ -95,12 +95,12 @@ void DocumentSaveClickHandler::Save(
 		return;
 	}
 
-	if (data->forbidsFileSave()) {
+	const auto toCache = (mode == Mode::ToCacheOrFile && data->saveToCache());
+	if (data->forbidsFileSave() && !(toCache && data->isVideoMessage())) {
 		return;
 	}
-	auto savename = QString();
-	if (mode == Mode::ToCacheOrFile && data->saveToCache()) {
-		data->save(origin, savename);
+	if (toCache) {
+		data->save(origin, QString());
 		return;
 	}
 	const auto session = base::make_weak(&data->session());

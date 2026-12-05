@@ -1318,7 +1318,16 @@ void DocumentData::save(
 		return;
 	} else {
 		status = FileReady;
-		auto reader = owner().streaming().sharedReader(this, origin, true);
+		auto reader = std::shared_ptr<Media::Streaming::Reader>();
+		if (fromCloud != LoadFromLocalOnly
+			|| !isVideoMessage()
+			|| supportsStreaming()) {
+			auto &streaming = owner().streaming();
+			reader = streaming.takeFailedReader(this);
+			if (!reader) {
+				reader = streaming.sharedReader(this, origin, true);
+			}
+		}
 		const auto persistent = intent != SaveIntent::Default
 			&& (intent != SaveIntent::Open || !Core::App().downloadSettings().advancedQueueMode())
 			&& Core::App().downloadSettings().activation().enabled

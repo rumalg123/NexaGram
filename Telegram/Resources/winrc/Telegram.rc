@@ -63,7 +63,7 @@ BEGIN
             VALUE "CompanyName", "NexaGram"
             VALUE "FileDescription", "NexaGram"
             VALUE "FileVersion", "1.0.6.0"
-            VALUE "LegalCopyright", "Copyright (C) 2014-2022"
+            VALUE "LegalCopyright", "Copyright (C) 2014-2026"
             VALUE "ProductName", "NexaGram"
             VALUE "ProductVersion", "1.0.6.0"
         END

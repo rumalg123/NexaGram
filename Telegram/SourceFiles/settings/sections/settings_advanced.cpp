@@ -84,11 +84,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/mac/window_title_settings_mac.h"
 #endif // Q_OS_MACOS
 
-#ifndef TDESKTOP_DISABLE_SPELLCHECK
 #include "boxes/dictionaries_manager.h"
 #include "chat_helpers/spellchecker_common.h"
 #include "spellcheck/platform/platform_spellcheck.h"
-#endif // !TDESKTOP_DISABLE_SPELLCHECK
 
 #include <ksandbox.h>
 
@@ -1285,7 +1283,6 @@ void BuildPerformanceSection(SectionBuilder &builder) {
 }
 
 void BuildSpellcheckerSection(SectionBuilder &builder) {
-#ifndef TDESKTOP_DISABLE_SPELLCHECK
 	const auto controller = builder.controller();
 	const auto session = builder.session();
 	const auto settings = &Core::App().settings();
@@ -1353,7 +1350,6 @@ void BuildSpellcheckerSection(SectionBuilder &builder) {
 	}
 
 	builder.addSkip();
-#endif // !TDESKTOP_DISABLE_SPELLCHECK
 }
 
 void ShowDownloadProgress(
