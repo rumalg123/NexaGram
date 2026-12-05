@@ -1,3 +1,15 @@
+1.0.7 (05.12.26)
+
+- Restore one-click Join Channel for the regular Chats list. Keep Add to News as a separate action, with a menu option when the channel bar is too narrow for both buttons.
+- Add a channel followed in News to Chats with one click. Use Move to News from the Added to Chats menu to keep following a channel after removing it from the Chats list.
+- Sync with Telegram Desktop 7.5.1 and subsequent upstream fixes. Adjust the other person's playback volume in one-to-one calls, with the volume remembered per contact.
+- Bring in 64Gram's group-call audio bitrate and stereo fixes. Fix call freezes on microphone permission prompts and cases where camera approval interrupts screen sharing.
+- Play eligible videos and view-once video messages by downloading them when streaming fails. Report disk write failures when buffered data from ordinary downloads cannot be saved.
+- Decode more photos and stickers in the background to reduce pauses while chats load.
+- Preserve drafts that arrive during voice recording, exclude audio picked up while recording is paused, and prevent Enter pressed elsewhere from sending an active recording.
+- Keep stories from opening over the passcode lock. Include upstream fixes for Windows 7 startup and for Replies and forum topic icons in macOS window titles.
+- Update source dependencies for Instant View Markdown and formula rendering. Include Linux fixes for window activation and sleep inhibition from the lib_base sync.
+
 1.0.6 (04.12.26)
 
 - Make managed download progress smoother. Downloaded sizes update more often, circular indicators flicker less, and speed and time estimates clear when a transfer stops making progress.
