@@ -139,8 +139,8 @@ void BottomControls::updateControlsVisibility() {
 		_isButtonActive = false;
 		return;
 	}
-	const auto toggle = [&](Ui::FlatButton *shown) {
-		const auto toggleOne = [&](Ui::FlatButton *button) {
+	const auto toggle = [&](Ui::RpWidget *shown) {
+		const auto toggleOne = [&](auto *button) {
 			if (!button) {
 				return;
 			}
@@ -249,10 +249,9 @@ void BottomControls::setupButtons() {
 			this,
 			tr::lng_bot_start(tr::now, tr::upper),
 			st::historyComposeButton);
-		_joinChannel = std::make_unique<ChannelBarButton>(
+		_joinChannel = std::make_unique<ChannelJoinBar>(
 			this,
-			tr::lng_profile_join_channel(tr::now, tr::upper),
-			st::historyComposeButton);
+			[=] { return _controller->uiShow(); });
 		_muteUnmute = std::make_unique<ChannelBarButton>(
 			this,
 			tr::lng_channel_mute(tr::now, tr::upper),
@@ -278,8 +277,7 @@ void BottomControls::setupButtons() {
 			_actionRequests.fire(BottomControlsAction::BotStart);
 		});
 		_joinChannel->setClickedCallback([=] {
-			const auto show = _controller->uiShow();
-			if (!HandleChannelBarClick(_joinChannel.get(), _history, show)) {
+			if (isJoinChannel()) {
 				_actionRequests.fire(BottomControlsAction::JoinChannel);
 			}
 		});
@@ -376,7 +374,7 @@ void BottomControls::setupOverlayIconButton(
 		const auto newParent = (alignRight && discuss)
 			? _discuss.get()
 			: (muteUnmute && !joinChannel)
-			? _muteUnmute.get()
+			? static_cast<Ui::RpWidget*>(_muteUnmute.get())
 			: (joinChannel && !muteUnmute)
 			? _joinChannel.get()
 			: nullptr;
@@ -472,11 +470,8 @@ void BottomControls::setupPeerUpdates() {
 }
 
 void BottomControls::refreshJoinChannelText() {
-	if (!_joinChannel) {
-		return;
-	}
-	if (const auto channel = _peer->asChannel()) {
-		UpdateJoinBarButton(_joinChannel.get(), channel);
+	if (_joinChannel) {
+		_joinChannel->setHistory(_history);
 	}
 }
 
@@ -517,9 +512,15 @@ void BottomControls::refreshGiftToChannelShown() {
 		return;
 	}
 	const auto channel = _peer->asChannel();
-	_giftToChannel->setVisible(channel
+	const auto shown = channel
 		&& channel->isBroadcast()
-		&& channel->stargiftsAvailable());
+		&& channel->stargiftsAvailable();
+	_giftToChannel->setVisible(shown);
+	_joinChannel->setOverlayWidth(
+		Qt::AlignTrailing,
+		(shown && _giftToChannel->parentWidget() == _joinChannel.get())
+			? _giftToChannel->width()
+			: 0);
 }
 
 void BottomControls::refreshDirectMessageShown() {
@@ -530,6 +531,11 @@ void BottomControls::refreshDirectMessageShown() {
 	const auto monoforum = channel ? channel->broadcastMonoforum() : nullptr;
 	const auto visible = monoforum && !monoforum->monoforumDisabled();
 	_directMessage->setVisible(visible);
+	_joinChannel->setOverlayWidth(
+		Qt::AlignLeading,
+		(visible && _directMessage->parentWidget() == _joinChannel.get())
+			? _directMessage->width()
+			: 0);
 	if (visible) {
 		using Flags = Data::Flags<ChannelDataFlags>;
 		_directMessageLifetime = monoforum->flagsValue(

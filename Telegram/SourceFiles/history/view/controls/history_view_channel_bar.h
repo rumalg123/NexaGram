@@ -10,7 +10,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/unique_qptr.h"
 #include "ui/widgets/buttons.h"
 
-class ChannelData;
 class History;
 
 namespace ChatHelpers {
@@ -58,9 +57,39 @@ private:
 
 };
 
-void UpdateJoinBarButton(
-	not_null<ChannelBarButton*> button,
-	not_null<ChannelData*> channel);
+class ChannelJoinBar final : public Ui::RpWidget {
+public:
+	ChannelJoinBar(
+		QWidget *parent,
+		Fn<std::shared_ptr<ChatHelpers::Show>()> show);
+	~ChannelJoinBar() override;
+
+	void setHistory(History *history);
+	void setClickedCallback(Fn<void()> callback);
+	void setOverlayWidth(Qt::AlignmentFlag side, int width);
+	void clearState();
+
+protected:
+	void paintEvent(QPaintEvent *e) override;
+	void hideEvent(QHideEvent *e) override;
+
+private:
+	void updateButtonsGeometry();
+	void addToNews();
+	void showNewsMenu();
+
+	const Fn<std::shared_ptr<ChatHelpers::Show>()> _show;
+	const not_null<Ui::FlatButton*> _join;
+	const not_null<Ui::FlatButton*> _news;
+	const not_null<Ui::IconButton*> _more;
+	History *_history = nullptr;
+	ChannelBarState _state = ChannelBarState::None;
+	int _leadingOverlayWidth = 0;
+	int _trailingOverlayWidth = 0;
+	base::unique_qptr<Ui::PopupMenu> _menu;
+
+};
+
 void UpdateMuteBarButton(
 	not_null<ChannelBarButton*> button,
 	not_null<History*> history);

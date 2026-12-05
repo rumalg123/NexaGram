@@ -1111,8 +1111,16 @@ historyUnblock: FlatButton(historyComposeButton) {
 	overColor: attentionButtonFgOver;
 }
 historyChannelBarFg: historyComposeAreaFg;
-historyChannelBarAddIcon: icon {{ "settings/add", windowActiveTextFg }};
-historyChannelBarAddSkip: 1px;
+historyChannelJoinPadding: 12px;
+historyChannelJoinNews: FlatButton(historyComposeButton) {
+	color: historyChannelBarFg;
+	overColor: historyChannelBarFg;
+	bgColor: historyComposeAreaBg;
+}
+historyChannelJoinMore: IconButton(historyGiftToChannel) {
+	icon: icon{{ "send_media/send_media_more", historyChannelBarFg }};
+	iconOver: icon{{ "send_media/send_media_more", windowActiveTextFg }};
+}
 historyChannelBarMutedIcon: icon {{ "profile/unmute-16x16", historyChannelBarFg }};
 historyChannelBarUnmutedIcon: icon {{ "profile/mute-16x16", historyChannelBarFg }};
 historyChannelBarBellSkip: 4px;

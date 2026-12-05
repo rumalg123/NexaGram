@@ -5283,6 +5283,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 "lng_channel_add_to_chats" = "Add to Chats";
 "lng_channel_remove_from_news" = "Remove from News";
 "lng_channel_remove_from_chats" = "Remove from Chats";
+"lng_channel_move_to_news" = "Move to News";
 "lng_channel_notify" = "Notify";
 "lng_channel_do_not_notify" = "Do Not Notify";
 "lng_channel_remove_from_news_sure" = "Removing this private channel from News will make you lose access to its posts.";

@@ -31,6 +31,7 @@ class IconButton;
 namespace HistoryView {
 
 class ChannelBarButton;
+class ChannelJoinBar;
 
 enum class BottomControlsMode {
 	History,
@@ -126,7 +127,7 @@ private:
 
 	std::unique_ptr<Ui::FlatButton> _unblock;
 	std::unique_ptr<Ui::FlatButton> _botStart;
-	std::unique_ptr<ChannelBarButton> _joinChannel;
+	std::unique_ptr<ChannelJoinBar> _joinChannel;
 	std::unique_ptr<Ui::FlatButton> _joinGroup;
 	std::unique_ptr<ChannelBarButton> _muteUnmute;
 	std::unique_ptr<Ui::FlatButton> _discuss;

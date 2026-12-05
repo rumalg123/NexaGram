@@ -330,10 +330,7 @@ HistoryWidget::HistoryWidget(
 	this,
 	tr::lng_bot_start(tr::now, tr::upper),
 	st::historyComposeButton)
-, _joinChannel(
-	this,
-	tr::lng_profile_join_channel(tr::now, tr::upper),
-	st::historyComposeButton)
+, _joinChannel(this, [=] { return controller->uiShow(); })
 , _muteUnmute(
 	this,
 	tr::lng_channel_mute(tr::now, tr::upper),
@@ -496,7 +493,7 @@ HistoryWidget::HistoryWidget(
 	});
 	_unblock->addClickHandler([=] { unblockUser(); });
 	_botStart->addClickHandler([=] { sendBotStartCommand(); });
-	_joinChannel->addClickHandler([=] { joinChannel(); });
+	_joinChannel->setClickedCallback([=] { joinChannel(); });
 	_muteUnmute->addClickHandler([=] {
 		if (!HistoryView::HandleChannelBarClick(
 				_muteUnmute.data(),
@@ -1357,9 +1354,7 @@ Dialogs::EntryState HistoryWidget::computeDialogsEntryState() const {
 }
 
 void HistoryWidget::refreshJoinChannelText() {
-	if (const auto channel = _peer ? _peer->asChannel() : nullptr) {
-		HistoryView::UpdateJoinBarButton(_joinChannel.data(), channel);
-	}
+	_joinChannel->setHistory(_history);
 }
 
 void HistoryWidget::refreshGiftToChannelShown() {
@@ -1367,9 +1362,15 @@ void HistoryWidget::refreshGiftToChannelShown() {
 		return;
 	}
 	const auto channel = _peer->asChannel();
-	_giftToChannel->setVisible(channel
+	const auto shown = channel
 		&& channel->isBroadcast()
-		&& channel->stargiftsAvailable());
+		&& channel->stargiftsAvailable();
+	_giftToChannel->setVisible(shown);
+	_joinChannel->setOverlayWidth(
+		Qt::AlignTrailing,
+		(shown && _giftToChannel->parentWidget() == _joinChannel.data())
+			? _giftToChannel->width()
+			: 0);
 }
 
 void HistoryWidget::refreshDirectMessageShown() {
@@ -1380,6 +1381,11 @@ void HistoryWidget::refreshDirectMessageShown() {
 	const auto monoforum = channel ? channel->broadcastMonoforum() : nullptr;
 	const auto visible = monoforum && !monoforum->monoforumDisabled();
 	_directMessage->setVisible(visible);
+	_joinChannel->setOverlayWidth(
+		Qt::AlignLeading,
+		(visible && _directMessage->parentWidget() == _joinChannel.data())
+			? _directMessage->width()
+			: 0);
 	if (visible) {
 		using Flags = Data::Flags<ChannelDataFlags>;
 		_directMessageLifetime = monoforum->flagsValue(
@@ -3102,8 +3108,11 @@ void HistoryWidget::setupGiftToChannelButton() {
 		_muteUnmute.data(),
 		st::historyGiftToChannel);
 	_giftToChannel->setAccessibleName(tr::lng_gift_channel_title(tr::now));
-	widthValue() | rpl::on_next([=](int width) {
-		_giftToChannel->moveToRight(0, 0, width);
+	rpl::merge(
+		_muteUnmute->widthValue(),
+		_joinChannel->widthValue()
+	) | rpl::on_next([=] {
+		_giftToChannel->moveToRight(0, 0);
 	}, _giftToChannel->lifetime());
 	_giftToChannel->setClickedCallback([=] {
 		Ui::ShowStarGiftBox(controller(), _peer);
@@ -3114,7 +3123,7 @@ void HistoryWidget::setupGiftToChannelButton() {
 		_discuss->shownValue()
 	) | rpl::on_next([=](bool muteUnmute, bool joinChannel, bool discuss) {
 		const auto newParent = (muteUnmute && !joinChannel && !discuss)
-			? _muteUnmute.data()
+			? static_cast<Ui::RpWidget*>(_muteUnmute.data())
 			: (joinChannel && !muteUnmute)
 			? _joinChannel.data()
 			: nullptr;
@@ -3131,8 +3140,11 @@ void HistoryWidget::setupDirectMessageButton() {
 		_muteUnmute.data(),
 		st::historyDirectMessage);
 		_directMessage->setAccessibleName(tr::lng_profile_direct_messages(tr::now));
-	widthValue() | rpl::on_next([=](int width) {
-		_directMessage->moveToLeft(0, 0, width);
+	rpl::merge(
+		_muteUnmute->widthValue(),
+		_joinChannel->widthValue()
+	) | rpl::on_next([=] {
+		_directMessage->moveToLeft(0, 0);
 	}, _directMessage->lifetime());
 	_directMessage->setClickedCallback([=] {
 		if (const auto channel = _peer ? _peer->asChannel() : nullptr) {
@@ -3151,7 +3163,7 @@ void HistoryWidget::setupDirectMessageButton() {
 		_joinChannel->shownValue()
 	) | rpl::on_next([=](bool muteUnmute, bool joinChannel) {
 		const auto newParent = (muteUnmute && !joinChannel)
-			? _muteUnmute.data()
+			? static_cast<Ui::RpWidget*>(_muteUnmute.data())
 			: (joinChannel && !muteUnmute)
 			? _joinChannel.data()
 			: nullptr;
@@ -3749,8 +3761,8 @@ void HistoryWidget::showHistory(
 					}
 				}, _list->lifetime());
 			}
-			refreshJoinChannelText();
 		}
+		refreshJoinChannelText();
 
 		controller()->adaptive().changes(
 		) | rpl::on_next([=] {
@@ -4497,9 +4509,9 @@ void HistoryWidget::updateControlsVisibility() {
 				|| isMuteUnmute()
 				|| isBotStart()
 				|| isReportMessages()))) {
-		const auto toggle = [&](Ui::FlatButton *shown) {
-			const auto toggleOne = [&](not_null<Ui::FlatButton*> button) {
-				if (button.get() != shown) {
+		const auto toggle = [&](Ui::RpWidget *shown) {
+			const auto toggleOne = [&](const auto &button) {
+				if (button.data() != shown) {
 					button->hide();
 				} else if (button->isHidden()) {
 					button->clearState();
@@ -6499,12 +6511,8 @@ void HistoryWidget::joinChannel() {
 	if (!_peer || !_peer->isChannel() || !isJoinChannel()) {
 		updateControlsVisibility();
 		return;
-	} else if (!HistoryView::HandleChannelBarClick(
-			_joinChannel.data(),
-			_history,
-			controller()->uiShow())) {
-		session().api().joinChannel(_peer->asChannel());
 	}
+	session().api().joinChannel(_peer->asChannel());
 }
 
 void HistoryWidget::toggleMuteUnmute() {

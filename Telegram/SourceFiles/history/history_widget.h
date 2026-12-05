@@ -122,6 +122,7 @@ class PaysStatus;
 class ContactStatus;
 class BusinessBotStatus;
 class ChannelBarButton;
+class ChannelJoinBar;
 class Element;
 class PinnedTracker;
 class TranslateBar;
@@ -963,7 +964,7 @@ private:
 	Ui::IconButton * const _discardRichDraft = nullptr;
 	object_ptr<Ui::FlatButton> _unblock;
 	object_ptr<Ui::FlatButton> _botStart;
-	object_ptr<HistoryView::ChannelBarButton> _joinChannel;
+	object_ptr<HistoryView::ChannelJoinBar> _joinChannel;
 	object_ptr<HistoryView::ChannelBarButton> _muteUnmute;
 	object_ptr<Ui::FlatButton> _discuss;
 	QPointer<Ui::IconButton> _giftToChannel;

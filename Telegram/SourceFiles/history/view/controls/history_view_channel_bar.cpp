@@ -20,8 +20,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/popup_menu.h"
+#include "ui/qt_object_factory.h"
 #include "window/window_peer_menu.h"
 
+#include <QtGui/QPaintEvent>
 #include <QtGui/QScreen>
 
 #include "styles/style_chat_helpers.h"
@@ -32,22 +34,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 namespace HistoryView {
 namespace {
 
-[[nodiscard]] rpl::producer<QString> StateLabel(ChannelBarState state) {
-	switch (state) {
-	case ChannelBarState::AddToNews:
-		return tr::lng_channel_add_to_news(tr::upper);
-	case ChannelBarState::AddedToNews:
-		return tr::lng_channel_added_to_news(tr::upper);
-	case ChannelBarState::AddedToChats:
-		return tr::lng_channel_added_to_chats(tr::upper);
-	case ChannelBarState::None:
-		break;
-	}
-	Unexpected("State in StateLabel.");
-}
-
 [[nodiscard]] ChannelBarState CurrentState(not_null<ChannelData*> channel) {
-	if (!Api::UsesNewsSubscription(channel)) {
+	if (!Api::UsesNewsSubscription(channel)
+		|| channel->isForbidden()
+		|| channel->isCommunity()) {
 		return ChannelBarState::None;
 	} else if (channel->inNews()) {
 		return ChannelBarState::AddedToNews;
@@ -67,6 +57,42 @@ namespace {
 		? result.intersected(screen->availableGeometry())
 		: result;
 	return bounded.isEmpty() ? result : bounded;
+}
+
+base::unique_qptr<Ui::PopupMenu> ShowBarMenu(
+		not_null<Ui::RpWidget*> button,
+		Fn<void(not_null<Ui::PopupMenu*>)> fill) {
+	auto menu = base::make_unique_q<Ui::PopupMenu>(
+		button,
+		st::popupMenuWithIcons);
+	fill(menu.get());
+	menu->setForcedVerticalOrigin(Ui::PopupMenu::VerticalOrigin::Bottom);
+
+	const auto bar = QRect(button->mapToGlobal(QPoint()), button->size());
+	const auto bounds = MenuBounds(button);
+	const auto anchor = QPoint(bar.x() + bar.width() / 2, bar.y());
+	if (!menu->prepareGeometryFor(anchor)) {
+		return nullptr;
+	}
+	if (menu->inner().width() > bounds.width()) {
+		const auto &padding = st::popupMenuWithIcons.scrollPadding;
+		const auto width = bounds.width() - padding.left() - padding.right();
+		if (width <= 0) {
+			return nullptr;
+		}
+		menu->setForceWidth(width);
+		if (!menu->prepareGeometryFor(anchor)) {
+			return nullptr;
+		}
+	}
+	const auto inner = menu->inner();
+	const auto left = std::clamp(
+		bar.x() + (bar.width() - inner.width()) / 2,
+		bounds.x(),
+		std::max(bounds.x(), bounds.x() + bounds.width() - inner.width()));
+	menu->move(left - inner.x(), bar.y() - inner.height() - inner.y());
+	menu->popupPrepared();
+	return menu;
 }
 
 void DismissOnChanges(
@@ -111,26 +137,6 @@ void RemoveFromNews(
 	}));
 }
 
-void FillNewsMenu(
-		not_null<Ui::PopupMenu*> menu,
-		not_null<ChannelData*> channel,
-		std::shared_ptr<ChatHelpers::Show> show) {
-	const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
-	addAction(tr::lng_channel_add_to_chats(tr::now), [=] {
-		if (CurrentState(channel) == ChannelBarState::AddedToNews) {
-			channel->session().api().joinChannel(
-				channel,
-				ApiWrap::JoinChannelMode::Chats);
-		}
-	}, &st::menuIconChatsAdd);
-	addAction({
-		.text = tr::lng_channel_remove_from_news(tr::now),
-		.handler = [=] { RemoveFromNews(channel, show); },
-		.icon = &st::menuIconNewsRemoveAttention,
-		.isAttention = true,
-	});
-}
-
 void FillChatsMenu(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<History*> history,
@@ -162,16 +168,17 @@ void FillChatsMenu(
 		}
 	}, archived ? &st::menuIconUnarchive : &st::menuIconArchive);
 	archive->setEnabled(canArchive());
-	addAction({
-		.text = tr::lng_channel_remove_from_chats(tr::now),
-		.handler = [=] {
-			if (allowed()) {
-				channel->session().api().moveChannelToNews(channel);
-			}
-		},
-		.icon = &st::menuIconChatsRemoveAttention,
-		.isAttention = true,
-	});
+	if (!channel->amCreator()) {
+		addAction({
+			.text = tr::lng_channel_move_to_news(tr::now),
+			.handler = [=] {
+				if (allowed()) {
+					channel->session().api().moveChannelToNews(channel);
+				}
+			},
+			.icon = &st::menuIconNews,
+		});
+	}
 }
 
 } // namespace
@@ -182,6 +189,7 @@ ChannelBarButton::ChannelBarButton(
 	const style::FlatButton &st)
 : FlatButton(parent, text, st)
 , _st(st) {
+	setFocusPolicy(Qt::TabFocus);
 }
 
 ChannelBarButton::~ChannelBarButton() = default;
@@ -195,11 +203,12 @@ void ChannelBarButton::setChannelState(ChannelBarState state, bool muted) {
 	_muted = muted;
 	if (_channelState != state) {
 		_channelState = state;
+		setIsMenuButton(state == ChannelBarState::AddedToChats);
 		if (state == ChannelBarState::None) {
 			_labelLifetime.destroy();
 		} else {
-			_labelLifetime = StateLabel(
-				state
+			_labelLifetime = tr::lng_channel_added_to_chats(
+				tr::upper
 			) | rpl::on_next([=](const QString &label) {
 				_label = label;
 				setText(label);
@@ -210,35 +219,9 @@ void ChannelBarButton::setChannelState(ChannelBarState state, bool muted) {
 }
 
 void ChannelBarButton::showMenu(Fn<void(not_null<Ui::PopupMenu*>)> fill) {
-	if (_menu) {
-		return;
+	if (!_menu) {
+		_menu = ShowBarMenu(this, std::move(fill));
 	}
-	_menu = base::make_unique_q<Ui::PopupMenu>(
-		this,
-		st::popupMenuWithIcons);
-	fill(_menu.get());
-	_menu->setForcedVerticalOrigin(Ui::PopupMenu::VerticalOrigin::Bottom);
-
-	const auto bar = QRect(mapToGlobal(QPoint()), size());
-	const auto bounds = MenuBounds(this);
-	const auto anchor = QPoint(bar.x() + bar.width() / 2, bar.y());
-	if (!_menu->prepareGeometryFor(anchor)) {
-		_menu = nullptr;
-		return;
-	}
-	if (_menu->inner().width() > bounds.width()) {
-		const auto &padding = st::popupMenuWithIcons.scrollPadding;
-		_menu->setForceWidth(
-			bounds.width() - padding.left() - padding.right());
-		_menu->prepareGeometryFor(anchor);
-	}
-	const auto inner = _menu->inner();
-	const auto left = std::clamp(
-		bar.x() + (bar.width() - inner.width()) / 2,
-		bounds.x(),
-		std::max(bounds.x(), bounds.x() + bounds.width() - inner.width()));
-	_menu->move(left - inner.x(), bar.y() - inner.height() - inner.y());
-	_menu->popupPrepared();
 }
 
 void ChannelBarButton::hideMenu() {
@@ -264,24 +247,14 @@ void ChannelBarButton::paintEvent(QPaintEvent *e) {
 	p.setFont(font);
 	p.setRenderHint(QPainter::TextAntialiasing);
 
-	const auto add = (_channelState == ChannelBarState::AddToNews);
-	const auto chats = (_channelState == ChannelBarState::AddedToChats);
-	const auto leading = add
-		? &st::historyChannelBarAddIcon
-		: !chats
-		? nullptr
-		: _muted
-		? &st::historyChannelBarMutedIcon
-		: &st::historyChannelBarUnmutedIcon;
-	const auto leadingSkip = add
-		? st::historyChannelBarAddSkip
-		: chats
-		? st::historyChannelBarBellSkip
-		: 0;
-	const auto trailing = add ? nullptr : &st::historyChannelBarArrowIcon;
-	const auto trailingSkip = add ? 0 : st::historyChannelBarArrowSkip;
-	const auto leadingWidth = leading ? leading->width() : 0;
-	const auto trailingWidth = trailing ? trailing->width() : 0;
+	const auto &leading = _muted
+		? st::historyChannelBarMutedIcon
+		: st::historyChannelBarUnmutedIcon;
+	const auto &trailing = st::historyChannelBarArrowIcon;
+	const auto leadingSkip = st::historyChannelBarBellSkip;
+	const auto trailingSkip = st::historyChannelBarArrowSkip;
+	const auto leadingWidth = leading.width();
+	const auto trailingWidth = trailing.width();
 	const auto edge = std::max(
 		st::historyGiftToChannel.width,
 		st::historyDirectMessage.width);
@@ -305,16 +278,12 @@ void ChannelBarButton::paintEvent(QPaintEvent *e) {
 	const auto outer = width();
 	const auto left = (outer - group) / 2;
 	const auto textLeft = left + leadingWidth + leadingSkip;
-	if (leading) {
-		leading->paint(
-			p,
-			left,
-			inner.y() + (_st.height - leading->height()) / 2,
-			outer);
-	}
-	p.setPen(add
-		? (over ? _st.overColor : _st.color)
-		: st::historyChannelBarFg);
+	leading.paint(
+		p,
+		left,
+		inner.y() + (_st.height - leading.height()) / 2,
+		outer);
+	p.setPen(st::historyChannelBarFg);
 	auto option = QTextOption(style::al_top);
 	option.setWrapMode(QTextOption::NoWrap);
 	p.drawText(
@@ -326,13 +295,11 @@ void ChannelBarButton::paintEvent(QPaintEvent *e) {
 			outer),
 		label,
 		option);
-	if (trailing) {
-		trailing->paint(
-			p,
-			textLeft + labelWidth + trailingSkip,
-			inner.y() + (_st.height - trailing->height()) / 2,
-			outer);
-	}
+	trailing.paint(
+		p,
+		textLeft + labelWidth + trailingSkip,
+		inner.y() + (_st.height - trailing.height()) / 2,
+		outer);
 }
 
 void ChannelBarButton::hideEvent(QHideEvent *e) {
@@ -340,30 +307,198 @@ void ChannelBarButton::hideEvent(QHideEvent *e) {
 	FlatButton::hideEvent(e);
 }
 
-void UpdateJoinBarButton(
-		not_null<ChannelBarButton*> button,
-		not_null<ChannelData*> channel) {
-	if (Api::UsesNewsSubscription(channel)) {
-		button->setChannelState(channel->inNews()
-			? ChannelBarState::AddedToNews
-			: ChannelBarState::AddToNews);
-		return;
+ChannelJoinBar::ChannelJoinBar(
+		QWidget *parent,
+		Fn<std::shared_ptr<ChatHelpers::Show>()> show)
+: RpWidget(parent)
+, _show(std::move(show))
+, _join(Ui::CreateChild<Ui::FlatButton>(
+	this,
+	QString(),
+	st::historyComposeButton))
+, _news(Ui::CreateChild<Ui::FlatButton>(
+	this,
+	QString(),
+	st::historyChannelJoinNews))
+, _more(Ui::CreateChild<Ui::IconButton>(this, st::historyChannelJoinMore)) {
+	setVisualTabOrder(true);
+	_join->setFocusPolicy(Qt::TabFocus);
+	_news->setFocusPolicy(Qt::TabFocus);
+	_more->setFocusPolicy(Qt::TabFocus);
+	_more->setIsMenuButton(true);
+	_news->setClickedCallback([=] { addToNews(); });
+	_more->setClickedCallback([=] { showNewsMenu(); });
+	Lang::Updated(
+	) | rpl::on_next([=] { setHistory(_history); }, lifetime());
+	sizeValue(
+	) | rpl::on_next([=] { updateButtonsGeometry(); }, lifetime());
+	setHistory(nullptr);
+}
+
+ChannelJoinBar::~ChannelJoinBar() = default;
+
+void ChannelJoinBar::setHistory(History *history) {
+	const auto channel = history ? history->peer->asChannel() : nullptr;
+	const auto state = channel
+		? CurrentState(channel)
+		: ChannelBarState::None;
+	if (_menu && (_history != history || _state != state)) {
+		_menu->hideMenu();
 	}
-	button->setChannelState(ChannelBarState::None);
-	button->setText(channel->isBroadcast()
+	if (_history != history || _state != state) {
+		clearState();
+	}
+	_history = history;
+	_state = state;
+	_join->setText(_state == ChannelBarState::AddedToNews
+		? tr::lng_channel_add_to_chats(tr::now, tr::upper)
+		: (!channel || channel->isBroadcast())
 		? tr::lng_profile_join_channel(tr::now, tr::upper)
 		: (channel->requestToJoin() && !channel->amCreator())
 		? tr::lng_profile_apply_to_join_group(tr::now, tr::upper)
 		: tr::lng_profile_join_group(tr::now, tr::upper));
+	_news->setText(tr::lng_channel_add_to_news(tr::now, tr::upper));
+	_more->setAccessibleName(tr::lng_chat_menu(tr::now));
+	updateButtonsGeometry();
+}
+
+void ChannelJoinBar::setClickedCallback(Fn<void()> callback) {
+	_join->setClickedCallback(std::move(callback));
+}
+
+void ChannelJoinBar::setOverlayWidth(Qt::AlignmentFlag side, int width) {
+	auto &current = (side == Qt::AlignTrailing)
+		? _trailingOverlayWidth
+		: _leadingOverlayWidth;
+	if (current != width) {
+		current = width;
+		updateButtonsGeometry();
+	}
+}
+
+void ChannelJoinBar::clearState() {
+	_join->clearState();
+	_news->clearState();
+	_more->clearState();
+}
+
+void ChannelJoinBar::paintEvent(QPaintEvent *e) {
+	auto p = QPainter(this);
+	p.fillRect(e->rect(), st::historyComposeButton.bgColor);
+}
+
+void ChannelJoinBar::hideEvent(QHideEvent *e) {
+	if (_menu) {
+		_menu->hideMenu();
+	}
+	RpWidget::hideEvent(e);
+}
+
+void ChannelJoinBar::updateButtonsGeometry() {
+	const auto left = std::min(_leadingOverlayWidth, width());
+	const auto available = std::max(
+		width() - left - _trailingOverlayWidth,
+		0);
+	const auto padding = 2 * st::historyChannelJoinPadding;
+	const auto newsMinimum = _news->textWidth() + padding;
+	const auto showNews = (_state == ChannelBarState::AddToNews)
+		&& (available >= _join->textWidth() + padding + newsMinimum);
+	const auto compactWidth = std::min(
+		st::historyChannelJoinMore.width,
+		available / 2);
+	const auto showMore = (_state == ChannelBarState::AddedToNews
+		|| (_state == ChannelBarState::AddToNews && !showNews))
+		&& (compactWidth > 0);
+	const auto moreFocused = _more->hasFocus();
+	const auto newsFocused = _news->hasFocus();
+	const auto secondaryWidth = showNews
+		? std::max(newsMinimum, available / 3)
+		: showMore
+		? compactWidth
+		: 0;
+	const auto joinWidth = available - secondaryWidth;
+	_join->setGeometry(myrtlrect(left, 0, joinWidth, height()));
+	const auto secondaryRect = myrtlrect(
+		left + joinWidth,
+		0,
+		secondaryWidth,
+		height());
+	_news->setGeometry(secondaryRect);
+	_more->setGeometry(secondaryRect);
+	_news->setVisible(showNews);
+	_more->setVisible(showMore);
+	if (!showMore && _menu) {
+		_menu->hideMenu();
+	}
+	if (newsFocused && !showNews) {
+		if (showMore) {
+			_more->setFocus();
+		} else {
+			_join->setFocus();
+		}
+	} else if (moreFocused && !showMore) {
+		if (showNews) {
+			_news->setFocus();
+		} else {
+			_join->setFocus();
+		}
+	}
+}
+
+void ChannelJoinBar::addToNews() {
+	const auto channel = _history ? _history->peer->asBroadcast() : nullptr;
+	if (channel && CurrentState(channel) == ChannelBarState::AddToNews) {
+		channel->session().api().joinChannel(
+			channel,
+			ApiWrap::JoinChannelMode::News);
+	}
+}
+
+void ChannelJoinBar::showNewsMenu() {
+	const auto history = _history;
+	const auto channel = history ? history->peer->asBroadcast() : nullptr;
+	if (_menu || !channel || CurrentState(channel) != _state) {
+		return;
+	} else if (_state != ChannelBarState::AddToNews
+		&& _state != ChannelBarState::AddedToNews) {
+		return;
+	}
+	_menu = ShowBarMenu(_more.get(), [=](not_null<Ui::PopupMenu*> menu) {
+		const auto addAction = Ui::Menu::CreateAddActionCallback(menu);
+		if (_state == ChannelBarState::AddToNews) {
+			addAction(
+				tr::lng_channel_add_to_news(tr::now),
+				[=] {
+					if (_history == history) {
+						addToNews();
+					}
+				},
+				&st::menuIconNews);
+		} else {
+			addAction({
+				.text = tr::lng_channel_remove_from_news(tr::now),
+				.handler = [=] {
+					if (_history == history) {
+						RemoveFromNews(channel, _show());
+					}
+				},
+				.icon = &st::menuIconNewsRemoveAttention,
+				.isAttention = true,
+			});
+		}
+		DismissOnChanges(menu, history);
+	});
 }
 
 void UpdateMuteBarButton(
 		not_null<ChannelBarButton*> button,
 		not_null<History*> history) {
 	const auto muted = history->muted();
-	if (Api::UsesNewsSubscription(history->peer)) {
-		button->setChannelState(ChannelBarState::AddedToChats, muted);
-		return;
+	if (const auto channel = history->peer->asBroadcast()) {
+		if (CurrentState(channel) == ChannelBarState::AddedToChats) {
+			button->setChannelState(ChannelBarState::AddedToChats, muted);
+			return;
+		}
 	}
 	button->setChannelState(ChannelBarState::None);
 	button->setText(muted
@@ -384,20 +519,11 @@ bool HandleChannelBarClick(
 		return true;
 	} else if (state == ChannelBarState::None) {
 		return false;
-	} else if (state == ChannelBarState::AddToNews) {
-		channel->session().api().joinChannel(
-			channel,
-			ApiWrap::JoinChannelMode::News);
-	} else {
-		button->showMenu([=](not_null<Ui::PopupMenu*> menu) {
-			if (state == ChannelBarState::AddedToNews) {
-				FillNewsMenu(menu, channel, show);
-			} else {
-				FillChatsMenu(menu, history, channel, show);
-			}
-			DismissOnChanges(menu, history);
-		});
 	}
+	button->showMenu([=](not_null<Ui::PopupMenu*> menu) {
+		FillChatsMenu(menu, history, channel, show);
+		DismissOnChanges(menu, history);
+	});
 	return true;
 }
 
