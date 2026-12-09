@@ -1,3 +1,15 @@
+1.0.8 (09.12.26)
+
+- Update the base to Telegram Desktop 7.5.2 and 64Gram 1.2.15.
+- Choose News sources by chat folder, hide unwanted channels from For You, and enable automatic translation of For You posts in News Settings.
+- Open News in a separate window from the main menu. See confirmation when moving channels between Chats and News or adding and removing them in News.
+- Choose a font style and set a separate monospace font for code in Chat Settings.
+- Manage sticker and emoji packs in separate settings tabs. Create and publish sticker packs from Settings and edit their covers.
+- Navigate and choose reactions in the chat reaction menu using the keyboard. Right-click still sends a big reaction.
+- Use a saved AI writing style when sending messages in eligible chats with Telegram Premium.
+- Improve download recovery when Telegram delays file chunks or returns new verification hashes. Keep completed Mini App downloads listed per bot after restarting.
+- Apply the configured outgoing audio bitrate in group calls.
+
 1.0.7 (05.12.26)
 
 - Restore one-click Join Channel for the regular Chats list. Keep Add to News as a separate action, with a menu option when the channel bar is too narrow for both buttons.
