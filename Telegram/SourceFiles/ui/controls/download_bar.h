@@ -14,6 +14,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include <optional>
 
+class QPainter;
+
 namespace Ui {
 
 class RippleButton;
@@ -55,7 +57,7 @@ public:
 	[[nodiscard]] rpl::lifetime &lifetime();
 
 private:
-	void paint(Painter &p, QRect clip);
+	void paint(QPainter &p, QRect clip);
 	void refreshIcon();
 	void refreshThumbnail();
 	void refreshInfo(const DownloadBarProgress &progress);

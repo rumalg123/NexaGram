@@ -77,6 +77,7 @@ struct MessageDraft {
 struct MessageDraftSource {
 	Fn<MessageDraft()> draft;
 	Fn<MessageCursor()> cursor;
+	const void *owner = nullptr;
 };
 
 struct PendingDownloadFile {
@@ -135,6 +136,9 @@ public:
 	void unregisterDraftSource(
 		not_null<History*> history,
 		Data::DraftKey key);
+	[[nodiscard]] const void *draftSourceOwner(
+		not_null<History*> history,
+		Data::DraftKey key) const;
 	void writeDrafts(not_null<History*> history);
 	void readDraftsWithCursors(not_null<History*> history);
 	void writeDraftCursors(not_null<History*> history);

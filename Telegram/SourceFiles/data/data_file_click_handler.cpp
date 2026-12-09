@@ -136,7 +136,7 @@ void DocumentSaveClickHandler::Save(
 		// If we call file dialog synchronously, it will stop
 		// background thread timers from working which would
 		// stop audio playback in voice chats / live streams.
-		if (!special && mode != Mode::ToNewFile && data->saveFromData()) {
+		if (!special && mode != Mode::ToNewFile && data->saveFromDataSilent()) {
 			if (started) {
 				started();
 			}

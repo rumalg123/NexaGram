@@ -9,7 +9,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "ui/chat/message_bubble.h"
 
-class Painter;
+class QPainter;
 
 namespace Ui {
 class RadialAnimation;
@@ -31,14 +31,14 @@ struct VideoCornerStatus {
 };
 
 void PaintVideoCornerStatus(
-	Painter &p,
+	QPainter &p,
 	const Ui::ChatPaintContext &context,
 	const VideoCornerStatus &status);
 
 [[nodiscard]] QRect VideoCornerDownloadRect(QPoint position, int outerWidth = 0);
 
 void PaintVideoTimestampMark(
-	Painter &p,
+	QPainter &p,
 	QRect rthumb,
 	std::optional<Ui::BubbleRounding> rounding,
 	crl::time position,

@@ -830,7 +830,8 @@ void DownloadManagerMtproto::requestSucceeded(
 		MTP::DcId dcId,
 		int index,
 		int amountAtRequestStart,
-		crl::time timeAtRequestStart) {
+		crl::time timeAtRequestStart,
+		bool floodDelayed) {
 	using namespace rpl::mappers;
 
 	const auto i = _balanceData.find(dcId);
@@ -842,13 +843,14 @@ void DownloadManagerMtproto::requestSucceeded(
 		|| (amountAtRequestStart > data.maxWaitedAmount);
 	const auto parts = amountAtRequestStart / kDownloadPartSize;
 	const auto duration = (crl::now() - timeAtRequestStart);
-	DEBUG_LOG(("Download (%1,%2) request done, duration: %3, parts: %4%5"
-		).arg(dcId
-		).arg(index
-		).arg(duration
-		).arg(parts
-		).arg(overloaded ? " (overloaded)" : ""));
-	if (overloaded) {
+	DEBUG_LOG(("Download (%1,%2) request done, duration: %3, parts: %4%5%6")
+		.arg(dcId)
+		.arg(index)
+		.arg(duration)
+		.arg(parts)
+		.arg(overloaded ? " (overloaded)" : "")
+		.arg(floodDelayed ? " (flood-delayed)" : ""));
+	if (overloaded || floodDelayed) {
 		return;
 	}
 
@@ -1794,7 +1796,7 @@ void DownloadMtprotoTask::placeSentRequest(
 		mtpRequestId requestId,
 		const RequestData &requestData) {
 	if (_sentRequests.empty()) {
-		subscribeToNonPremiumLimit();
+		subscribeToDelays();
 	}
 
 	const auto amount = _owner->changeRequestedAmount(
@@ -1808,6 +1810,7 @@ void DownloadMtprotoTask::placeSentRequest(
 
 	i->second.requestedInSession = amount;
 	i->second.sent = crl::now();
+	i->second.floodDelayed = false;
 
 	Ensures(ok1 && ok2);
 	if (requestData.payload && documentObjectId()) {
@@ -1820,8 +1823,8 @@ void DownloadMtprotoTask::placeSentRequest(
 	}
 }
 
-void DownloadMtprotoTask::subscribeToNonPremiumLimit() {
-	if (_nonPremiumLimitSubscription) {
+void DownloadMtprotoTask::subscribeToDelays() {
+	if (_delaysLifetime) {
 		return;
 	}
 	_owner->api().instance().nonPremiumDelayedRequests(
@@ -1835,7 +1838,14 @@ void DownloadMtprotoTask::subscribeToNonPremiumLimit() {
 				}
 			}
 		}
-	}, _nonPremiumLimitSubscription);
+	}, _delaysLifetime);
+	_owner->api().instance().floodDelayedRequests(
+	) | rpl::on_next([=](mtpRequestId id) {
+		const auto i = _sentRequests.find(id);
+		if (i != end(_sentRequests)) {
+			i->second.floodDelayed = true;
+		}
+	}, _delaysLifetime);
 }
 
 auto DownloadMtprotoTask::finishSentRequest(
@@ -1894,7 +1904,7 @@ auto DownloadMtprotoTask::finishSentRequest(
 			: Test::DownloadRpcEnd::Cancel);
 
 	if (_sentRequests.empty()) {
-		_nonPremiumLimitSubscription.destroy();
+		_delaysLifetime.destroy();
 		_owner->managedWorkChanged();
 	} else if (result.payload && documentObjectId()
 		&& (_owner->_manageDownloads || !_owner->_managed.empty())
@@ -1909,7 +1919,8 @@ auto DownloadMtprotoTask::finishSentRequest(
 			dcId(),
 			result.sessionIndex,
 			result.requestedInSession,
-			result.sent);
+			result.sent,
+			result.floodDelayed);
 	}
 
 	Ensures(ok);
