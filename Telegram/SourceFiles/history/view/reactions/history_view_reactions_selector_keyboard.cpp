@@ -156,7 +156,7 @@ bool Selector::handleMenuKey(QWidget *target, QKeyEvent *e) {
 		if (!e->isAutoRepeat()) {
 			const auto selected = _strip->selected();
 			_keyboard.expanding = (selected == Strip::AddedButton::Expand);
-			activateStripSelection();
+			activateStripSelection(false);
 		}
 		return true;
 	} else {
