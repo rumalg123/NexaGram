@@ -38,6 +38,9 @@ std::unique_ptr<tgcalls::GroupInstanceInterface> CreateInstance(
 		not_null<Main::Session*> session,
 		tgcalls::GroupInstanceDescriptor &&descriptor) {
 	using tgcalls::VideoContentType;
+	if (descriptor.customBitrate > 0) {
+		descriptor.outgoingAudioBitrateKbit = descriptor.customBitrate;
+	}
 	const auto customAudio = descriptor.enableStereoMode
 		|| (descriptor.customBitrate > 32);
 	if (descriptor.videoContentType == VideoContentType::Generic) {

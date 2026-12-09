@@ -1731,6 +1731,7 @@ void DownloadMtprotoTask::getCdnFileHashesDone(
 	const auto requestData = finishSentRequest(
 		requestId,
 		FinishRequestReason::Redirect);
+	const auto hashesBefore = _cdnFileHashes.size();
 	const auto owner = base::make_weak(_owner.get());
 	const auto dcId = this->dcId();
 	const auto guard = gsl::finally([=] {
@@ -1781,7 +1782,7 @@ void DownloadMtprotoTask::getCdnFileHashesDone(
 		default: Unexpected("Result of checkCdnFileHash()");
 		}
 	}
-	if (!someMoreChecked) {
+	if (!someMoreChecked && _cdnFileHashes.size() == hashesBefore) {
 		LOG(("API Error: "
 			"Could not find cdnFileHash for offset %1 "
 			"after getCdnFileHashes request."
