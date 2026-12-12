@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/rect.h"
 
 #include "styles/style_chat.h"
+#include "styles/style_chat_style.h"
 
 namespace HistoryView {
 
