@@ -1,3 +1,16 @@
+1.0.9 (12.12.26)
+
+- Update the base to Telegram Desktop 7.5.3.
+- Include the start of voice recordings and remove automatic fades. Improve playback on high-latency audio devices and fix media playback crashes.
+- Support AV1 video decoding in calls and fix a crash when opening some conference invitations.
+- Respect Always auto-download exceptions for files in channels, and show WebM videos in the Photos and Videos file filter.
+- Fix a source build error in the queued-download indicator for videos.
+- Use animated sticker pack covers and keep cover icons current after edits. Fix editing large videos in existing stories and displaying multiline translations in the media viewer.
+- Open the correct Mini App when switching between a bot's buttons. Grant write access only after the user approves it.
+- Keep self-destructing videos out of the media cache, show SVG attachments as files, and prevent HTTP update checks from bypassing an active MTProto-only proxy.
+- Align bot reply keyboards with the compose field, fix numbered lists in right-to-left Instant View articles, and fix a JSON export edge case.
+- Craft eligible gifts bought on-chain from the crafting list. On macOS, support animated stickers in the Touch Bar and improve its accessibility.
+
 1.0.8 (09.12.26)
 
 - Update the base to Telegram Desktop 7.5.2 and 64Gram 1.2.15.
