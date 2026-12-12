@@ -27,7 +27,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/downloads/info_downloads_actions.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "mainwindow.h"
 #include "storage/storage_account.h"
 #include "test/test_download_diagnostics.h"
 #include "ui/boxes/confirm_box.h"

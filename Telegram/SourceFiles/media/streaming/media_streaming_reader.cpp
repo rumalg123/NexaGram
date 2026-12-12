@@ -1241,6 +1241,16 @@ bool Reader::isRemoteLoader() const {
 	return _remote;
 }
 
+void Reader::RemoveFromCache(
+		not_null<Storage::Cache::Database*> cache,
+		Storage::Cache::Key baseKey,
+		int64 size) {
+	const auto count = SlicesCount(uint32(std::max(size, int64())));
+	for (auto number = 0; number <= count; ++number) {
+		cache->remove({ baseKey.high, baseKey.low + number });
+	}
+}
+
 std::shared_ptr<Reader::CacheHelper> Reader::InitCacheHelper(
 		Storage::Cache::Key baseKey) {
 	if (!baseKey) {
