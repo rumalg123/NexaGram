@@ -1,3 +1,12 @@
+1.1.0 (14.12.26)
+
+- Update the base to 64Gram 1.2.16 and include the latest Telegram Desktop 7.5.3 sticker permission fix.
+- Choose whether chats that appear only in Archive contribute to the unread total. Hide the badge on the Archive entry independently in Enhanced Settings.
+- Hide Repost to Story in the share dialog when Hide Stories is enabled.
+- Respect Send unformatted when using AI rewrite, including in scheduled messages.
+- Prevent sticker sends in chats where posting is restricted.
+- Update source dependency pins and use Qt patches matched to the macOS and Linux build recipes.
+
 1.0.9 (12.12.26)
 
 - Update the base to Telegram Desktop 7.5.3.
