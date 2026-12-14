@@ -41,9 +41,11 @@ bool HistoryWidget::canRewriteWithAiStyle() const {
 }
 
 bool HistoryWidget::interceptSendWithAiStyle(Api::SendOptions options) {
-	const auto text = _field->getTextWithAppliedMarkdown();
+	const auto text = options.unformatted
+		? _field->getTextWithTags()
+		: _field->getTextWithAppliedMarkdown();
 	return _aiRewrite->intercept({
-		.text = prepareTextForEditMsg(),
+		.text = prepareTextForEditMsg(options.unformatted),
 		.options = options,
 		.showSendError = [=] {
 			return showSendMessageError(text, options.scheduled != 0);

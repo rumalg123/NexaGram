@@ -808,11 +808,13 @@ void ScheduledWidget::send() {
 
 void ScheduledWidget::send(Api::SendOptions options) {
 	options.fromStickerSet = _composeControls->hasEmojiFromPack();
+	const auto textWithTags = options.unformatted
+		? _composeControls->getTextWithTags()
+		: _composeControls->getTextWithAppliedMarkdown();
 	const auto intercepted = _composeControls->interceptSendWithAiStyle(
 		options,
 		[=] {
-			return showSendMessageError(
-				_composeControls->getTextWithAppliedMarkdown());
+			return showSendMessageError(textWithTags);
 		},
 		[=](TextWithTags result, Api::SendOptions chosen) {
 			sendTextWithTags(std::move(result), chosen);
@@ -820,11 +822,7 @@ void ScheduledWidget::send(Api::SendOptions options) {
 	if (intercepted) {
 		return;
 	}
-	sendTextWithTags(
-		options.unformatted
-			? _composeControls->getTextWithTags()
-			: _composeControls->getTextWithAppliedMarkdown(),
-		options);
+	sendTextWithTags(textWithTags, options);
 }
 
 void ScheduledWidget::sendTextWithTags(

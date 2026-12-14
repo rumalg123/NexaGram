@@ -56,7 +56,7 @@ bool ComposeControls::interceptSendWithAiStyle(
 		Fn<bool()> showSendError,
 		Fn<void(TextWithTags, Api::SendOptions)> send) {
 	return _aiRewrite->intercept({
-		.text = prepareTextForEditMsg(),
+		.text = prepareTextForEditMsg(options.unformatted),
 		.options = options,
 		.showSendError = std::move(showSendError),
 		.send = std::move(send),
