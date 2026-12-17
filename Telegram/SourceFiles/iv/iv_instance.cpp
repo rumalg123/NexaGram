@@ -1477,7 +1477,9 @@ void Instance::exportRichMessageHtml(
 		const QString &basePath) {
 	const auto session = &controller->session();
 	const auto item = session->data().message(itemId);
-	if (basePath.isEmpty() || !item) {
+	if (basePath.isEmpty()
+		|| !item
+		|| !item->computeUnavailableReason().isEmpty()) {
 		return;
 	}
 	eraseSettledHtmlExports();
@@ -1495,7 +1497,9 @@ void Instance::exportRichMessageHtml(
 			const auto full = item->fullRichPage();
 			page = full ? full : item->richPage();
 		}
-		if (!item || !page) {
+		if (!item
+			|| !page
+			|| !item->computeUnavailableReason().isEmpty()) {
 			if (const auto strong = weak.get()) {
 				strong->showToast(tr::lng_export_html_failed(tr::now));
 			}

@@ -40,6 +40,9 @@ struct SendOptions {
 	bool welcomeTemplate = false;
 	bool unformatted = false;
 	bool fromStickerSet = false;
+	bool skipComposerCleanup = false;
+	bool groupEphemeralFileReply = false;
+	std::optional<bool> groupEphemeralFileCommand;
 	crl::time ttlSeconds = 0;
 	SuggestOptions suggest;
 
@@ -67,6 +70,7 @@ struct SendAction {
 	FullReplyTo replyTo;
 	bool clearDraft = true;
 	bool generateLocal = true;
+	bool keepReply = false;
 	MsgId replaceMediaOf = 0;
 
 	[[nodiscard]] MTPInputReplyTo mtpReplyTo() const;

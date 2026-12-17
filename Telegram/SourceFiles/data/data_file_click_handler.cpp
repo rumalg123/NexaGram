@@ -8,6 +8,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_file_click_handler.h"
 
 #include "boxes/abstract_box.h"
+#include "chat_helpers/compose/compose_show.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
 #include "core/core_download_settings.h"
@@ -27,6 +28,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/layers/show.h"
 #include "ui/toast/toast.h"
 #include "test/test_download_diagnostics.h"
+#include "window/window_session_controller.h"
 
 #include "styles/style_layers.h"
 
@@ -348,7 +350,13 @@ void DocumentOpenWithClickHandler::Open(
 			? v::get<FullMsgId>(origin.data)
 			: FullMsgId();
 		File::OpenWith(path, crl::guard(session, [=] {
-			Data::LaunchWithWarning(path, session->data().message(itemId));
+			const auto resolve = ChatHelpers::ResolveWindowDefault();
+			if (const auto controller = resolve(session)) {
+				Data::LaunchWithWarning(
+					controller->uiShow(),
+					path,
+					session->data().message(itemId));
+			}
 		}));
 	} else {
 		DocumentSaveClickHandler::Save(

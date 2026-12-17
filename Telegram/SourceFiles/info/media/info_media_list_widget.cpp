@@ -1899,7 +1899,10 @@ void ListWidget::showContextMenu(
 				if (_controller->isDownloads()) {
 					_contextMenu->addAction(tr::lng_downloads_open_file(tr::now),
 						crl::guard(this, [=] {
-							Data::LaunchWithWarning(filepath, MessageByGlobalId(globalId));
+							Data::LaunchWithWarning(
+								_controller->parentController()->uiShow(),
+								filepath,
+								MessageByGlobalId(globalId));
 						}), &st::menuIconDownload);
 				}
 				const auto handler = base::fn_delayed(
