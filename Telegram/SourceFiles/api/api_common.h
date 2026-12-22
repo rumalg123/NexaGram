@@ -41,6 +41,7 @@ struct SendOptions {
 	bool unformatted = false;
 	bool fromStickerSet = false;
 	bool skipComposerCleanup = false;
+	bool skipAiRewrite = false;
 	bool groupEphemeralFileReply = false;
 	std::optional<bool> groupEphemeralFileCommand;
 	crl::time ttlSeconds = 0;

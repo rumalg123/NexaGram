@@ -415,7 +415,7 @@ int32 SessionPrivate::getState() const {
 	QReadLocker lock(&_stateMutex);
 	int32 result = _state;
 	if (_state < 0) {
-		if (_retryTimer.isActive()) {
+		if (_retryWillFinish) {
 			result = int32(crl::now() - _retryWillFinish);
 			if (result >= 0) {
 				result = -1;
@@ -1098,6 +1098,7 @@ void SessionPrivate::tryToSend() {
 }
 
 void SessionPrivate::retryByTimer() {
+	cancelRetryTimer();
 	if (_retryTimeout < 3) {
 		++_retryTimeout;
 	} else if (_retryTimeout == 3) {
@@ -1113,9 +1114,15 @@ void SessionPrivate::resetRetryTimeout() {
 	_transportFlood = false;
 }
 
+void SessionPrivate::cancelRetryTimer() {
+	QWriteLocker lock(&_stateMutex);
+	_retryTimer.cancel();
+	_retryWillFinish = 0;
+}
+
 void SessionPrivate::restartNow(uint64 reInitGeneration) {
 	resetRetryTimeout();
-	_retryTimer.cancel();
+	cancelRetryTimer();
 	restart();
 	_reInitGeneration = reInitGeneration;
 }
@@ -1214,7 +1221,7 @@ void SessionPrivate::connectToServer(bool afterConfig) {
 		});
 	}
 
-	_retryTimer.cancel();
+	cancelRetryTimer();
 	_waitForConnectedTimer.cancel();
 
 	setState(ConnectingState);

@@ -371,26 +371,19 @@ void Session::resetDone() {
 	_instance->onSessionReset(_shiftedDcId);
 }
 
-void Session::cancel(mtpRequestId requestId, mtpMsgId msgId) {
-	if (requestId) {
-		QWriteLocker locker(_data->toSendMutex());
-		_data->toSendMap().remove(requestId);
-	}
-	if (msgId) {
-		QWriteLocker locker(_data->haveSentMutex());
-		_data->haveSentMap().remove(msgId);
-	}
-}
-
-void Session::cancelGated(mtpRequestId requestId) {
+void Session::cancel(mtpRequestId requestId) {
 	{
 		QWriteLocker locker(_data->toSendMutex());
 		_data->toSendMap().remove(requestId);
 	}
 	QWriteLocker locker(_data->haveSentMutex());
-	auto &sent = _data->haveSentMap();
-	for (auto i = sent.begin(); i != sent.end();) {
-		i = (i->second->requestId == requestId) ? sent.erase(i) : std::next(i);
+	auto &haveSent = _data->haveSentMap();
+	for (auto i = haveSent.begin(); i != haveSent.end();) {
+		if (i->second->requestId == requestId) {
+			i = haveSent.erase(i);
+		} else {
+			++i;
+		}
 	}
 }
 

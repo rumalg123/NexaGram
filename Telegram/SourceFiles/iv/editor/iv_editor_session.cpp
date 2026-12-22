@@ -918,7 +918,7 @@ private:
 		if (const auto show = resolveShow()) {
 			show->activate();
 		}
-		if (_editor) {
+		if (_editor && !_editor->isLayerShown()) {
 			_editor->setFocus(Qt::OtherFocusReason);
 		}
 	}
@@ -4751,10 +4751,11 @@ void ArticleSession::closeWithDraftSaveFailed(uint64 generation, QString error) 
 	}
 	_closeDraftSaveWaiting = false;
 	_closeDraftSaveRequestId = 0;
+	const auto failedGeneration = ++_closeDraftSaveGeneration;
 	if (_closeDraftSaveBox) {
 		_closeDraftSaveBox->closeBox();
 	}
-	showCloseDraftSaveFailedBox(generation, error);
+	showCloseDraftSaveFailedBox(failedGeneration, error);
 }
 
 void ArticleSession::closeNowWithoutDraftSave(uint64 generation) {
@@ -4828,7 +4829,6 @@ void ArticleSession::showCloseDraftSavingBox(uint64 generation) {
 		.confirmText = tr::lng_iv_editor_close_now(),
 		.cancelText = tr::lng_cancel(),
 		.confirmStyle = &st::attentionBoxButton,
-		.strictCancel = true,
 	}));
 }
 
@@ -4864,7 +4864,6 @@ void ArticleSession::showCloseDraftSaveFailedBox(
 		.confirmText = tr::lng_iv_editor_close_now(),
 		.cancelText = tr::lng_cancel(),
 		.confirmStyle = &st::attentionBoxButton,
-		.strictCancel = true,
 	}));
 }
 

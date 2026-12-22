@@ -417,11 +417,10 @@ void ScheduledWidget::setupComposeControls() {
 
 	_composeControls->sendRequests(
 	) | rpl::on_next([=](Api::SendOptions options) {
-		if (options.unformatted) {
-			send(options);
-		} else {
-			send();
-		}
+		sendScheduled({
+			.unformatted = options.unformatted,
+			.skipAiRewrite = options.skipAiRewrite,
+		});
 	}, lifetime());
 
 	_composeControls->sendVoiceRequests(
@@ -816,16 +815,22 @@ bool ScheduledWidget::showSendMessageError(
 	return true;
 }
 
-void ScheduledWidget::send() {
-	const auto textWithTags = _composeControls->getTextWithAppliedMarkdown();
+void ScheduledWidget::sendScheduled(Api::SendOptions initialOptions) {
+	const auto textWithTags = initialOptions.unformatted
+		? _composeControls->getTextWithTags()
+		: _composeControls->getTextWithAppliedMarkdown();
 	if (textWithTags.text.isEmpty() && !_composeControls->readyToForward()) {
 		return;
 	} else if (showSendMessageError(textWithTags)) {
 		return;
 	}
 	const auto callback = [=](Api::SendOptions options) { send(options); };
-	controller()->show(
-		PrepareScheduleBox(this, _show, sendMenuDetails(), callback));
+	controller()->show(PrepareScheduleBox(
+		this,
+		_show,
+		sendMenuDetails(),
+		callback,
+		initialOptions));
 }
 
 void ScheduledWidget::send(Api::SendOptions options) {

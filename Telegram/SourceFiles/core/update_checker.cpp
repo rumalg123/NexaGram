@@ -772,19 +772,23 @@ bool UnpackUpdate(const QString &filepath) {
 		return false;
 	}
 	const auto keptFork = ForkUpdates && !KSandbox::isInside();
-	const auto verified = keptFork && Updates::IsV2UpdateFile(*content)
-		? VerifyUpdateV2(*content, ManifestAdoption::Immediate)
+	const auto protectedInstall = (mode == Platform::UpdateInstallMode::Protected);
+	const auto requiresV2 = keptFork || protectedInstall;
+	const auto verified = requiresV2
+		? VerifyUpdateV2(*content, keptFork
+			? ManifestAdoption::Immediate
+			: ManifestAdoption::Queued)
 		: std::nullopt;
-	if (keptFork && !verified) {
+	if (requiresV2 && !verified) {
 		return false;
-	} else if (mode == Platform::UpdateInstallMode::Protected) {
+	} else if (protectedInstall) {
 		if (!Platform::PrepareProtectedUpdate(
 				cWorkingDir(),
 				filepath,
 				*content,
 				cInstallBetaVersion(),
 				error,
-				verified ? &verified->manifest : nullptr)) {
+				keptFork ? &verified->manifest : nullptr)) {
 			LOG(("Update Error: %1").arg(error));
 			return false;
 		}
@@ -2484,10 +2488,10 @@ namespace {
 				return reject();
 			} else if (mode == Platform::UpdateInstallMode::Protected) {
 #ifndef TDESKTOP_DISABLE_AUTOUPDATE
-				const auto verified = ForkUpdates
-					? VerifyUpdateV2(*content, ManifestAdoption::Immediate)
-					: std::nullopt;
-				if (ForkUpdates && !verified) {
+				const auto verified = VerifyUpdateV2(
+					*content,
+					ManifestAdoption::Immediate);
+				if (!verified) {
 					error = u"The protected update no longer verifies."_q;
 					return reject();
 				}
@@ -2495,10 +2499,10 @@ namespace {
 						*content,
 						cInstallBetaVersion(),
 						error,
-						verified ? &verified->manifest : nullptr)) {
+						ForkUpdates ? &verified->manifest : nullptr)) {
 					return reject();
 				}
-				if (verified && protectedProof) {
+				if (ForkUpdates && protectedProof) {
 					if (!CurrentDurableManifest(verified->manifest)) {
 						error = u"Update trust changed before the privileged handoff."_q;
 						return reject();

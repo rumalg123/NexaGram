@@ -84,6 +84,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/themes/window_theme.h"
 #include "ui/widgets/tooltip.h"
 #include "ui/gl/gl_detection.h"
+#include "ui/text/text.h"
 #include "ui/text/text_options.h"
 #include "ui/effects/spoiler_mess.h"
 #include "ui/cached_round_corners.h"
@@ -126,7 +127,9 @@ namespace {
 
 constexpr auto kQuitPreventTimeoutMs = crl::time(1500);
 constexpr auto kAutoLockTimeoutLateMs = crl::time(3000);
-constexpr auto kClearEmojiImageSourceTimeout = 10 * crl::time(1000);
+constexpr auto kResetSpoilerCacheTimeout = 60 * crl::time(1000);
+constexpr auto kEnterGuardQuiet = crl::time(1500);
+constexpr auto kEnterGuardWaitFocus = 10 * crl::time(1000);
 
 LaunchState GlobalLaunchState/* = LaunchState::Running*/;
 
@@ -168,6 +171,7 @@ struct Application::Private {
 	UiIntegration uiIntegration;
 	Settings settings;
 	DownloadSettings downloads{ &settings };
+	Stickers::EmojiImages emojiImages;
 	std::unique_ptr<ProxyRotationManager> proxyRotation;
 };
 
@@ -180,7 +184,6 @@ Application::Application()
 , _screenshotProtection(std::make_unique<ScreenshotProtection>())
 , _databases(std::make_unique<Storage::Databases>())
 , _animationsManager(std::make_unique<Ui::Animations::Manager>())
-, _clearEmojiImageLoaderTimer([=] { clearEmojiSourceImages(); })
 , _audio(std::make_unique<Media::Audio::Instance>())
 , _fallbackProductionConfig(
 	std::make_unique<MTP::Config>(MTP::Environment::Production))
@@ -196,7 +199,10 @@ Application::Application()
 , _speechCatalog(std::make_unique<Speech::Catalog>())
 , _tray(std::make_unique<Tray>())
 , _setupEmailLock(false)
-, _autoLockTimer([=] { checkAutoLock(); }) {
+, _autoLockTimer([=] { checkAutoLock(); })
+, _resetSpoilerCacheTimer([=] {
+	Ui::Text::DefaultSpoilerCache()->reset();
+}) {
 	Ui::Integration::Set(&_private->uiIntegration);
 	_private->proxyRotation = std::make_unique<ProxyRotationManager>();
 
@@ -370,7 +376,9 @@ void Application::run() {
 	Ui::PreloadTextSpoilerMask(_lifetime);
 	SetupSyntaxHighlighting();
 	startShortcuts();
-	startEmojiImageLoader();
+	emojiImages().start(
+		settings().largeEmoji(),
+		settings().largeEmojiChanges());
 	startSystemDarkModeViewer();
 	Media::Player::start(_audio.get());
 	Media::Encode::ClearStaleTempFiles();
@@ -716,24 +724,6 @@ void Application::activate() {
 	}
 }
 
-auto Application::prepareEmojiSourceImages()
--> std::shared_ptr<Ui::Emoji::UniversalImages> {
-	const auto &images = Ui::Emoji::SourceImages();
-	if (settings().largeEmoji()) {
-		return images;
-	}
-	Ui::Emoji::ClearSourceImages(images);
-	return std::make_shared<Ui::Emoji::UniversalImages>(images->id());
-}
-
-void Application::clearEmojiSourceImages() {
-	_emojiImageLoader.with([](Stickers::EmojiImageLoader &loader) {
-		crl::on_main([images = loader.releaseImages()]{
-			Ui::Emoji::ClearSourceImages(images);
-		});
-	});
-}
-
 bool Application::isActiveForTrayMenu() const {
 	return ranges::any_of(ranges::views::values(_windows), [=](
 			const std::unique_ptr<Window::Controller> &controller) {
@@ -772,6 +762,9 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 		updateNonIdle();
 		_inAppKeyPressed.fire({});
 		const auto event = static_cast<QKeyEvent*>(e);
+		if (skipGuardedEnter(event)) {
+			return true;
+		}
 		if (base::Platform::GlobalShortcuts::IsToggleFullScreenKey(event)
 			&& toggleActiveWindowFullScreen()) {
 			return true;
@@ -789,9 +782,15 @@ bool Application::eventFilter(QObject *object, QEvent *e) {
 
 	case QEvent::KeyRelease: {
 		const auto event = static_cast<QKeyEvent*>(e);
-		if (Shortcuts::HandlePossibleChatSwitch(event)) {
+		if (skipGuardedEnter(event)
+			|| Shortcuts::HandlePossibleChatSwitch(event)) {
 			return true;
 		}
+	} break;
+
+	case QEvent::FocusIn:
+	case QEvent::WindowActivate: {
+		enterGuardFocusChanged();
 	} break;
 
 	case QEvent::ShortcutOverride: {
@@ -1026,32 +1025,8 @@ void Application::startLocalStorage() {
 	}, _lifetime);
 }
 
-void Application::startEmojiImageLoader() {
-	_emojiImageLoader.with([
-		source = prepareEmojiSourceImages(),
-		large = settings().largeEmoji()
-	](Stickers::EmojiImageLoader &loader) mutable {
-		loader.init(std::move(source), large);
-	});
-
-	settings().largeEmojiChanges(
-	) | rpl::on_next([=](bool large) {
-		if (large) {
-			_clearEmojiImageLoaderTimer.cancel();
-		} else {
-			_clearEmojiImageLoaderTimer.callOnce(
-				kClearEmojiImageSourceTimeout);
-		}
-	}, _lifetime);
-
-	Ui::Emoji::Updated(
-	) | rpl::on_next([=] {
-		_emojiImageLoader.with([
-			source = prepareEmojiSourceImages()
-		](Stickers::EmojiImageLoader &loader) mutable {
-			loader.switchTo(std::move(source));
-		});
-	}, _lifetime);
+Stickers::EmojiImages &Application::emojiImages() {
+	return _private->emojiImages;
 }
 
 void Application::setScreenIsLocked(bool locked) {
@@ -1150,6 +1125,7 @@ void Application::checkLocalTime() {
 }
 
 void Application::handleAppActivated() {
+	_resetSpoilerCacheTimer.cancel();
 	checkLocalTime();
 	if (_lastActiveWindow) {
 		_lastActiveWindow->updateIsActiveFocus();
@@ -1167,6 +1143,7 @@ void Application::handleAppDeactivated() {
 		session->updates().updateOnline();
 	}
 	Ui::Tooltip::Hide();
+	_resetSpoilerCacheTimer.callOnce(kResetSpoilerCacheTimeout);
 }
 
 rpl::producer<bool> Application::appDeactivatedValue() const {
@@ -1352,6 +1329,9 @@ void Application::checkStartUrls() {
 			}
 			return true;
 		}) | ranges::to<QList<QUrl>>;
+		if (left.size() < urls.size()) {
+			guardEnter();
+		}
 		left.append(base::take(cRefStartUrls()));
 		cRefStartUrls() = std::move(left);
 	}
@@ -1504,6 +1484,47 @@ void Application::clearPasscodeLock() {
 
 bool Application::passcodeLocked() const {
 	return _passcodeLock.current();
+}
+
+void Application::guardEnter() {
+	const auto now = crl::now();
+	_enterGuardWaitsFocusTill = now + kEnterGuardWaitFocus;
+	_enterGuardTill = now + kEnterGuardQuiet;
+	_enterGuardRepeats = true;
+}
+
+void Application::enterGuardFocusChanged() {
+	if (!_enterGuardTill) {
+		return;
+	}
+	const auto now = crl::now();
+	if (now < _enterGuardWaitsFocusTill || now < _enterGuardTill) {
+		_enterGuardTill = now + kEnterGuardQuiet;
+		_enterGuardRepeats = true;
+	}
+}
+
+bool Application::skipGuardedEnter(not_null<QKeyEvent*> e) {
+	if (!_enterGuardTill
+		|| (e->key() != Qt::Key_Return && e->key() != Qt::Key_Enter)) {
+		return false;
+	}
+	const auto focus = QApplication::focusWidget();
+	if (focus && focus->inherits("QQuickWidget")) {
+		return false; // the Linux web view takes its keys through Qt
+	}
+	const auto now = crl::now();
+	const auto held = _enterGuardRepeats && e->isAutoRepeat();
+	if (now >= _enterGuardTill && !held) {
+		if (e->type() == QEvent::KeyPress) {
+			_enterGuardWaitsFocusTill = 0;
+			_enterGuardRepeats = false;
+		}
+		return false;
+	}
+	_enterGuardTill = now + kEnterGuardQuiet;
+	_enterGuardRepeats = true;
+	return true;
 }
 
 void Application::updateNonIdle() {

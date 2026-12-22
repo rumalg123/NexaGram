@@ -821,6 +821,7 @@ void Instance::showOpenedPage(
 		});
 	_shownSession = session;
 	_shown->events() | rpl::on_next([=](Controller::Event event) {
+		Core::App().guardEnter();
 		using Type = Controller::Event::Type;
 		const auto lower = event.url.toLower();
 		const auto urlChecked = lower.startsWith("http://")
@@ -1279,6 +1280,7 @@ void Instance::showTonSite(
 	}
 	_tonSite = std::make_unique<TonSite>(_delegate, uri);
 	_tonSite->events() | rpl::on_next([=](Controller::Event event) {
+		Core::App().guardEnter();
 		using Type = Controller::Event::Type;
 		const auto lower = event.url.toLower();
 		const auto urlChecked = lower.startsWith("http://")
