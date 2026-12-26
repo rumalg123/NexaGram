@@ -3281,6 +3281,7 @@ void DownloadManager::erasePending(
 		hidePendingRow(session, id);
 		Test::DownloadJobEvent(session.get(), id, "job_retire");
 		sessionData(session).pendingRuntime.remove(id);
+		pendingLoaderUpdated(true);
 		RepaintManagedDocument(session, retired);
 		Storage::TracePendingDownload(id, "job retired");
 	} else if (const auto current = findPending(session, id); current && current->queue) {
