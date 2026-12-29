@@ -1433,6 +1433,9 @@ PendingDownloadView DownloadManager::makePendingView(
 			session->downloader().managedRetryUntil(job.document));
 		if (job.state == State::Finalizing && (runtime.stopPublication || status == Status::Finalizing)) {
 			result.transfer.status = Status::Finalizing;
+		} else if (job.state == State::Finalizing && runtime.resolve
+			&& result.retryUntil > crl::now()) {
+			result.transfer.status = Status::WaitingRetry;
 		} else if (!terminal && job.state != State::Unavailable && status != Status::Pausing) {
 			if (job.queue->disposition == QueueDisposition::Paused) {
 				result.transfer.status = Status::Paused;
@@ -2259,7 +2262,7 @@ void DownloadManager::publishRecoveredPending(
 		runtime.managedNeedsSource = true;
 		runtime.issue = Storage::DownloadIssue::SourceLookup;
 		pendingLoaderUpdated(true);
-		if (!runtime.queueStartupHeld && !runtime.managedBlocked) {
+		if (!runtime.managedBlocked) {
 			runtime.resolve = runtime.start = true;
 			resolvePending();
 		}
@@ -2816,6 +2819,7 @@ void DownloadManager::scheduleManagedDownloads() {
 	auto active = 0;
 	auto preparing = 0;
 	auto retryAt = crl::time(0);
+	auto resolveFinalizing = false;
 	struct Candidate {
 		Storage::PendingDownloadId id;
 		Storage::DownloadAdmissionOrder order;
@@ -2862,15 +2866,22 @@ void DownloadManager::scheduleManagedDownloads() {
 					continue;
 				}
 			}
+			const auto finalizing = (job.state == State::Finalizing);
 			const auto eligible = enabled && data.pendingReady && data.pendingLock && runtime.inspected
-				&& !runtime.inspectionFailed && !runtime.queueStartupHeld && !runtime.managedBlocked
-				&& Storage::PendingDownloadQueueEligible(job);
+				&& !runtime.inspectionFailed && !runtime.managedBlocked
+				&& (finalizing
+					? runtime.resolve
+					: (!runtime.queueStartupHeld && Storage::PendingDownloadQueueEligible(job)));
 			const auto deadline = std::max(runtime.managedRetryAt, transport.managedRetryUntil(job.document));
 			if (!eligible || deadline > now) {
 				if (eligible && (!retryAt || deadline < retryAt)) {
 					retryAt = deadline;
 				}
 				runtime.managedEligibleSince = 0;
+				continue;
+			}
+			if (finalizing) {
+				resolveFinalizing = true;
 				continue;
 			}
 			if (runtime.managedNeedsSource || !session->data().message(SourceId(job))
@@ -2904,6 +2915,9 @@ void DownloadManager::scheduleManagedDownloads() {
 	if (retryAt) {
 		_managedRetryTimer.callOnce(std::clamp(
 			retryAt - now, crl::time(1), crl::time(Storage::kDownloadRetryTimerMaximum)));
+	}
+	if (resolveFinalizing) {
+		resolvePending();
 	}
 	if (active > cap) {
 		Test::DownloadDiagnosticsEvent("admission_cap_drain", active - cap);
@@ -3057,8 +3071,8 @@ void DownloadManager::resolvePending() {
 			const auto i = data.pendingRuntime.find(job.file.id);
 			const auto managed = job.queue.has_value();
 			if (i == end(data.pendingRuntime) || !i->second.inspected
-				|| (managed && ((!Storage::PendingDownloadQueueEligible(job) && job.state != State::Finalizing)
-					|| i->second.queueStartupHeld
+				|| (managed && ((job.state != State::Finalizing
+					&& (!Storage::PendingDownloadQueueEligible(job) || i->second.queueStartupHeld))
 					|| !Core::App().downloadSettings().advancedQueueMode()
 					|| _managedSourceLookups >= Storage::kManagedDownloadPreparationLimit))
 				|| (!managed && _pendingResolveBusy) || i->second.releasingSource
@@ -3151,6 +3165,7 @@ void DownloadManager::resolvePending() {
 							runtime.managedNeedsSource = false;
 							runtime.managedRetryAt = 0;
 							if (current.state == State::Finalizing) {
+								runtime.issue = Storage::DownloadIssue::None;
 								runtime.inspected = false;
 								scanPending();
 							}
@@ -3206,10 +3221,15 @@ void DownloadManager::resolvePending() {
 				} else if (!reference || reference->isEmpty()) {
 					Test::DownloadJobEvent(session, job.file.id, "source_retry");
 					Storage::TracePendingDownload(job.file.id, "source retryable");
-					sessionData(session).pendingRuntime[job.file.id].issue = Storage::DownloadIssue::SourceLookup;
+					auto &runtime = sessionData(session).pendingRuntime[job.file.id];
+					runtime.issue = Storage::DownloadIssue::SourceLookup;
 					if (current.queue) {
-						auto &until = sessionData(session).pendingRuntime[job.file.id].managedRetryAt;
-						until = std::max(until, crl::now() + crl::time(10000));
+						runtime.managedRetryAt = std::max(
+							runtime.managedRetryAt,
+							crl::now() + crl::time(10000));
+						if (current.state == State::Finalizing) {
+							runtime.resolve = runtime.start = true;
+						}
 					} else if (current.state == State::Interrupted || current.state == State::Downloading) {
 						const auto saved = updatePending(session, job.file.id, State::Retryable);
 						Storage::TracePendingDownload(job.file.id, "source retry recorded", int(saved));
