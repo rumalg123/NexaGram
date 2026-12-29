@@ -352,6 +352,7 @@ private:
 		std::shared_ptr<std::atomic<bool>> stopPublication;
 		std::shared_ptr<std::atomic<bool>> stopInspection;
 		bool inspected = false;
+		bool recoveredStageComplete = false;
 		bool inspectionFailed = false;
 		bool resolve = false;
 		bool start = false;

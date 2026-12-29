@@ -2161,24 +2161,39 @@ void DownloadManager::scanPending() {
 	for (auto &[session, data] : _sessions) {
 		for (const auto &job : data.pending.jobs) {
 			const auto i = data.pendingRuntime.find(job.file.id);
-			if (i == end(data.pendingRuntime) || i->second.inspected || i->second.stopInspection
-				|| i->second.storageReinspect) {
+			if (i == end(data.pendingRuntime)) {
 				continue;
 			}
-			if (job.queue && !job.stagingIdentity.isEmpty() && !i->second.storageAnchor.valid()) {
-				i->second.storageReinspect = true;
-				updateStorageIssue(session, job.file.id, i->second, Storage::DownloadStorageIssue::Checking);
+			auto &runtime = i->second;
+			if (runtime.stopInspection || runtime.stopPublication || runtime.storageReinspect) {
+				continue;
+			}
+			if (job.state == State::Finalizing && runtime.recoveredStageComplete) {
+				if (!runtime.resolve && !runtime.resolving && !runtime.managedBlocked) {
+					publishRecoveredPending(session, job);
+					if (_pendingScanVolumes.full()) {
+						return;
+					}
+				}
+				continue;
+			}
+			if (runtime.inspected) {
+				continue;
+			}
+			if (job.queue && !job.stagingIdentity.isEmpty() && !runtime.storageAnchor.valid()) {
+				runtime.storageReinspect = true;
+				updateStorageIssue(session, job.file.id, runtime, Storage::DownloadStorageIssue::Checking);
 				scheduleStorageChecks();
 				continue;
 			}
-			const auto volume = i->second.storageAnchor.volume;
+			const auto volume = runtime.storageAnchor.volume;
 			if (!_pendingScanVolumes.acquire(volume)) {
 				continue;
 			}
 			Test::DownloadJobEvent(session, job.file.id, "scan_start",
-				int(job.state), i->second.startupResume);
+				int(job.state), runtime.startupResume);
 			const auto stop = std::make_shared<std::atomic<bool>>(false);
-			i->second.stopInspection = stop;
+			runtime.stopInspection = stop;
 			const auto weak = base::make_weak(session.get());
 			const auto alreadyCompleted = job.state == State::Finalizing && hasCompletedPending(session, job);
 			auto done = crl::guard(this, [=, id = job.file.id, state = job.state,
@@ -2218,8 +2233,9 @@ void DownloadManager::scanPending() {
 					} else if (scan.published && current.state == State::Finalizing) {
 						completePending(session, id);
 					} else if (scan.completeStage && current.state == State::Finalizing) {
-						publishRecoveredPending(session, current);
-						return;
+						runtime.inspectedBytes = scan.ready;
+						runtime.recoveredStageComplete = true;
+						runtime.issue = Storage::DownloadIssue::None;
 					} else {
 						const auto currentState = current.state;
 						const auto startupResume = std::exchange(runtime.startupResume, false);
@@ -2241,7 +2257,7 @@ void DownloadManager::scanPending() {
 				scanPending();
 				resolvePending();
 			});
-			const auto automatic = i->second.startupResume;
+			const auto automatic = runtime.startupResume;
 			crl::async([job, alreadyCompleted, automatic, stop, done = std::move(done)]() mutable {
 				const auto result = InspectJob(job, alreadyCompleted, automatic, *stop);
 				crl::on_main([done = std::move(done), result]() mutable { done(result); });
@@ -2258,24 +2274,21 @@ void DownloadManager::publishRecoveredPending(
 		const Job &job) {
 	auto &runtime = sessionData(session).pendingRuntime[job.file.id];
 	if (job.queue && !managedSourceCurrent(session, job.file.id, job.document, job.file.size)) {
-		runtime.inspectedBytes = job.file.size;
 		runtime.managedNeedsSource = true;
 		runtime.issue = Storage::DownloadIssue::SourceLookup;
+		runtime.resolve = runtime.start = true;
 		pendingLoaderUpdated(true);
-		if (!runtime.managedBlocked) {
-			runtime.resolve = runtime.start = true;
-			resolvePending();
-		}
-		return;
-	}
-	if (job.queue && !reserveManagedStorage(session, job, runtime, true)) {
-		runtime.storageReinspect = true;
-		scanPending();
 		return;
 	}
 	const auto volume = runtime.storageAnchor.volume;
-	const auto reserved = _pendingScanVolumes.acquire(volume);
-	Assert(reserved);
+	if (!_pendingScanVolumes.acquire(volume)) {
+		return;
+	}
+	if (job.queue && !reserveManagedStorage(session, job, runtime, true)) {
+		_pendingScanVolumes.release(volume);
+		return;
+	}
+	runtime.recoveredStageComplete = false;
 	const auto weak = base::make_weak(session.get());
 	const auto stop = std::make_shared<std::atomic<bool>>(false);
 	const auto authorization = std::make_shared<rpl::lifetime>();
@@ -2586,7 +2599,9 @@ void DownloadManager::checkManagedStorage() {
 				continue;
 			}
 			auto &runtime = i->second;
-			if (!runtime.storageLease && !runtime.storageReinspect
+			const auto checkingPublication = job.state == State::Finalizing
+				&& runtime.recoveredStageComplete && runtime.storageWanted && !runtime.managedBlocked;
+			if (!runtime.storageLease && !runtime.storageReinspect && !checkingPublication
 				&& !(enabled && runtime.storageWanted && !runtime.queueStartupHeld
 					&& Storage::PendingDownloadQueueEligible(job))) {
 				continue;
@@ -3166,7 +3181,6 @@ void DownloadManager::resolvePending() {
 							runtime.managedRetryAt = 0;
 							if (current.state == State::Finalizing) {
 								runtime.issue = Storage::DownloadIssue::None;
-								runtime.inspected = false;
 								scanPending();
 							}
 							finish();
