@@ -40,7 +40,9 @@ enum class UpdateInstallMode {
 	const Core::Updates::Manifest *held = nullptr);
 [[nodiscard]] QString UpdateInstallLogPath(const QString &executableDirectory);
 
-[[nodiscard]] std::optional<int> InstallUpdateIfRequested(
-	const QStringList &arguments);
+[[nodiscard]] int RunUpdateInstaller(
+	const QString &package,
+	bool beta,
+	const QByteArray &proof);
 
 } // namespace Platform

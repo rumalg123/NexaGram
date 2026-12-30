@@ -671,7 +671,6 @@ private:
 	int _randomNumber = 0;
 	uint32 _sensitiveContent : 1 = 0;
 	uint32 _wallPaperOverriden : 1 = 0;
-	uint32 _checkedTrustedPayForMessage : 1 = 0;
 	uint32 _spamMarked : 1 = 0;
 
 	TimeId _ttlPeriod = 0;

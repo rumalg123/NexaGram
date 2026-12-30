@@ -435,6 +435,7 @@ void LocationPicker::setupWebview() {
 		showWebviewError();
 		return;
 	}
+	MarkWebview(raw->widget());
 
 	window->lifetime().add([=] {
 		_webview = nullptr;

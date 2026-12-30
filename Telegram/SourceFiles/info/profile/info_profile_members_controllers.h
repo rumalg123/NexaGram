@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -55,6 +55,15 @@ public:
 	[[nodiscard]] Type type() const;
 	void setRefreshCallback(Fn<void()> callback);
 	void refreshStatus() override;
+	void paintStatusText(
+		QPainter &p,
+		const style::PeerListItem &st,
+		int x,
+		int y,
+		int availableWidth,
+		int outerWidth,
+		bool selected) override;
+
 	[[nodiscard]] UserData *user() const;
 
 	int elementsCount() const override;
@@ -125,6 +134,7 @@ private:
 	[[nodiscard]] QSize tagSize() const;
 	[[nodiscard]] QSize removeSize() const;
 	void checkHoverChanged(bool hovered);
+	void updateStatusScroll(bool hovered, int total);
 
 	Type _type;
 	TagMode _tagMode = TagMode::None;
@@ -133,10 +143,12 @@ private:
 	QString _removeText;
 	int _removeTextWidth = 0;
 	Ui::Animations::Simple _hoverAnimation;
+	Ui::Animations::Simple _statusScroll;
 	std::unique_ptr<Ui::RippleAnimation> _tagRipple;
 	std::unique_ptr<Ui::RippleAnimation> _removeRipple;
 	Fn<void()> _refreshCallback;
 	bool _wasHovered = false;
+	bool _statusHovered = false;
 
 };
 

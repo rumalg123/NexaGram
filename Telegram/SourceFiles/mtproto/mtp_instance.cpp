@@ -418,7 +418,10 @@ void Instance::Private::resolveProxyDomain(const QString &host) {
 				const QString &host,
 				const QStringList &ips,
 				crl::time expireAt) {
-			applyDomainIps(host, ips, expireAt);
+			if (!ips.isEmpty()) {
+				applyDomainIps(host, ips, expireAt);
+			}
+			_instance->proxyDomainResolved(host, ips, expireAt);
 		});
 	}
 	_domainResolver->resolve(host);
@@ -464,7 +467,6 @@ void Instance::Private::applyDomainIps(
 			session->refreshOptions();
 		}
 	}
-	_instance->proxyDomainResolved(host, ips, expireAt);
 }
 
 void Instance::Private::setGoodProxyDomain(

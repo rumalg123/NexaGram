@@ -21,8 +21,11 @@ namespace {
 
 class MTProtoTranslateProvider final : public TranslateProvider {
 public:
-	explicit MTProtoTranslateProvider(not_null<Main::Session*> session)
+	MTProtoTranslateProvider(
+		not_null<Main::Session*> session,
+		Fn<QString()> ref)
 	: _session(session)
+	, _ref(std::move(ref))
 	, _api(&session->mtp()) {
 	}
 
@@ -50,7 +53,7 @@ public:
 			const LanguageId &to,
 			Fn<void(int, TranslateProviderResult)> doneOne,
 			Fn<void()> doneAll) override {
-		// using Flag = MTPmessages_TranslateText::Flag;
+		using Flag = MTPmessages_TranslateText::Flag;
 		if (requests.empty()) {
 			doneAll();
 			return;
@@ -89,50 +92,33 @@ public:
 				return (PeerId(request.peerId) == firstPeer)
 					&& (request.msgId != 0);
 			});
-		if (allWithIds) {
-			//const auto peer = _session->data().peerLoaded(firstPeer);
-			//if (!peer) {
-			//	failAll();
-			//	return;
-			//}
-			//auto ids = QVector<MTPint>();
-			//ids.reserve(requests.size());
-			//for (const auto &request : requests) {
-			//	ids.push_back(MTP_int(MsgId(request.msgId)));
-			//}
-			//_api.request(MTPmessages_TranslateText(
-			//	MTP_flags(Flag::f_peer | Flag::f_id),
-			//	peer->input(),
-			//	MTP_vector<MTPint>(ids),
-			//	MTPVector<MTPTextWithEntities>(),
-			//	MTP_string(to.twoLetterCode())
-			//)).done([=](const MTPmessages_TranslatedText &result) {
-			//	doneFromList(result.data().vresult().v);
-			//}).fail([=](const MTP::Error &) {
-			//	failAll();
-			//}).send();
-
-			crl::async([=] {
-				try {
-					auto toTC = GetEnhancedBool("translate_to_tc"); // Override translate setting :)
-					auto result = GoogleAppTranslator::instance()->translate(requests[0].text.text, "auto", toTC ? "zh-Hant" : to.twoLetterCode());
-					crl::on_main([=] {
-						auto text = QVector<MTPTextWithEntities>();
-						text.push_back(MTP_textWithEntities(
-							MTP_string(result.translation),
-							Api::EntitiesToMTP(
-								_session,
-								TextWithEntities().entities,
-								Api::ConvertOption::SkipLocal)));
-						doneFromList(text);
-					});
-				}
-				catch (...) {
-					crl::on_main([=] {
-						failAll();
-					});
-				}
-			});
+		const auto ref = (allWithIds && _ref) ? _ref() : QString();
+		if (allWithIds && (!ref.isEmpty() || requests.front().text.text.isEmpty())) {
+			const auto peer = _session->data().peerLoaded(firstPeer);
+			if (!peer) {
+				failAll();
+				return;
+			}
+			auto ids = QVector<MTPint>();
+			ids.reserve(requests.size());
+			for (const auto &request : requests) {
+				ids.push_back(MTP_int(MsgId(request.msgId)));
+			}
+			_api.request(MTPmessages_TranslateText(
+				MTP_flags(Flag::f_peer
+					| Flag::f_id
+					| (ref.isEmpty() ? Flag() : Flag::f_ref)),
+				peer->input(),
+				MTP_vector<MTPint>(ids),
+				MTPVector<MTPTextWithEntities>(),
+				MTP_string(to.twoLetterCode()),
+				MTPstring(), // tone
+				MTP_string(ref)
+			)).done([=](const MTPmessages_TranslatedText &result) {
+				doneFromList(result.data().vresult().v);
+			}).fail([=](const MTP::Error &) {
+				failAll();
+			}).send();
 			return;
 		}
 
@@ -197,6 +183,7 @@ public:
 
 private:
 	const not_null<Main::Session*> _session;
+	const Fn<QString()> _ref;
 	MTP::Sender _api;
 
 };
@@ -204,8 +191,11 @@ private:
 } // namespace
 
 std::unique_ptr<TranslateProvider> CreateMTProtoTranslateProvider(
-		not_null<Main::Session*> session) {
-	return std::make_unique<MTProtoTranslateProvider>(session);
+		not_null<Main::Session*> session,
+		Fn<QString()> ref) {
+	return std::make_unique<MTProtoTranslateProvider>(
+		session,
+		std::move(ref));
 }
 
 } // namespace Ui

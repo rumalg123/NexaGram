@@ -11,6 +11,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/style/style_core.h"
 #include <QtCore/QJsonObject>
 
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <crl/crl_time.h>
+#include <optional>
+
 #define DeclareReadSetting(Type, Name) extern Type g##Name; \
 inline const Type &c##Name() { \
 	return g##Name; \
@@ -38,16 +43,8 @@ DeclareSetting(QByteArray, AlphaPrivateKey);
 
 DeclareSetting(bool, AutoStart);
 DeclareSetting(bool, StartMinimized);
-DeclareSetting(bool, StartInTray);
 DeclareSetting(bool, SendToMenu);
 DeclareSetting(QString, ApplyTheme);
-enum LaunchMode {
-	LaunchModeNormal = 0,
-	LaunchModeAutoStart,
-	LaunchModeFixPrevious,
-	LaunchModeCleanup,
-};
-DeclareReadSetting(LaunchMode, LaunchMode);
 DeclareSetting(QString, WorkingDir);
 inline void cForceWorkingDir(const QString &newDir) {
 	cSetWorkingDir(newDir);
@@ -78,12 +75,7 @@ DeclareSetting(bool, RestartingUpdate);
 DeclareSetting(bool, Restarting);
 DeclareSetting(bool, RestartingToSettings);
 DeclareSetting(int32, LastUpdateCheck);
-DeclareSetting(bool, NoStartUpdate);
-DeclareSetting(bool, StartToSettings);
-DeclareSetting(bool, DebugMode);
-DeclareSetting(bool, TestAgent);
 DeclareReadSetting(bool, ManyInstance);
-DeclareSetting(bool, Quit);
 
 DeclareSetting(QByteArray, LocalSalt);
 DeclareSetting(int, ScreenScale);
@@ -98,15 +90,11 @@ DeclareSetting(RecentStickerPreload, RecentStickersPreload);
 DeclareRefSetting(RecentStickerPack, RecentStickers);
 
 typedef QList<QPair<QString, ushort>> RecentHashtagPack;
-DeclareRefSetting(RecentHashtagPack, RecentWriteHashtags);
-DeclareSetting(RecentHashtagPack, RecentSearchHashtags);
 
 DeclareSetting(bool, PasswordRecovered);
 
 DeclareSetting(int32, PasscodeBadTries);
 DeclareSetting(crl::time, PasscodeLastTry);
-
-DeclareRefSetting(QList<QUrl>, StartUrls);
 
 DeclareSetting(int, OtherOnline);
 
@@ -135,9 +123,9 @@ inline void SetScaleChecked(int scale) {
 	cSetConfigScale(style::CheckScale(scale));
 }
 
-inline void ValidateScale() {
-	SetScaleChecked(cConfigScale());
-	style::SetScale(cEvalScale(cConfigScale()));
+inline void ValidateScale(std::optional<int> overrideScale) {
+	const auto scale = overrideScale.value_or(cConfigScale());
+	style::SetScale(cEvalScale(style::CheckScale(scale)));
 }
 
 DeclareSetting(bool, EnhancedFirstRun);

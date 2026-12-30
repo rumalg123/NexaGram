@@ -724,8 +724,21 @@ InnerWidget::InnerWidget(
 	session().changes().entryUpdates(
 		Data::EntryUpdate::Flag::Repaint
 		| Data::EntryUpdate::Flag::Height
+		| Data::EntryUpdate::Flag::Visibility
 	) | rpl::on_next([=](const Data::EntryUpdate &update) {
 		const auto entry = update.entry;
+		if (update.flags & Data::EntryUpdate::Flag::Visibility) {
+			if (_state == WidgetState::Filtered) {
+				setFilteredPressed(-1, false, false);
+				_filteredSelected = -1;
+				refreshFilterResults();
+			}
+			if (communityModeShown()) {
+				rebuildCommunitySections();
+			}
+			_listViews->moved();
+			refresh();
+		}
 		if (update.flags & Data::EntryUpdate::Flag::Height) {
 			if (updateEntryHeight(entry)) {
 				refresh();
@@ -5077,10 +5090,7 @@ void InnerWidget::onHashtagFilterUpdate(QStringView newFilter) {
 		return;
 	}
 	_hashtagFilter = newFilter.toString();
-	if (cRecentSearchHashtags().isEmpty() && cRecentWriteHashtags().isEmpty()) {
-		session().local().readRecentHashtagsAndBots();
-	}
-	auto &recent = cRecentSearchHashtags();
+	const auto &recent = session().local().recentSearchHashtags();
 	_hashtagResults.clear();
 	if (!recent.isEmpty()) {
 		_hashtagResults.reserve(
@@ -5160,7 +5170,8 @@ void InnerWidget::refreshFilterResults() {
 		}
 	}
 	for (const auto &[key, row] : _filterResultsGlobal) {
-		if (!ranges::contains(_filterResults, key, &FilterResult::key)) {
+		if (!key.entry()->pendingRemoval()
+			&& !ranges::contains(_filterResults, key, &FilterResult::key)) {
 			const auto height = filteredHeight();
 			_filterResults.emplace_back(row.get());
 			_filterResults.back().top = height;
@@ -5178,10 +5189,13 @@ void InnerWidget::appendToFiltered(Key key) {
 	auto row = std::make_unique<Row>(key, 0, 0);
 	row->recountHeight(_narrowRatio, _filterId);
 	const auto &[i, ok] = _filterResultsGlobal.emplace(key, std::move(row));
+	trackResultsHistory(key.owningHistory());
+	if (key.entry()->pendingRemoval()) {
+		return;
+	}
 	const auto height = filteredHeight();
 	_filterResults.emplace_back(i->second.get());
 	_filterResults.back().top = height;
-	trackResultsHistory(key.owningHistory());
 }
 
 InnerWidget::~InnerWidget() {
@@ -5196,6 +5210,7 @@ void InnerWidget::clearSearchResults(bool alsoPeerSearchResults) {
 		clearPeerSearchResults();
 	}
 	_searchResults.clear();
+	_searchResultsDropped = false;
 	_searchedSelected = _searchedPressed = -1;
 	_searchedCount = _searchedMigratedCount = 0;
 }
@@ -5761,6 +5776,8 @@ void InnerWidget::refreshEmpty() {
 		? ((_communityViewable.empty() && !_communityRequestableCount)
 			? EmptyState::Loading
 			: EmptyState::None)
+		: (!_filterId && _openedFolder && _openedFolder->storiesCount() > 0)
+		? EmptyState::None
 		: (!_filterId && data->contactsLoaded().current())
 		? EmptyState::NoContacts
 		: (_filterId > 0) && data->chatsList()->loaded()
@@ -5959,6 +5976,10 @@ bool InnerWidget::hasFilteredResults() const {
 	return !_filterResults.empty() && _hashtagResults.empty();
 }
 
+bool InnerWidget::searchResultsDropped() const {
+	return _searchResultsDropped;
+}
+
 auto InnerWidget::searchTagsChanges() const
 -> rpl::producer<std::vector<Data::ReactionId>> {
 	return _searchTags
@@ -6111,6 +6132,7 @@ void InnerWidget::clearFilter() {
 		_filterResultsGlobal.clear();
 		clearPeerSearchResults();
 		_searchResults.clear();
+		_searchResultsDropped = true;
 		_previewResults.clear();
 		_trackedHistories.clear();
 		_trackedLifetime.destroy();
@@ -6165,6 +6187,7 @@ void InnerWidget::selectSkip(int32 direction) {
 		}
 		scrollToDefaultSelected();
 	} else if (_state == WidgetState::Filtered) {
+		clearSecondaryMouseState();
 		if (_hashtagResults.empty()
 			&& _filterResults.empty()
 			&& _peerSearchResults.empty()
@@ -6560,16 +6583,7 @@ bool InnerWidget::chooseHashtag() {
 	}
 	const auto &hashtag = _hashtagResults[_hashtagSelected];
 	if (_hashtagDeleteSelected) {
-		auto recent = cRecentSearchHashtags();
-		for (auto i = recent.begin(); i != recent.cend();) {
-			if (i->first == hashtag->tag) {
-				i = recent.erase(i);
-			} else {
-				++i;
-			}
-		}
-		cSetRecentSearchHashtags(recent);
-		session().local().writeRecentHashtagsAndBots();
+		session().local().removeRecentSearchHashtag(hashtag->tag);
 		_refreshHashtagsRequests.fire({});
 		selectByMouse(QCursor::pos());
 	} else {
@@ -6714,7 +6728,7 @@ bool InnerWidget::chooseRow(
 	auto chosen = modifyChosenRow(computeChosenRow(), modifiers);
 	if (chosen.key) {
 		if (IsServerMsgId(chosen.message.fullId.msg)) {
-			session().local().saveRecentSearchHashtags(_filter);
+			session().local().saveRecentSearchHashtags(_searchState.query);
 		}
 		if (!chosen.message.fullId) {
 			if (const auto history = chosen.key.history()) {
@@ -7105,7 +7119,7 @@ void InnerWidget::setupShortcuts() {
 		request->check(Command::ShowArchive) && request->handle([=] {
 			const auto folder = session().data().folderLoaded(
 				Data::Folder::kId);
-			if (folder && !folder->chatsList()->empty()) {
+			if (folder && folder->shouldBeInChatList()) {
 				const auto controller = _controller;
 				controller->openFolder(folder);
 

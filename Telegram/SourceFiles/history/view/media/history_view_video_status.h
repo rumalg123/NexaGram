@@ -37,6 +37,26 @@ void PaintVideoCornerStatus(
 
 [[nodiscard]] QRect VideoCornerDownloadRect(QPoint position, int outerWidth = 0);
 
+struct CompactVideoStatus {
+	QRect background;
+	QRect download;
+	QString text;
+	int radialSize = 0;
+};
+
+[[nodiscard]] CompactVideoStatus ComputeCompactVideoStatus(
+	QRect geometry,
+	const QString &duration,
+	const QString &size,
+	bool download);
+
+void PaintCompactVideoStatus(
+	QPainter &p,
+	const Ui::ChatPaintContext &context,
+	const CompactVideoStatus &status,
+	bool loading,
+	Ui::RadialAnimation *radial);
+
 void PaintVideoTimestampMark(
 	QPainter &p,
 	QRect rthumb,

@@ -270,6 +270,7 @@ private:
 	void invalidateGlobalMediaSliceView();
 	void markStoryMsgsSelected();
 	void trackSession(not_null<Main::Session*> session);
+	void sessionEnded();
 
 	[[nodiscard]] SelectedItems collectSelectedItems() const;
 	[[nodiscard]] MessageIdsList collectSelectedIds() const;
@@ -368,6 +369,11 @@ private:
 		ContextMenuSource source);
 
 	void updateDragSelection();
+	void selectFromAnchor(
+		const MouseState &from,
+		const MouseState &till,
+		bool reversed,
+		int available);
 	void clearDragSelection();
 
 	void updateDateBadgeFor(int top);

@@ -2273,10 +2273,10 @@ Link::Link(
 			if (const auto webpage = media->webpage()) {
 				if (!webpage->displayUrl.isEmpty()
 					&& !webpage->url.isEmpty()) {
-					_links.push_back(LinkEntry(
-						webpage->displayUrl,
+					_links.emplace_back(
 						webpage->url,
-						EntityType::Url));
+						webpage->displayUrl,
+						EntityType::Url);
 					pageShown = true;
 				}
 			}

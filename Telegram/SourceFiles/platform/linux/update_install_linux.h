@@ -50,7 +50,9 @@ enum class UpdateInstallMode {
 	QString &error,
 	bool keepPackage = false);
 
-[[nodiscard]] std::optional<int> InstallUpdateIfRequested(
-	const QStringList &arguments);
+[[nodiscard]] int RunUpdateInstaller(
+	const QString &package,
+	bool beta,
+	const QByteArray &proof);
 
 } // namespace Platform

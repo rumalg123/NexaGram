@@ -1337,25 +1337,10 @@ bool ClearUpdateData(
 #endif // TDESKTOP_DISABLE_AUTOUPDATE
 }
 
-std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
-	auto requested = false;
-	for (auto i = 1; i < arguments.size(); ++i) {
-		if (arguments[i] == u"-installupdate"_q) {
-			requested = true;
-			break;
-		}
-	}
-	if (!requested) {
-		return std::nullopt;
-	}
-	const auto beta = arguments.size() > 3 && arguments.back() == u"-beta"_q;
-	const auto expected = (Core::ForkUpdates ? 4 : 3) + (beta ? 1 : 0);
-	if (arguments.size() != expected
-		|| arguments[1] != u"-installupdate"_q
-		|| !arguments[2].startsWith('/')
-		|| arguments[2].contains(QChar(0))) {
-		return ReportError(u"Invalid protected update arguments."_q);
-	}
+int RunUpdateInstaller(
+		const QString &package,
+		bool beta,
+		const QByteArray &proof) {
 	auto error = QString();
 	if (!RootModeSupported(error)) {
 		return ReportError(error);
@@ -1364,8 +1349,7 @@ std::optional<int> InstallUpdateIfRequested(const QStringList &arguments) {
 	if (getuid() != 0 || geteuid() != 0) {
 		return ReportError(u"Update installation requires root."_q);
 	}
-	const auto proof = Core::ForkUpdates ? arguments[3].toLatin1() : QByteArray();
-	return InstallUpdate(arguments[2], beta, proof);
+	return InstallUpdate(package, beta, proof);
 #else // !TDESKTOP_DISABLE_AUTOUPDATE
 	return ReportError(error);
 #endif // !TDESKTOP_DISABLE_AUTOUPDATE

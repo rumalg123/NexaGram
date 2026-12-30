@@ -15,6 +15,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/enhanced_settings.h"
 #include "core/file_location.h"
 #include "core/update_channel.h"
+#include "core/launcher.h"
 #include "core/update_checker.h"
 #include "core/update_verify.h"
 #include "core/version.h"
@@ -96,12 +97,6 @@ bool _backgroundCanWrite = true;
 int32 _oldSettingsVersion = 0;
 bool _settingsRewriteNeeded = false;
 bool _settingsWriteAllowed = false;
-
-enum class WriteMapWhen {
-	Now,
-	Fast,
-	Soon,
-};
 
 bool CheckStreamStatus(QDataStream &stream) {
 	if (stream.status() != QDataStream::Ok) {
@@ -253,7 +248,8 @@ bool _readOldUserSettings(bool remove, ReadSettingsContext &context) {
 	// We dropped old test authorizations when migrated to multi auth.
 	//const auto testPrefix = (cTestMode() ? u"_test"_q : QString());
 	const auto testPrefix = QString();
-	QFile file(cWorkingDir() + cDataFile() + testPrefix + u"_config"_q);
+	const auto dataFile = Core::Launcher::Instance().dataFile();
+	auto file = QFile(cWorkingDir() + dataFile + testPrefix + u"_config"_q);
 	if (file.open(QIODevice::ReadOnly)) {
 		LOG(("App Info: reading old user config..."));
 		qint32 version = 0;
@@ -334,7 +330,8 @@ bool _readOldMtpData(bool remove, ReadSettingsContext &context) {
 	// We dropped old test authorizations when migrated to multi auth.
 	//const auto testPostfix = (cTestMode() ? u"_test"_q : QString());
 	const auto testPostfix = QString();
-	QFile file(cWorkingDir() + cDataFile() + testPostfix);
+	const auto dataFile = Core::Launcher::Instance().dataFile();
+	auto file = QFile(cWorkingDir() + dataFile + testPostfix);
 	if (file.open(QIODevice::ReadOnly)) {
 		LOG(("App Info: reading old keys..."));
 		qint32 version = 0;
