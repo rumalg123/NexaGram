@@ -113,23 +113,25 @@ void DeleteMessagesBox::prepare() {
 		} else if (_wipeHistoryJustClear) {
 			const auto isChannel = peer->isChannel() && !peer->isMegagroup();
 			_revokeJustClearForChannel = isChannel;
-			details.text = isChannel
+			details = isChannel
 				? tr::lng_sure_delete_channel_history(
 					tr::now,
 					lt_channel,
-					peer->name())
+					tr::marked(peer->name()),
+					tr::rich)
 				: peer->isSelf()
-				? tr::lng_sure_delete_saved_messages(tr::now)
+				? tr::lng_sure_delete_saved_messages(tr::now, tr::rich)
 				: peer->isUser()
 				? tr::lng_sure_delete_history(
 					tr::now,
 					lt_contact,
-					peer->name())
+					tr::marked(peer->name()),
+					tr::rich)
 				: tr::lng_sure_delete_group_history(
 					tr::now,
 					lt_group,
-					peer->name());
-			details = tr::rich(details.text);
+					tr::marked(peer->name()),
+					tr::rich);
 			deleteStyle = &st::attentionBoxButton;
 		} else {
 			details.text = peer->isSelf()
@@ -228,6 +230,14 @@ void DeleteMessagesBox::prepare() {
 				appendDetails({
 					tr::lng_delete_for_me_chat_hint(tr::now, lt_count, count)
 				});
+			} else if (peer->isSecretChat()) {
+				appendDetails(
+					{
+						tr::lng_delete_for_both_hint(
+							tr::now,
+							lt_count,
+							count)
+					});
 			} else if (!peer->isSelf()
 				&& (!peer->isUser() || !peer->asUser()->isInaccessible())) {
 				if (const auto user = peer->asUser(); user && user->isBot()) {
@@ -350,7 +360,7 @@ auto DeleteMessagesBox::revokeText(not_null<PeerData*> peer) const
 	if (peer == _wipeHistoryPeer) {
 		if (!peer->canRevokeFullHistory()) {
 			return std::nullopt;
-		} else if (const auto user = peer->asUser()) {
+		} else if (const auto user = peer->asOneOnOne()) {
 			result.checkbox = tr::lng_delete_for_other_check(
 				tr::now,
 				lt_user,

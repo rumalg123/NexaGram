@@ -289,7 +289,7 @@ bool WholeChatScan::shouldMaterialize(const MTPMessage &message) const {
 	for (auto i = attributes.crbegin(); i != attributes.crend(); ++i) {
 		if (i->type() == mtpc_documentAttributeFilename) {
 			return _selection.mayMatchRawFilename(qs(i->c_documentAttributeFilename().vfile_name()))
-				|| _peer->owner().documentLoaded(data.vid().v);
+				|| _peer->owner().documentIfExists(data.vid().v);
 		}
 	}
 	return true;

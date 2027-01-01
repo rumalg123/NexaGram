@@ -83,6 +83,9 @@ public:
 		Mode mode = Mode::ToCacheOrFile,
 		Fn<void()> started = nullptr,
 		Data::ManagedSave intent = Data::ManagedSave::Normal);
+	static void TrackLoading(
+		FullMsgId itemId,
+		not_null<DocumentData*> document);
 	static void SaveAndTrack(
 		FullMsgId itemId,
 		not_null<DocumentData*> document,

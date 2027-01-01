@@ -180,9 +180,7 @@ const auto kBadPrefix = u"http://"_q;
 			? tr::lng_date_relative_in_minutes
 			: tr::lng_date_relative_minutes_ago)(tr::now, lt_count, count);
 		nextUpdate = future
-			? ((count > 1)
-				? (date - (count - 1) * 60)
-				: (date - 59))
+			? (date - count * 60 + 1)
 			: (date + (count + 1) * 60);
 	} else if (absDelta < 86400) {
 		const auto count = int(absDelta / 3600);
@@ -190,9 +188,7 @@ const auto kBadPrefix = u"http://"_q;
 			? tr::lng_date_relative_in_hours
 			: tr::lng_date_relative_hours_ago)(tr::now, lt_count, count);
 		nextUpdate = future
-			? ((count > 1)
-				? (date - (count - 1) * 3600)
-				: (date - 3599))
+			? (date - count * 3600 + 1)
 			: (date + (count + 1) * 3600);
 	} else if (absDelta < 30 * 86400) {
 		const auto count = int(absDelta / 86400);
@@ -200,9 +196,7 @@ const auto kBadPrefix = u"http://"_q;
 			? tr::lng_date_relative_in_days
 			: tr::lng_date_relative_days_ago)(tr::now, lt_count, count);
 		nextUpdate = future
-			? ((count > 1)
-				? (date - (count - 1) * 86400)
-				: (date - 86399))
+			? (date - count * 86400 + 1)
 			: (date + (count + 1) * 86400);
 	} else if (absDelta < 365 * 86400) {
 		const auto count = int(absDelta / (30 * 86400));
@@ -210,9 +204,7 @@ const auto kBadPrefix = u"http://"_q;
 			? tr::lng_date_relative_in_months
 			: tr::lng_date_relative_months_ago)(tr::now, lt_count, count);
 		nextUpdate = future
-			? ((count > 1)
-				? (date - (count - 1) * 30 * 86400)
-				: (date - 30 * 86400 + 1))
+			? (date - count * 30 * 86400 + 1)
 			: (date + (count + 1) * 30 * 86400);
 	} else {
 		const auto count = int(absDelta / (365 * 86400));
@@ -220,9 +212,7 @@ const auto kBadPrefix = u"http://"_q;
 			? tr::lng_date_relative_in_years
 			: tr::lng_date_relative_years_ago)(tr::now, lt_count, count);
 		nextUpdate = future
-			? ((count > 1)
-				? (date - (count - 1) * 365 * 86400)
-				: (date - 365 * 86400 + 1))
+			? (date - count * 365 * 86400 + 1)
 			: (date + (count + 1) * 365 * 86400);
 	}
 	return { text, nextUpdate };
@@ -462,7 +452,8 @@ bool UiIntegration::handleUrlClick(
 		const QVariant &context) {
 	// Only our own token may be added below, never one that came with it,
 	// unless the url itself was given to us by the server for this login.
-	const auto url = context.value<ClickHandlerContext>().keepWebAuthTokens
+	const auto my = context.value<ClickHandlerContext>();
+	const auto url = my.keepWebAuthTokens
 		? original
 		: UrlWithoutWebAuthTokens(original);
 	const auto local = Core::TryConvertUrlToLocal(url);
@@ -497,7 +488,6 @@ bool UiIntegration::handleUrlClick(
 		return true;
 	} else if (Core::App().passcodeLocked()) {
 		// A locked app opens no window of its own and logs in nowhere.
-		const auto my = context.value<ClickHandlerContext>();
 		if (!my.keepWebAuthTokens
 			&& !local.startsWith(u"tonsite://"_q, Qt::CaseInsensitive)) {
 			File::OpenUrl(original);
@@ -512,9 +502,10 @@ bool UiIntegration::handleUrlClick(
 			opened();
 		}
 		return true;
-	} else if (Iv::PreferForUri(url)
-		&& !context.value<ClickHandlerContext>().ignoreIv) {
-		const auto my = context.value<ClickHandlerContext>();
+	} else if (peerIsSecretChat(my.itemId.peer)) {
+		File::OpenUrl(original);
+		return true;
+	} else if (Iv::PreferForUri(url) && !my.ignoreIv) {
 		if (const auto controller = my.sessionWindow.get()) {
 			Core::App().iv().openWithIvPreferred(
 				controller,
@@ -527,8 +518,7 @@ bool UiIntegration::handleUrlClick(
 
 	auto parsed = UrlForAutoLogin(url);
 	const auto domain = DomainForAutoLogin(parsed);
-	const auto skip = context.value<ClickHandlerContext>().skipBotAutoLogin;
-	if (skip || !BotAutoLogin(url, domain, context)) {
+	if (my.skipBotAutoLogin || !BotAutoLogin(url, domain, context)) {
 		if (const auto opened = HistoryView::VisitLinkOpenedCallback(
 				context,
 				Kind::External)) {

@@ -61,6 +61,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_share.h" // PrepareShareBox.
 #include "media/stories/media_stories_stealth.h"
 #include "media/stories/media_stories_undo.h"
+#include "menu/menu_item_download_files.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/chat/chat_style.h"
 #include "ui/controls/delete_message_context_action.h"
@@ -793,6 +794,21 @@ bool ListWidget::hasSelectedText() const {
 
 bool ListWidget::hasSelectedItems() const {
 	return isSelectedItem(_selected.cbegin());
+}
+
+bool ListWidget::hasCopyRestrictionForSelected() const {
+	if (const auto peer = _controller->key().peer()) {
+		if (!peer->allowsForwarding()) {
+			return true;
+		}
+	}
+	return ranges::any_of(
+		_selected,
+		[](const auto &entry) {
+			const auto item = entry.first;
+			return !item->history()->peer->allowsForwarding()
+				|| item->forbidsForward();
+		});
 }
 
 void ListWidget::itemLayoutChanged(
@@ -1799,164 +1815,166 @@ void ListWidget::showContextMenu(
 	_contextMenu = base::make_unique_q<Ui::PopupMenu>(
 		this,
 		st::popupMenuWithIcons);
-	if (item->isHistoryEntry()) {
-		_contextMenu->addAction(
-			tr::lng_context_to_msg(tr::now),
-			crl::guard(this, [=] {
-				if (const auto item = MessageByGlobalId(globalId)) {
-					_controller->notifyJumpToMessage();
-					JumpToMessageClickHandler(item)->onClick({});
-				}
-			}),
-			&st::menuIconShowInChat);
-	}
-
-	const auto lnkPhoto = link
-		? reinterpret_cast<PhotoData*>(
-			link->property(kPhotoLinkMediaProperty).toULongLong())
-		: nullptr;
-	const auto lnkDocument = link
-		? reinterpret_cast<DocumentData*>(
-			link->property(kDocumentLinkMediaProperty).toULongLong())
-		: nullptr;
-	const auto rowDocument = _overLayout
-		? _overLayout->getDocument()
-		: nullptr;
-	const auto document = rowDocument ? rowDocument : lnkDocument;
-	using ExternalState = Data::DownloadManager::ExternalLoadingState;
-	const auto externalState = _controller->isDownloads()
-		? Core::App().downloadManager().loadingExternalState(item)
-		: std::optional<ExternalState>();
-	const auto pendingId = _controller->isDownloads()
-		? Core::App().downloadManager().pendingIdForRow(item)
-		: Storage::PendingDownloadId();
-	if (const auto pending = Core::App().downloadManager().pendingView(pendingId)) {
-		using Action = Storage::DownloadAction;
-		auto &manager = Core::App().downloadManager();
-		const auto issue = Downloads::PendingIssueText(pending->transfer, pending->storageIssue);
-		_contextMenu->addAction(
-			issue.isEmpty() ? tr::lng_downloads_show_details(tr::now)
-				: tr::lng_downloads_show_issue(tr::now),
-			crl::guard(this, [=] {
-				if (const auto current = Core::App().downloadManager().pendingView(pendingId)) {
-					_controller->parentController()->show(Ui::MakeInformBox({
-						.text = Downloads::PendingDetails(*current),
-						.labelBreakEverywhere = true,
-					}));
-				}
-			}),
-			&st::menuIconInfo);
-		if (pendingId.account == session().uniqueId() && manager.pendingSourceItem(pendingId)) {
+	if (overSelected == SelectionState::NoSelectedItems) {
+		if (item->isHistoryEntry()) {
 			_contextMenu->addAction(
 				tr::lng_context_to_msg(tr::now),
 				crl::guard(this, [=] {
-					if (const auto source = Core::App().downloadManager().pendingSourceItem(pendingId)) {
+					if (const auto item = MessageByGlobalId(globalId)) {
 						_controller->notifyJumpToMessage();
-						JumpToMessageClickHandler(source)->onClick({});
+						JumpToMessageClickHandler(item)->onClick({});
 					}
 				}),
 				&st::menuIconShowInChat);
 		}
-		const auto add = [&](Action action, const style::icon *icon) {
-			if (pending->allows(action)) {
+
+		const auto lnkPhoto = link
+			? reinterpret_cast<PhotoData*>(
+				link->property(kPhotoLinkMediaProperty).toULongLong())
+			: nullptr;
+		const auto lnkDocument = link
+			? reinterpret_cast<DocumentData*>(
+				link->property(kDocumentLinkMediaProperty).toULongLong())
+			: nullptr;
+		const auto rowDocument = _overLayout
+			? _overLayout->getDocument()
+			: nullptr;
+		const auto document = rowDocument ? rowDocument : lnkDocument;
+		using ExternalState = Data::DownloadManager::ExternalLoadingState;
+		const auto externalState = _controller->isDownloads()
+			? Core::App().downloadManager().loadingExternalState(item)
+			: std::optional<ExternalState>();
+		const auto pendingId = _controller->isDownloads()
+			? Core::App().downloadManager().pendingIdForRow(item)
+			: Storage::PendingDownloadId();
+		if (const auto pending = Core::App().downloadManager().pendingView(pendingId)) {
+			using Action = Storage::DownloadAction;
+			auto &manager = Core::App().downloadManager();
+			const auto issue = Downloads::PendingIssueText(pending->transfer, pending->storageIssue);
+			_contextMenu->addAction(
+				issue.isEmpty() ? tr::lng_downloads_show_details(tr::now)
+					: tr::lng_downloads_show_issue(tr::now),
+				crl::guard(this, [=] {
+					if (const auto current = Core::App().downloadManager().pendingView(pendingId)) {
+						_controller->parentController()->show(Ui::MakeInformBox({
+							.text = Downloads::PendingDetails(*current),
+							.labelBreakEverywhere = true,
+						}));
+					}
+				}),
+				&st::menuIconInfo);
+			if (pendingId.account == session().uniqueId() && manager.pendingSourceItem(pendingId)) {
 				_contextMenu->addAction(
-					Downloads::ActionText(action,
-						pending->transfer.status),
-					[pendingId, action] {
-						if (action == Action::Cancel) {
-							Data::RequestPendingDownloadCancellation(pendingId);
-						} else {
-							Core::App().downloadManager().actOnPending(pendingId, action);
+					tr::lng_context_to_msg(tr::now),
+					crl::guard(this, [=] {
+						if (const auto source = Core::App().downloadManager().pendingSourceItem(pendingId)) {
+							_controller->notifyJumpToMessage();
+							JumpToMessageClickHandler(source)->onClick({});
 						}
-					},
-					icon);
+					}),
+					&st::menuIconShowInChat);
 			}
-		};
-		if (pending->queue) {
-			Downloads::AddManagedDownloadActions(Ui::Menu::CreateAddActionCallback(_contextMenu),
-				_controller->parentController(), pendingId);
-		} else {
-			add(Action::Pause, &st::menuIconDownload);
-			add(Action::Resume, &st::menuIconDownload);
-			add(Action::Cancel, &st::menuIconCancel);
-		}
-	} else if (externalState && !externalState->done) {
-		_contextMenu->addAction(
-			tr::lng_context_cancel_download(tr::now),
-			[globalId] {
-				if (const auto item = MessageByGlobalId(globalId)) {
-					Core::App().downloadManager().cancelLoadingExternal(item);
+			const auto add = [&](Action action, const style::icon *icon) {
+				if (pending->allows(action)) {
+					_contextMenu->addAction(
+						Downloads::ActionText(action,
+							pending->transfer.status),
+						[pendingId, action] {
+							if (action == Action::Cancel) {
+								Data::RequestPendingDownloadCancellation(pendingId);
+							} else {
+								Core::App().downloadManager().actOnPending(pendingId, action);
+							}
+						},
+						icon);
 				}
-			},
-			&st::menuIconCancel);
-	} else if (document) {
-		if (document->loading()) {
-			if (_controller->isDownloads()) {
-				HistoryView::AddDownloadPauseResumeAction(
-					Ui::Menu::CreateAddActionCallback(_contextMenu),
-					document);
+			};
+			if (pending->queue) {
+				Downloads::AddManagedDownloadActions(Ui::Menu::CreateAddActionCallback(_contextMenu),
+					_controller->parentController(), pendingId);
+			} else {
+				add(Action::Pause, &st::menuIconDownload);
+				add(Action::Resume, &st::menuIconDownload);
+				add(Action::Cancel, &st::menuIconCancel);
 			}
+		} else if (externalState && !externalState->done) {
 			_contextMenu->addAction(
 				tr::lng_context_cancel_download(tr::now),
-				[document] {
-					DocumentCancelClickHandler::Cancel(document);
+				[globalId] {
+					if (const auto item = MessageByGlobalId(globalId)) {
+						Core::App().downloadManager().cancelLoadingExternal(item);
+					}
 				},
 				&st::menuIconCancel);
-		} else {
-			const auto filepath = _provider->showInFolderPath(item, document);
-			if (_controller->isDownloads()) {
-				const auto name = filepath.isEmpty()
-					? document->filename() : QFileInfo(filepath).fileName();
-				if (!name.isEmpty()) {
-					_contextMenu->addAction(tr::lng_downloads_show_details(tr::now),
-						crl::guard(this, [=] {
-							_controller->parentController()->show(Ui::MakeInformBox({
-								.text = name,
-								.labelBreakEverywhere = true,
-							}));
-						}), &st::menuIconInfo);
-				}
-			}
-			if (!filepath.isEmpty()) {
+		} else if (document) {
+			if (document->loading()) {
 				if (_controller->isDownloads()) {
-					_contextMenu->addAction(tr::lng_downloads_open_file(tr::now),
-						crl::guard(this, [=] {
-							Data::LaunchWithWarning(
-								_controller->parentController()->uiShow(),
-								filepath,
-								MessageByGlobalId(globalId));
-						}), &st::menuIconDownload);
+					HistoryView::AddDownloadPauseResumeAction(
+						Ui::Menu::CreateAddActionCallback(_contextMenu),
+						document);
 				}
-				const auto handler = base::fn_delayed(
-					st::defaultDropdownMenu.menu.ripple.hideDuration,
-					this,
-					[filepath] {
-						File::ShowInFolder(filepath);
-					});
 				_contextMenu->addAction(
-					(Platform::IsMac()
-						? tr::lng_context_show_in_finder(tr::now)
-						: tr::lng_context_show_in_folder(tr::now)),
-					std::move(handler),
-					&st::menuIconShowInFolder);
+					tr::lng_context_cancel_download(tr::now),
+					[document] {
+						DocumentCancelClickHandler::Cancel(document);
+					},
+					&st::menuIconCancel);
+			} else {
+				const auto filepath = _provider->showInFolderPath(item, document);
+				if (_controller->isDownloads()) {
+					const auto name = filepath.isEmpty()
+						? document->filename() : QFileInfo(filepath).fileName();
+					if (!name.isEmpty()) {
+						_contextMenu->addAction(tr::lng_downloads_show_details(tr::now),
+							crl::guard(this, [=] {
+								_controller->parentController()->show(Ui::MakeInformBox({
+									.text = name,
+									.labelBreakEverywhere = true,
+								}));
+							}), &st::menuIconInfo);
+					}
+				}
+				if (!filepath.isEmpty()) {
+					if (_controller->isDownloads()) {
+						_contextMenu->addAction(tr::lng_downloads_open_file(tr::now),
+							crl::guard(this, [=] {
+								Data::LaunchWithWarning(
+									_controller->parentController()->uiShow(),
+									filepath,
+									MessageByGlobalId(globalId));
+							}), &st::menuIconDownload);
+					}
+					const auto handler = base::fn_delayed(
+						st::defaultDropdownMenu.menu.ripple.hideDuration,
+						this,
+						[filepath] {
+							File::ShowInFolder(filepath);
+						});
+					_contextMenu->addAction(
+						(Platform::IsMac()
+							? tr::lng_context_show_in_finder(tr::now)
+							: tr::lng_context_show_in_folder(tr::now)),
+						std::move(handler),
+						&st::menuIconShowInFolder);
+				}
+				if (_provider->allowSaveFileAs(item, document)) {
+					HistoryView::AddSaveDocumentAction(
+						Ui::Menu::CreateAddActionCallback(_contextMenu),
+						item,
+						document,
+						_controller->parentController());
+				}
 			}
-			if (_provider->allowSaveFileAs(item, document)) {
-				HistoryView::AddSaveDocumentAction(
-					Ui::Menu::CreateAddActionCallback(_contextMenu),
-					item,
-					document,
-					_controller->parentController());
+		} else if (link && !lnkPhoto) {
+			const auto actionText = link->copyToClipboardContextItemText();
+			if (!actionText.isEmpty()) {
+				_contextMenu->addAction(
+					actionText,
+					[text = link->copyToClipboardText()] {
+						QGuiApplication::clipboard()->setText(text);
+					},
+					&st::menuIconCopy);
 			}
-		}
-	} else if (link && !lnkPhoto) {
-		const auto actionText = link->copyToClipboardContextItemText();
-		if (!actionText.isEmpty()) {
-			_contextMenu->addAction(
-				actionText,
-				[text = link->copyToClipboardText()] {
-					QGuiApplication::clipboard()->setText(text);
-				},
-				&st::menuIconCopy);
 		}
 	}
 	if (overSelected == SelectionState::OverSelectedItems) {
@@ -2001,6 +2019,36 @@ void ListWidget::showContextMenu(
 					deleteSelected();
 				}),
 				&st::menuIconDelete);
+		}
+		if (hasSelectedItems()
+			&& _provider->allowSaveSelected()
+			&& !hasCopyRestrictionForSelected()) {
+			auto items = std::vector<not_null<HistoryItem*>>();
+			items.reserve(_selected.size());
+			const auto owner = &_controller->session().data();
+			for (const auto &[selected, data] : _selected) {
+				if (&selected->history()->session()
+					== &_controller->session()) {
+					if (const auto live = owner->message(
+							selected->fullId())) {
+						items.emplace_back(live);
+					}
+				}
+			}
+			if (items.size() == _selected.size()) {
+				ranges::sort(
+					items,
+					[&](
+							not_null<HistoryItem*> a,
+							not_null<HistoryItem*> b) {
+						return (a != b) && _provider->isAfter(b, a);
+					});
+				Menu::AddDownloadFilesAction(
+					_contextMenu,
+					_controller->parentController(),
+					items,
+					crl::guard(this, [this] { clearSelected(); }));
+			}
 		}
 		_contextMenu->addAction(
 			tr::lng_context_clear_selection(tr::now),

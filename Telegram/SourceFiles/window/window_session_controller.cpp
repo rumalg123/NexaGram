@@ -92,6 +92,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/dialogs_news_section.h"
 #include "history/view/history_view_chat_section.h"
 #include "history/view/history_view_scheduled_section.h"
+#include "history/view/history_view_secret_section.h"
 #include "history/view/history_view_subsection_tabs.h"
 #include "info/channel_statistics/earn/earn_icons.h"
 #include "lang/lang_keys.h"
@@ -105,6 +106,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/stories/media_stories_post.h"
 #include "media/view/media_view_open_common.h"
 #include "passport/passport_form_controller.h"
+#include "secret_chats/secret_chats_box.h"
+#include "secret_chats/secret_chats_instance.h"
 #include "settings/cloud_password/settings_cloud_password_email_confirm.h"
 #include "settings/cloud_password/settings_cloud_password_input.h"
 #include "settings/cloud_password/settings_cloud_password_start.h"
@@ -1593,6 +1596,16 @@ void SessionNavigation::showSublist(
 	showSection(std::move(memento), params);
 }
 
+void SessionNavigation::showSecretChat(
+		not_null<History*> history,
+		MsgId itemId,
+		const SectionShow &params) {
+	auto memento = std::make_shared<HistoryView::SecretMemento>(
+		history,
+		itemId);
+	showSection(std::move(memento), params);
+}
+
 void SessionNavigation::showThread(
 		not_null<Data::Thread*> thread,
 		MsgId itemId,
@@ -1601,6 +1614,8 @@ void SessionNavigation::showThread(
 		showTopic(topic, itemId, params);
 	} else if (const auto sublist = thread->asSublist()) {
 		showSublist(sublist, itemId, params);
+	} else if (thread->peer()->isSecretChat()) {
+		showSecretChat(thread->asHistory(), itemId, params);
 	} else {
 		showPeerHistory(thread->asHistory(), params, itemId);
 	}
@@ -1970,6 +1985,7 @@ SessionController::SessionController(
 	session->data().documentLoadProgress(
 	) | rpl::filter([=](not_null<DocumentData*> document) {
 		return _pendingOpenDocumentId == document->id
+			&& !document->isSecretFile()
 			&& !document->filepath().isEmpty();
 	}) | rpl::on_next([=](not_null<DocumentData*> document) {
 		_pendingOpenDocumentId = {};
@@ -1980,7 +1996,9 @@ SessionController::SessionController(
 	) | rpl::filter([=] {
 		return _pendingOpenPhoto.media && _pendingOpenPhoto.media->loaded();
 	}) | rpl::on_next([=] {
-		if (_pendingOpenPhoto.media->saveToFile(_pendingOpenPhoto.filepath)) {
+		if (!_pendingOpenPhoto.data->isSecret()
+			&& _pendingOpenPhoto.media->saveToFile(
+				_pendingOpenPhoto.filepath)) {
 			_pendingOpenPhoto.data->setLocation(
 				Core::FileLocation(_pendingOpenPhoto.filepath));
 			File::Launch(
@@ -2184,6 +2202,16 @@ void SessionController::init() {
 	if (session().supportMode()) {
 		session().supportHelper().registerWindow(this);
 	}
+	if (_isPrimary) {
+		session().secretChats().post([weak = base::make_weak(this)]()
+				-> SecretChats::Task<> {
+			if (weak
+				&& weak->session().secretChats().takeQuarantinePrompt()) {
+				SecretChats::ShowLockedBox(weak.get());
+			}
+			co_return;
+		});
+	}
 	session().data().drawToReplyRequests(
 	) | rpl::on_next([=](Data::DrawToReplyRequest request) {
 		handleDrawToReplyRequest(std::move(request));
@@ -2198,10 +2226,12 @@ void SessionController::setupScreenshotProtection() {
 		activeChatValue(
 	) | rpl::map([](Dialogs::Key key) {
 		const auto peer = key.peer();
-		return peer
-			? (Data::AllowsForwardingValue(peer)
-				| rpl::map(!rpl::mappers::_1))
-			: (rpl::single(false) | rpl::type_erased);
+		if (peer && !peer->isSecretChat()) {
+			return Data::AllowsForwardingValue(peer)
+				| rpl::map(!rpl::mappers::_1)
+				| rpl::type_erased;
+		}
+		return rpl::single(peer != nullptr) | rpl::type_erased;
 	}) | rpl::flatten_latest(), lifetime());
 }
 
@@ -3635,7 +3665,9 @@ void SessionController::cancelUploadLayer(not_null<HistoryItem*> item) {
 	const auto stopUpload = [=](Fn<void()> close) {
 		auto &data = session().data();
 		if (const auto item = data.message(itemId)) {
-			if (!item->isEditingMedia()) {
+			if (peerIsSecretChat(itemId.peer) && !item->isEditingMedia()) {
+				session().secretChats().cancelUpload(itemId);
+			} else if (!item->isEditingMedia()) {
 				const auto history = item->history();
 				data.destroyMessageWithCacheCleanup(item);
 				history->requestChatListMessage();
@@ -3645,11 +3677,11 @@ void SessionController::cancelUploadLayer(not_null<HistoryItem*> item) {
 			}
 			data.sendHistoryChangeNotifications();
 		}
-		session().uploader().unpause();
+		session().uploader().unpause(itemId);
 		close();
 	};
 	const auto continueUpload = [=](Fn<void()> close) {
-		session().uploader().unpause();
+		session().uploader().unpause(itemId);
 		close();
 	};
 
@@ -3840,6 +3872,7 @@ bool SessionController::openPhotoExternal(
 		Data::FileOrigin origin,
 		HistoryItem *item) {
 	if (!OptionExternalMediaViewer.value()
+		|| photo->isSecret()
 		|| HasSavingRestriction(item)) {
 		return false;
 	} else if (Core::App().passcodeLocked()) {
@@ -3885,7 +3918,8 @@ void SessionController::openPhoto(
 	const auto origin = item
 		? Data::FileOrigin(item->fullId())
 		: Data::FileOrigin();
-	if (openPhotoExternal(photo, origin, item)) {
+	if (!peerIsSecretChat(message.id.peer)
+		&& openPhotoExternal(photo, origin, item)) {
 		return;
 	}
 	_window->openInMediaView(Media::View::OpenRequest(
@@ -3905,7 +3939,7 @@ void SessionController::openPhoto(
 			peerToUser(peer->id),
 			photo->id))
 		: Data::FileOrigin(Data::FileOriginPeerPhoto(peer->id));
-	if (openPhotoExternal(photo, origin, nullptr)) {
+	if (!peer->isSecretChat() && openPhotoExternal(photo, origin, nullptr)) {
 		return;
 	}
 	_window->openInMediaView(Media::View::OpenRequest(this, photo, peer));
@@ -3923,6 +3957,8 @@ void SessionController::openDocument(
 		return;
 	} else if (showInMediaView) {
 		if (OptionExternalMediaViewer.value()
+			&& !peerIsSecretChat(message.id.peer)
+			&& !document->isSecretFile()
 			&& !document->isTheme()
 			&& !HasSavingRestriction(item)) {
 			if (Core::App().passcodeLocked()) {

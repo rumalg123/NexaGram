@@ -93,7 +93,7 @@ void DocumentSaveClickHandler::Save(
 		Mode mode,
 		Fn<void()> started,
 		Data::ManagedSave intent) {
-	if (data->isNull()) {
+	if (data->isNull() || !data->mediaAccessible()) {
 		return;
 	}
 
@@ -110,12 +110,16 @@ void DocumentSaveClickHandler::Save(
 		const auto special = intent != Data::ManagedSave::Normal && intent != Data::ManagedSave::Native;
 		const auto source = std::get_if<FullMsgId>(&origin.data);
 		const auto item = source ? data->owner().message(*source) : nullptr;
-		if ((source && !item) || (item && item->forbidsSaving())) {
+		if (!data->mediaAccessible()
+			|| (source && !item)
+			|| (item && item->forbidsSaving())) {
 			return;
 		}
 		auto &manager = Core::App().downloadManager();
 		const auto existing = manager.managedDownloadFor(data->session().uniqueId(), data->id);
-		if (!existing.job.isNull() && intent != Data::ManagedSave::Native) {
+		if (!data->isSecretFile()
+			&& !existing.job.isNull()
+			&& intent != Data::ManagedSave::Native) {
 			if (intent == Data::ManagedSave::Now || intent == Data::ManagedSave::High) {
 				const auto result = intent == Data::ManagedSave::Now
 					? manager.downloadQueuedNow(existing)
@@ -128,7 +132,8 @@ void DocumentSaveClickHandler::Save(
 			}
 			return;
 		}
-		if (Core::App().downloadSettings().activation().enabled) {
+		if (!data->isSecretFile()
+			&& Core::App().downloadSettings().activation().enabled) {
 			if (const auto item = std::get_if<FullMsgId>(&origin.data)) {
 				if (!special && manager.resumePending(data, *item)) {
 					return;
@@ -158,12 +163,14 @@ void DocumentSaveClickHandler::Save(
 			: fileinfo.fileName();
 		const auto savename = DocumentFileNameForSave(
 			data,
-			(mode == Mode::ToNewFile),
+			(mode == Mode::ToNewFile || data->isSecretFile()),
 			filename,
 			filedir);
 		if (session && !savename.isEmpty()) {
 			const auto fresh = source ? session->data().message(*source) : nullptr;
-			if ((source && !fresh) || (fresh && fresh->forbidsSaving())) {
+			if (!data->mediaAccessible()
+				|| (source && !fresh)
+				|| (fresh && fresh->forbidsSaving())) {
 				return;
 			}
 			if (expectedManaged && !Core::App().downloadSettings().advancedQueueMode()) {
@@ -192,6 +199,19 @@ void DocumentSaveClickHandler::Save(
 	}));
 }
 
+void DocumentSaveClickHandler::TrackLoading(
+		FullMsgId itemId,
+		not_null<DocumentData*> document) {
+	if (document->loading() && !document->loadingFilePath().isEmpty()) {
+		if (const auto item = document->owner().message(itemId)) {
+			Core::App().downloadManager().addLoading({
+				.item = item,
+				.document = document,
+			});
+		}
+	}
+}
+
 void DocumentSaveClickHandler::SaveAndTrack(
 		FullMsgId itemId,
 		not_null<DocumentData*> document,
@@ -199,14 +219,7 @@ void DocumentSaveClickHandler::SaveAndTrack(
 		Fn<void()> started,
 		Data::ManagedSave intent) {
 	Save(itemId ? itemId : Data::FileOrigin(), document, mode, [=] {
-		if (document->loading() && !document->loadingFilePath().isEmpty()) {
-			if (const auto item = document->owner().message(itemId)) {
-				Core::App().downloadManager().addLoading({
-					.item = item,
-					.document = document,
-				});
-			}
-		}
+		TrackLoading(itemId, document);
 		if (started) {
 			started();
 		}

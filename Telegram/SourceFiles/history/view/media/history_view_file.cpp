@@ -122,7 +122,8 @@ void File::paintTtlCountdown(
 		return;
 	}
 	if (state->countdown
-		&& state->countdown->destroyAt != _realParent->mediaDestroyAt()) {
+		&& state->countdown->destroyAt != TtlMediaDestroyAt(
+			_realParent)) {
 		state->countdown = nullptr;
 	}
 	if (!state->countdown) {

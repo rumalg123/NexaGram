@@ -19,10 +19,11 @@ void FillForwardOptions(
 			bool)> createView,
 		ForwardOptions options,
 		Fn<void(ForwardOptions)> optionsChanged,
-		rpl::lifetime &lifetime) {
+		rpl::lifetime &lifetime,
+		bool allowSenderNames) {
 	Expects(optionsChanged != nullptr);
 
-	const auto names = options.sendersCount
+	const auto names = (allowSenderNames && options.sendersCount)
 		? createView(
 			(options.sendersCount == 1
 				? tr::lng_forward_show_sender
@@ -38,11 +39,13 @@ void FillForwardOptions(
 		: nullptr;
 
 	const auto notify = [=] {
+		const auto dropCaptions = captions && !captions->checked();
 		optionsChanged({
 			.sendersCount = options.sendersCount,
 			.captionsCount = options.captionsCount,
-			.dropNames = !names || !names->checked(),
-			.dropCaptions = (captions && !captions->checked()),
+			.dropNames = dropCaptions
+				|| (names ? !names->checked() : !options.sendersCount || options.dropNames),
+			.dropCaptions = dropCaptions,
 		});
 	};
 	if (names) {

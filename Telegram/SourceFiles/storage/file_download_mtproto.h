@@ -54,7 +54,14 @@ public:
 
 	Data::FileOrigin fileOrigin() const override;
 	uint64 objId() const override;
+	Storage::MediaCache *cacheDatabase(
+		bool create = true) const override;
+
 private:
+	friend struct Core::SecretChatsSelftests::DownloadAccess;
+
+	friend class Storage::SecretFileDownload;
+
 	QUuid managedJob() const override;
 	int64 downloadSize() const override;
 	const char *persistentBackend() const override;
@@ -69,6 +76,7 @@ private:
 	void startLoadingWithPartial(const QByteArray &data) override;
 	void cancelHook() override;
 
+	[[nodiscard]] bool hasRequestCapacity() const;
 	bool readyToRequest() const override;
 	int64 takeNextRequestOffset() override;
 	bool feedPart(int64 offset, const QByteArray &bytes, bool playbackResponse = false) override;

@@ -85,6 +85,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_saved_music.h"
 #include "data/data_saved_sublist.h"
 #include "data/data_search_controller.h"
+#include "data/data_secret_chat.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
 #include "data/data_web_page.h"
@@ -101,6 +102,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session_settings.h"
 #include "mainwidget.h"
 #include "mtproto/mtproto_config.h"
+#include "secret_chats/secret_chats_contact.h"
+#include "secret_chats/secret_chats_instance.h"
+#include "secret_chats/secret_chats_sticker_sets.h"
 #include "settings/sections/settings_premium.h"
 #include "speech/speech_catalog.h"
 #include "speech/speech_store.h"
@@ -518,10 +522,15 @@ void ApiWrap::savePinnedOrder(Data::Folder *folder) {
 	};
 	auto peers = QVector<MTPInputDialogPeer>();
 	peers.reserve(order.size());
-	ranges::transform(
-		order,
-		ranges::back_inserter(peers),
-		input);
+	for (const auto &key : order) {
+		const auto history = key.history();
+		if (!history || !history->peer->isSecretChat()) {
+			peers.push_back(input(key));
+		}
+	}
+	if (peers.empty() && !order.empty()) {
+		return;
+	}
 	request(MTPmessages_ReorderPinnedDialogs(
 		MTP_flags(MTPmessages_ReorderPinnedDialogs::Flag::f_force),
 		MTP_int(folder ? folder->id() : 0),
@@ -583,10 +592,24 @@ void ApiWrap::toggleHistoryArchived(
 }
 
 void ApiWrap::toggleHistoriesArchived(
-		const std::vector<not_null<History*>> &histories,
+		const std::vector<not_null<History*>> &all,
 		bool archived,
 		Fn<void()> callback) {
+	auto histories = std::vector<not_null<History*>>();
+	histories.reserve(all.size());
+	for (const auto &history : all) {
+		if (!history->peer->isSecretChat()) {
+			histories.push_back(history);
+		} else if (archived) {
+			history->setFolder(_session->data().folder(Data::Folder::kId));
+		} else {
+			history->clearFolder();
+		}
+	}
 	if (histories.empty()) {
+		if (!all.empty() && callback) {
+			callback();
+		}
 		return;
 	}
 	const auto archiveId = Data::Folder::kId;
@@ -797,6 +820,12 @@ void ApiWrap::requestMessageData(
 		PeerData *peer,
 		MsgId msgId,
 		Fn<void()> done) {
+	if (peer && peer->isSecretChat()) {
+		if (done) {
+			crl::on_main(_session, std::move(done));
+		}
+		return;
+	}
 	auto &requests = (peer && peer->isChannel())
 		? _channelMessageDataRequests[peer->asChannel()][msgId]
 		: _messageDataRequests[msgId];
@@ -1417,7 +1446,10 @@ void ApiWrap::requestWallPaper(
 }
 
 void ApiWrap::requestFullPeer(not_null<PeerData*> peer) {
-	if (_fullPeerRequests.contains(peer)) {
+	if (const auto user = peer->secretChatUser()) {
+		requestFullPeer(user);
+		return;
+	} else if (_fullPeerRequests.contains(peer)) {
 		return;
 	} else if (!peer->isUser() && !peer->barSettings().has_value()) {
 		requestPeerSettings(peer);
@@ -1540,7 +1572,7 @@ void ApiWrap::gotUserFull(
 void ApiWrap::requestPeerSettings(not_null<PeerData*> peer) {
 	if (!_requestedPeerSettings.emplace(peer).second) {
 		return;
-	} else if (peer->isMonoforum()) {
+	} else if (peer->isMonoforum() || peer->isSecretChat()) {
 		peer->setBarSettings(PeerBarSettings());
 		_requestedPeerSettings.erase(peer);
 		return;
@@ -1870,12 +1902,17 @@ void ApiWrap::saveStickerSets(
 	request(base::take(reorderRequestId())).cancel();
 
 	const auto stickersSaveOrder = [=] {
-		if (localOrder.size() < 2) {
+		const auto &currentOrder = (type == Data::StickersType::Emoji)
+			? _session->data().stickers().emojiSetsOrder()
+			: (type == Data::StickersType::Masks)
+			? _session->data().stickers().maskSetsOrder()
+			: _session->data().stickers().setsOrder();
+		if (currentOrder.size() < 2) {
 			return;
 		}
 		QVector<MTPlong> mtpOrder;
-		mtpOrder.reserve(localOrder.size());
-		for (const auto setId : std::as_const(localOrder)) {
+		mtpOrder.reserve(currentOrder.size());
+		for (const auto setId : std::as_const(currentOrder)) {
 			mtpOrder.push_back(MTP_long(setId));
 		}
 
@@ -2018,6 +2055,11 @@ void ApiWrap::saveStickerSets(
 			)).done([=](
 					const MTPmessages_StickerSetInstallResult &result,
 					mtpRequestId requestId) {
+				if (result.type()
+					== mtpc_messages_stickerSetInstallResultArchive) {
+					_session->data().stickers().applyArchivedResult(
+						result.c_messages_stickerSetInstallResultArchive());
+				}
 				stickerSetDisenabled(requestId);
 			}).fail([=](
 					const MTP::Error &error,
@@ -2338,6 +2380,9 @@ void ApiWrap::updateNotifySettingsDelayed(
 }
 
 void ApiWrap::updateNotifySettingsDelayed(not_null<const PeerData*> peer) {
+	if (peer->isSecretChat()) {
+		return;
+	}
 	if (_updateNotifyPeers.emplace(peer).second) {
 		_updateNotifyTimer.callOnce(kNotifySettingSaveTimeout);
 	}
@@ -2379,7 +2424,8 @@ void ApiWrap::sendNotifySettingsUpdates() {
 }
 
 void ApiWrap::saveDraftToCloudDelayed(not_null<Data::Thread*> thread) {
-	if (ShouldSkipPlainDraftCloudSave(_session, thread)) {
+	if (thread->peer()->isSecretChat()
+		|| ShouldSkipPlainDraftCloudSave(_session, thread)) {
 		return;
 	}
 	const auto [i, inserted] = _draftSaves.emplace(
@@ -2478,6 +2524,19 @@ void ApiWrap::deleteHistory(
 		bool justClear,
 		bool revoke,
 		int retries) {
+	if (const auto secretChat = peer->asSecretChat()) {
+		_session->secretChats().requestHistoryDeletion(
+			secretChat,
+			justClear,
+			revoke,
+			[](bool saved) {
+				if (!saved) {
+					Ui::Toast::Show(
+						tr::lng_secret_history_deletion_failed(tr::now));
+				}
+			});
+		return;
+	}
 	auto deleteTillId = MsgId(0);
 	const auto history = _session->data().history(peer);
 	if (justClear) {
@@ -3123,6 +3182,10 @@ void ApiWrap::refreshFileReference(
 		not_null<Storage::DownloadMtprotoTask*> task,
 		int requestId,
 		const QByteArray &current) {
+	auto &sets = _session->secretChats().stickerSets();
+	if (sets.refreshFileReference(task, requestId, current)) {
+		return;
+	}
 	return refreshFileReference(origin, crl::guard(task, [=](
 			const UpdatedFileReferences &data) {
 		task->refreshFileReferenceFrom(data, requestId, current);
@@ -3153,6 +3216,21 @@ void ApiWrap::refreshFileReference(
 		}
 	};
 	v::match(origin.data, [&](Data::FileOriginMessage data) {
+		if (peerIsSecretChat(data.peer)) {
+			const auto item = _session->data().message(data);
+			const auto media = item ? item->media() : nullptr;
+			const auto doc = media ? media->document() : nullptr;
+			const auto sticker = (doc && !doc->isSecretFile())
+				? doc->sticker()
+				: nullptr;
+			const auto set = sticker
+				? sticker->setOrigin()
+				: Data::FileOrigin();
+			if (set) {
+				return refreshFileReference(set, std::move(handler));
+			}
+			return fail();
+		}
 		if (const auto item = _session->data().message(data)) {
 			if (const auto iv = item->Get<HistoryMessageMediaForInstantView>()) {
 				if (!iv->url.isEmpty()) {
@@ -4238,6 +4316,12 @@ FullMsgId ApiWrap::forwardMessages(
 		Fn<void(const MessageIdsList&)> sentCallback) {
 	Expects(!draft.items.empty());
 
+	if (action.history->peer->isSecretChat()) {
+		LOG(("API Error: forwarding into a secret chat is not "
+			"supported."));
+		return {};
+	}
+
 	auto &histories = _session->data().histories();
 
 	draft.options = HistoryView::Controls::NormalizeForwardOptions(
@@ -4576,6 +4660,20 @@ void ApiWrap::sendSharedContact(
 		const TextWithTags &caption,
 		const SendAction &action,
 		Fn<void(bool)> done) {
+	if (action.history->peer->isSecretChat()) {
+		SecretChats::ShareContact(
+			{
+				.userId = userId,
+				.firstName = firstName,
+				.lastName = lastName,
+				.phoneNumber = phone,
+				.vcard = vcard,
+			},
+			action,
+			caption,
+			std::move(done));
+		return;
+	}
 	sendAction(action);
 
 	const auto history = action.history;
@@ -4803,7 +4901,9 @@ void ApiWrap::sendFiles(
 		}));
 	}
 	if (album) {
-		_sendingAlbums.emplace(album->groupId, album);
+		if (!action.history->peer->isSecretChat()) {
+			_sendingAlbums.emplace(album->groupId, album);
+		}
 		album->items.reserve(tasks.size());
 		for (const auto &task : tasks) {
 			album->items.emplace_back(task->id());
@@ -4845,6 +4945,10 @@ void ApiWrap::sendUploadedPhoto(
 		FullMsgId localId,
 		Api::RemoteFileInfo info,
 		Api::SendOptions options) {
+	if (peerIsSecretChat(localId.peer)) {
+		_session->secretChats().uploadFinished(localId, &info);
+		return;
+	}
 	if (const auto item = _session->data().message(localId)) {
 		const auto media = Api::PrepareUploadedPhoto(item, std::move(info));
 		if (const auto groupId = item->groupId()) {
@@ -4859,6 +4963,10 @@ void ApiWrap::sendUploadedDocument(
 		FullMsgId localId,
 		Api::RemoteFileInfo info,
 		Api::SendOptions options) {
+	if (peerIsSecretChat(localId.peer)) {
+		_session->secretChats().uploadFinished(localId, &info);
+		return;
+	}
 	if (const auto item = _session->data().message(localId)) {
 		if (!item->media() || !item->media()->document()) {
 			return;
@@ -5208,6 +5316,10 @@ void ApiWrap::sendMessage(
 		bool commandOnly) {
 	const auto history = message.action.history;
 	const auto peer = history->peer;
+	if (peer->isSecretChat()) {
+		Api::SendSecretText(message, std::move(finished));
+		return;
+	}
 	const auto &textWithTags = message.textWithTags;
 	const auto finish = std::make_shared<Fn<void(bool)>>(std::move(finished));
 	const auto report = [=](bool sent) {
@@ -5854,6 +5966,12 @@ void ApiWrap::sendMedia(
 		const MTPInputMedia &media,
 		Api::SendOptions options,
 		Fn<void(bool)> done) {
+	if (item->history()->peer->isSecretChat()) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
 	if (options.welcomeTemplate) {
 		const auto owned = _session->welcomeMessages().owns(item);
 		if (owned) {
@@ -5894,6 +6012,12 @@ void ApiWrap::sendMediaWithRandomId(
 		Api::SendOptions options,
 		uint64 randomId,
 		Fn<void(bool)> done) {
+	if (item->history()->peer->isSecretChat()) {
+		if (done) {
+			done(false);
+		}
+		return;
+	}
 	if (options.welcomeTemplate) {
 		const auto owned = _session->welcomeMessages().owns(item);
 		if (owned) {

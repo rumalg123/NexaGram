@@ -395,7 +395,9 @@ template <typename List>
 [[nodiscard]] bool OriginsAvailable(const List &list) {
 	for (const auto &[media, itemId] : list) {
 		const auto item = media->owner().message(itemId);
-		if (!item || !item->computeUnavailableReason().isEmpty()) {
+		if (!item
+			|| !item->computeUnavailableReason().isEmpty()
+			|| !item->allowsMediaDownloadControls()) {
 			return false;
 		}
 	}
@@ -408,18 +410,33 @@ template <typename List>
 		Photos &photos) {
 	if (!item || !item->computeUnavailableReason().isEmpty()) {
 		return false;
-	} else if (item->forbidsSaving()) {
+	} else if (!item->allowsMediaDownloadControls()) {
 		return true;
 	} else if (const auto media = item->media()) {
 		if (const auto photo = media->photo()) {
 			photos.emplace_back(photo, item->fullId());
 			return true;
 		} else if (const auto document = media->document()) {
-			documents.emplace_back(document, item->fullId());
+			if (!document->isNull() && !document->forbidsFileSave()) {
+				documents.emplace_back(document, item->fullId());
+			}
 			return true;
 		}
 	}
 	return false;
+}
+
+[[nodiscard]] QString ResolveFolderPath(
+		not_null<Main::Session*> session,
+		const QString &folderPath) {
+	const auto downloadPath = folderPath.isEmpty()
+		? Core::App().settings().downloadPath()
+		: folderPath;
+	return downloadPath.isEmpty()
+		? File::DefaultDownloadPath(session)
+		: (downloadPath == FileDialog::Tmp())
+		? session->local().tempDirectory()
+		: downloadPath;
 }
 
 void AddAction(
@@ -445,14 +462,7 @@ void AddAction(
 			return;
 		}
 		const auto session = &controller->session();
-		const auto downloadPath = folderPath.isEmpty()
-			? Core::App().settings().downloadPath()
-			: folderPath;
-		const auto path = downloadPath.isEmpty()
-			? File::DefaultDownloadPath(session)
-			: (downloadPath == FileDialog::Tmp())
-			? session->local().tempDirectory()
-			: downloadPath;
+		const auto path = ResolveFolderPath(session, folderPath);
 		if (path.isEmpty() || !QDir().mkpath(path)) {
 			for (const auto &[photo, id] : photos) {
 				outcomes.emplace(id, Outcome::DestinationUnavailable);
@@ -566,18 +576,26 @@ void AddAction(
 			const QString &folderPath,
 			const Outcomes *planned,
 			Outcomes &outcomes) {
+		const auto controller = weak.get();
+		if (!controller) {
+			return;
+		}
+		const auto targetPath = ResolveFolderPath(&controller->session(), folderPath);
+		if (targetPath.isEmpty()) {
+			return;
+		}
+
 		const auto nameKey = [](const QString &path) {
 			return QFileInfo(path).fileName().normalized(
 				QString::NormalizationForm_C).toCaseFolded();
 		};
-		const auto directory = QDir(folderPath);
+		const auto directory = QDir(targetPath);
 		auto usedNames = base::flat_set<QString>();
-		if (!folderPath.isEmpty()) {
-			for (const auto &[document, origin] : documents) {
-				const auto path = document->loadingFilePath();
-				if (!path.isEmpty() && QFileInfo(path).absoluteDir() == directory) {
-					usedNames.emplace(nameKey(path));
-				}
+		for (const auto &[document, origin] : documents) {
+			const auto path = document->loadingFilePath();
+			if (!path.isEmpty()
+				&& QFileInfo(path).absoluteDir() == directory) {
+				usedNames.emplace(nameKey(path));
 			}
 		}
 		auto savedDocuments = base::flat_set<not_null<DocumentData*>>();
@@ -589,7 +607,12 @@ void AddAction(
 				}
 			}
 			const auto current = document->owner().message(origin);
-			if (!current || current->forbidsSaving() || !current->media() || current->media()->document() != document) {
+			if (!current
+				|| !current->allowsMediaDownloadControls()
+				|| !current->media()
+				|| current->media()->document() != document
+				|| document->isNull()
+				|| document->forbidsFileSave()) {
 				outcomes.emplace(origin, current ? Outcome::Ineligible : Outcome::Unavailable);
 				continue;
 			}
@@ -601,49 +624,52 @@ void AddAction(
 				outcomes.emplace(origin, Outcome::Conflict);
 				continue;
 			}
-			if (!folderPath.isEmpty()) {
-				const auto already = document->filepath(true);
-				if (!already.isEmpty()
-					&& QFileInfo(already).absoluteDir() == directory) {
-					outcomes.emplace(origin, Outcome::AlreadyDownloaded);
-					continue;
-				}
-				const auto loading = document->loadingFilePath();
-				if (!loading.isEmpty()
-					&& QFileInfo(loading).absoluteDir() == directory) {
-					document->save(origin, loading);
-					outcomes.emplace(origin, Outcome::NativeStarted);
-					continue;
-				}
-				auto path = DocumentFileNameForSave(
-					document,
-					false,
-					QString(),
-					directory);
-				if (path.isEmpty()) {
-					outcomes.emplace(origin, Outcome::DestinationUnavailable);
-					continue;
-				}
-				if (usedNames.contains(nameKey(path))) {
-					const auto info = QFileInfo(path);
-					const auto suffix = info.suffix();
-					const auto extension = suffix.isEmpty()
-						? QString()
-						: ('.' + suffix);
-					const auto prefix = path.chopped(extension.size());
-					for (auto i = 2;; ++i) {
-						path = prefix + u" (%1)"_q.arg(i) + extension;
-						if (!usedNames.contains(nameKey(path))
-							&& !QFileInfo::exists(path)) {
-							break;
-						}
+			const auto already = document->filepath(true);
+			if (!already.isEmpty()
+				&& (folderPath.isEmpty()
+					|| QFileInfo(already).absoluteDir() == directory)) {
+				outcomes.emplace(origin, Outcome::AlreadyDownloaded);
+				continue;
+			}
+			const auto loading = document->loadingFilePath();
+			if (!loading.isEmpty()) {
+				document->save(origin, loading);
+				DocumentSaveClickHandler::TrackLoading(origin, document);
+				outcomes.emplace(origin, Outcome::NativeStarted);
+				continue;
+			}
+			if (folderPath.isEmpty() && document->persistentSourceAllowed(origin)) {
+				DocumentSaveClickHandler::SaveAndTrack(origin, document);
+				outcomes.emplace(origin, Outcome::NativeStarted);
+				continue;
+			}
+			auto path = DocumentFileNameForSave(
+				document,
+				false,
+				QString(),
+				directory);
+			if (path.isEmpty()) {
+				outcomes.emplace(origin, Outcome::DestinationUnavailable);
+				continue;
+			}
+			if (usedNames.contains(nameKey(path))) {
+				const auto info = QFileInfo(path);
+				const auto suffix = info.suffix();
+				const auto extension = suffix.isEmpty()
+					? QString()
+					: ('.' + suffix);
+				const auto prefix = path.chopped(extension.size());
+				for (auto i = 2;; ++i) {
+					path = prefix + u" (%1)"_q.arg(i) + extension;
+					if (!usedNames.contains(nameKey(path))
+						&& !QFileInfo::exists(path)) {
+						break;
 					}
 				}
-				usedNames.emplace(nameKey(path));
-				document->save(origin, path);
-			} else {
-				DocumentSaveClickHandler::SaveAndTrack(origin, document);
 			}
+			usedNames.emplace(nameKey(path));
+			document->save(origin, path);
+			DocumentSaveClickHandler::TrackLoading(origin, document);
 			outcomes.emplace(origin, Outcome::NativeStarted);
 		}
 	};
@@ -652,7 +678,10 @@ void AddAction(
 		const auto queueEligible = ManagedSelectionEnabled();
 		const auto save = [=](const QString &folderPath) {
 			const auto window = weak.get();
-			if (!window || window->window().sessionController() != window) {
+			if (!window
+				|| window->window().sessionController() != window
+				|| !OriginsAvailable(documents)
+				|| !OriginsAvailable(photos)) {
 				return;
 			}
 			const auto manage = queueEligible || ManagedSelectionEnabled();
@@ -660,7 +689,9 @@ void AddAction(
 				auto outcomes = Outcomes();
 				saveImages(folderPath, outcomes);
 				saveDocuments(folderPath, nullptr, outcomes);
-				callback();
+				if (callback) {
+					callback();
+				}
 				return;
 			}
 			auto ordinary = Outcomes();
@@ -759,11 +790,14 @@ void AddDownloadFilesAction(
 	}
 }
 
-void AddDownloadFilesAction(
+namespace {
+
+void AddDownloadFilesActionForItems(
 		not_null<Ui::PopupMenu*> menu,
 		not_null<Window::SessionController*> window,
 		const std::vector<not_null<HistoryItem*>> &items,
-		not_null<HistoryInner*> list) {
+		Fn<void()> clearSelection,
+		ResolvedSelection resolved) {
 	if (items.empty()) {
 		return;
 	}
@@ -779,6 +813,40 @@ void AddDownloadFilesAction(
 		ids.push_back(item->fullId());
 		native = Collected(item, docs, photos) && native;
 	}
+	AddQueueSelectionAction(menu, window, ids, resolved);
+	if (native && (!docs.empty() || !photos.empty())) {
+		AddAction(
+			menu,
+			window,
+			std::move(docs),
+			std::move(photos),
+			std::move(ids),
+			std::move(clearSelection),
+			std::move(resolved));
+	}
+}
+
+} // namespace
+
+void AddDownloadFilesAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> window,
+		const std::vector<not_null<HistoryItem*>> &items,
+		Fn<void()> clearSelection) {
+	const auto resolved = [clearSelection, count = items.size()](const Selection &ids) {
+		if (clearSelection && ids.size() == count) {
+			clearSelection();
+		}
+	};
+	AddDownloadFilesActionForItems(
+		menu, window, items, std::move(clearSelection), resolved);
+}
+
+void AddDownloadFilesAction(
+		not_null<Ui::PopupMenu*> menu,
+		not_null<Window::SessionController*> window,
+		const std::vector<not_null<HistoryItem*>> &items,
+		not_null<HistoryInner*> list) {
 	const auto done = [weak = base::make_weak(list)] {
 		if (const auto strong = weak.get()) {
 			strong->clearSelected();
@@ -789,10 +857,7 @@ void AddDownloadFilesAction(
 			strong->clearDownloadSelection(ids);
 		}
 	};
-	AddQueueSelectionAction(menu, window, ids, resolved);
-	if (native && (!docs.empty() || !photos.empty())) {
-		AddAction(menu, window, std::move(docs), std::move(photos), std::move(ids), done, resolved);
-	}
+	AddDownloadFilesActionForItems(menu, window, items, done, resolved);
 }
 
 } // namespace Menu

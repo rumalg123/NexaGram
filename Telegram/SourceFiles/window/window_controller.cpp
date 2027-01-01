@@ -26,6 +26,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/view/media_view_open_common.h"
 #include "mtproto/mtproto_config.h"
 #include "platform/platform_window_title.h"
+#include "secret_chats/secret_chats_instance.h"
 #include "settings/settings_common.h"
 #include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
@@ -39,10 +40,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "window/window_logout_box.h"
 #include "window/window_session_controller.h"
 
-#include "styles/style_layers.h"
-
-#include <QtGui/QWindow>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
+
+#include "styles/style_layers.h"
 
 namespace Window {
 namespace {
@@ -438,9 +439,10 @@ void Controller::clearSetupEmailLock() {
 void Controller::setupIntro(
 		Main::Account *accountBeforeIntro,
 		QPixmap oldContentCache) {
-	const auto point = Core::App().domain().maybeLastOrSomeAuthedAccount()
-		? Intro::EnterPoint::Qr
-		: Intro::EnterPoint::Start;
+	const auto point = !account().loggingOut()
+		&& Core::App().domain().maybeLastOrSomeAuthedAccount()
+			? Intro::EnterPoint::Qr
+			: Intro::EnterPoint::Start;
 	_widget.setupIntro(point, accountBeforeIntro, std::move(oldContentCache));
 }
 
@@ -628,6 +630,9 @@ QString LogoutConfirmationText(Main::Account *account) {
 		}
 		append(Wallet::WalletLossWarning(loss));
 	}
+	if (account && account->sessionExists()) {
+		append(SecretChats::LogoutWarningText(&account->session()));
+	}
 	return result;
 }
 
@@ -649,17 +654,13 @@ void Controller::showLogoutConfirmation() {
 	ShowLogoutConfirmation(this, account);
 }
 
-void Controller::showPasscodeClearFailed(Fn<bool()> retry) {
+void Controller::showPasscodeClearFailed(Fn<void(Fn<void()>)> retry) {
 	if (_passcodeClearFailedBox) {
 		return;
 	}
 	_passcodeClearFailedBox = show(Ui::MakeConfirmBox({
 		.text = Lang::Hard::SecureSaveError(),
-		.confirmed = [=](Fn<void()> close) {
-			if (retry && retry()) {
-				close();
-			}
-		},
+		.confirmed = std::move(retry),
 		.confirmText = tr::lng_bot_download_retry(),
 		.cancelText = tr::lng_close(),
 		.title = tr::lng_passcode_remove(),

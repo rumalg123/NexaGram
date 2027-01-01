@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwidget.h"
 #include "media/audio/media_audio.h"
 #include "mtproto/mtproto_config.h"
+#include "secret_chats/secret_chats_instance.h"
 #include "storage/localstorage.h"
 #include "storage/serialize_common.h"
 #include "storage/serialize_peer.h"
@@ -227,6 +228,7 @@ void Account::destroySession(DestroyReason reason) {
 	if (reason == DestroyReason::LoggedOut) {
 		Core::App().downloadManager().retirePending(_session.get());
 	}
+	_session->secretChats().shutdown();
 	_sessionValue = nullptr;
 
 	if (reason == DestroyReason::LoggedOut) {
@@ -560,18 +562,39 @@ bool Account::loggingOut() const {
 
 void Account::forcedLogOut() {
 	if (sessionExists()) {
+		_resetKeysOnLogout = true;
 		loggedOut();
-		resetAuthorizationKeys();
 	}
 }
 
 void Account::loggedOut() {
-	_loggingOut = false;
+	if (_retiringSecretChats) {
+		return;
+	}
 	Media::Player::mixer()->stopAndClear();
+	if (sessionExists()
+		&& local().retireSecretChats(
+			crl::guard(this, [=] { finishLoggedOut(); }))) {
+		_retiringSecretChats = _loggingOut = true;
+		_session->secretChats().shutdown();
+		return;
+	}
+	finishLoggedOut();
+}
+
+void Account::finishLoggedOut() {
+	_retiringSecretChats = _loggingOut = true;
+	_domain->beginLogoutFlush();
 	destroySession(DestroyReason::LoggedOut);
 	Tgw::EraseStorage(this);
-	local().reset();
 	cSetOtherOnline(0);
+	if (std::exchange(_resetKeysOnLogout, false)) {
+		resetAuthorizationKeys();
+	}
+	local().reset(crl::guard(this, [=] {
+		_retiringSecretChats = _loggingOut = false;
+		_domain->finishLogoutFlush();
+	}));
 }
 
 void Account::destroyMtpKeys(MTP::AuthKeysList &&keys) {

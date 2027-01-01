@@ -574,7 +574,7 @@ GlobalMusicSearchSection::~GlobalMusicSearchSection() {
 }
 
 bool GlobalMusicSearchSection::available() const {
-	return !_botUsername.isEmpty();
+	return !_queryPeer->isSecretChat() && !_botUsername.isEmpty();
 }
 
 void GlobalMusicSearchSection::setQuery(QString query) {
@@ -1701,11 +1701,19 @@ void MusicAttachBox(
 			int top) {
 		return std::max(boxHeight - searchHeight - bottomHeight - top, 0);
 	}));
+	const auto limit = peer->isSecretChat()
+		? Ui::MaxAlbumItems()
+		: MaxSelectedItems;
+	const auto sendMenuDetails = [=] {
+		return peer->isSecretChat()
+			? SendMenu::Details{ .type = SendMenu::Type::SilentOnly }
+			: show->sendMenuDetails();
+	};
 	for (const auto section : { savedMusic, yourChats }) {
 		section->list()->setSelectOnClick(true);
-		section->list()->setSelectedLimit(MaxSelectedItems);
+		section->list()->setSelectedLimit(limit);
 	}
-	globalSearch->setSelectedLimit(MaxSelectedItems);
+	globalSearch->setSelectedLimit(limit);
 
 	struct ViewportAnchor {
 		enum class Kind : uchar {
@@ -1906,7 +1914,7 @@ void MusicAttachBox(
 					if (state->selection.empty()) {
 						return SendMenu::Details();
 					}
-					auto details = show->sendMenuDetails();
+					auto details = sendMenuDetails();
 					details.sendUnformattedPossible = HasSendText(caption);
 					return details;
 				},
@@ -1932,7 +1940,7 @@ void MusicAttachBox(
 			state->globalSelection);
 		const auto remaining = std::max(
 			0,
-			MaxSelectedItems - int(state->selection.size()));
+			limit - int(state->selection.size()));
 		savedMusic->list()->setSelectedLimit(
 			int(state->savedSelection.list.size()) + remaining);
 		yourChats->list()->setSelectedLimit(
@@ -2503,7 +2511,7 @@ void MusicAttachBox(
 					TextWithTags(),
 					peer,
 					CurrentSendType(action),
-					show->sendMenuDetails());
+					sendMenuDetails());
 				sendBox->setReplyTo(action.replyTo);
 				sendBox->setConfirmedCallback(crl::guard(box, [=](
 						std::shared_ptr<Ui::PreparedBundle> bundle,

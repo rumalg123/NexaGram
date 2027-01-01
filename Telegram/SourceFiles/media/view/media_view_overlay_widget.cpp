@@ -51,11 +51,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_poll.h"
 #include "data/data_session.h"
 #include "data/data_user.h"
+#include "dialogs/dialogs_key.h"
 #include "history/view/media/history_view_media.h"
 #include "history/view/media/history_view_media_common.h"
 #include "history/view/reactions/history_view_reactions_selector.h"
 #include "history/view/history_view_group_call_bar.h"
 #include "history/history.h"
+#include "history/history_item.h"
 #include "history/history_item_helpers.h"
 #include "info/statistics/info_statistics_widget.h"
 #include "info/info_controller.h"
@@ -84,6 +86,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "platform/platform_file_utilities.h"
 #include "platform/platform_overlay_widget.h"
 #include "platform/platform_text_recognition.h"
+#include "secret_chats/secret_chats_file_access.h"
+#include "secret_chats/secret_chats_instance.h"
 #include "storage/file_download.h"
 #include "storage/storage_account.h"
 #include "ui/boxes/confirm_box.h"
@@ -104,6 +108,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/tooltip.h"
 #include "ui/wrap/padding_wrap.h"
+#include "ui/arc_angles.h"
 #include "ui/cached_round_corners.h"
 #include "ui/item_text_options.h"
 #include "ui/painter.h"
@@ -124,14 +129,13 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_ttl_media.h"
 
 #include <QGraphicsOpacityEffect>
-
-#include <QtWidgets/QApplication>
 #include <QtCore/QBuffer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QNativeGestureEvent>
 #include <QtGui/QPainterPathStroker>
-#include <QtGui/QWindow>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
+#include <QtWidgets/QApplication>
 
 #include <kurlmimedata.h>
 
@@ -1371,7 +1375,10 @@ void OverlayWidget::refreshTtlBadge(TimeId destroyAt) {
 			st::dialogsStoriesTooltip);
 		_ttlTooltip->toggleFast(true);
 	} else {
-		const auto ttl = media ? media->ttlSeconds() : crl::time();
+		const auto secretTtl = SecretChats::TimedMediaTtl(_message);
+		const auto ttl = secretTtl
+			? secretTtl
+			: (media ? media->ttlSeconds() : crl::time());
 		_ttlBadge = Ui::MakeTtlCountdownBadge(_body, destroyAt, ttl);
 	}
 	updateTtlBadgePosition();
@@ -1864,13 +1871,16 @@ void OverlayWidget::updateControls() {
 		return dNow;
 	}();
 	_dateText = d.isValid() ? Ui::FormatDateTime(d) : QString();
-	if (_photo) {
-		_dateText += QString(" @ DC%1").arg(_photo->getDC());
+	if (!_message || !_message->history()->peer->isSecretChat()) {
+		if (_photo) {
+			_dateText += QString(" @ DC%1").arg(_photo->getDC());
+		} else if (_document) {
+			_dateText += QString(" @ DC%1").arg(_document->getDC());
+		}
 	}
-	else if (_document) {
-		_dateText += QString(" @ DC%1").arg(_document->getDC());
-	}
-	const auto destroyAt = _message ? _message->mediaDestroyAt() : TimeId();
+	const auto destroyAt = _message
+		? HistoryView::TtlMediaDestroyAt(_message)
+		: TimeId();
 	if (destroyAt > 0) {
 		const auto left = std::max(
 			destroyAt - base::unixtime::now(),
@@ -1878,7 +1888,7 @@ void OverlayWidget::updateControls() {
 		const auto ttl = tr::lng_mediaview_ttl_in(
 			tr::now,
 			lt_time,
-			tr::lng_seconds_tiny(tr::now, lt_count, left));
+			Ui::FormatTTLTiny(left));
 		_dateText += u" \u00B7 %1"_q.arg(ttl);
 		_ttlTimer.callOnce(crl::time(1000));
 	} else {
@@ -2710,7 +2720,10 @@ void OverlayWidget::fillContextMenuActions(
 
 auto OverlayWidget::computeOverviewType() const
 -> std::optional<SharedMediaType> {
-	if (_instantViewMediaData) {
+	if (_instantViewMediaData
+		|| (_history && _history->peer->isSecretChat())
+		|| (_photo && _photo->isSecret())
+		|| (_document && _document->isSecretFile())) {
 		return std::nullopt;
 	}
 	if (const auto mediaType = sharedMediaType()) {
@@ -3181,6 +3194,7 @@ void OverlayWidget::zoomUpdate(
 }
 
 void OverlayWidget::clearSession() {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	if (!isHidden()) {
 		hide();
 	}
@@ -3339,6 +3353,7 @@ void OverlayWidget::showSaveMsgFile() {
 }
 
 void OverlayWidget::close() {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	if (isHidden()) {
 		return;
 	}
@@ -3501,6 +3516,9 @@ void OverlayWidget::notifyFileDialogShown(bool shown) {
 }
 
 void OverlayWidget::saveAs() {
+	if (!contentAccessible()) {
+		return;
+	}
 	if (showCopyMediaRestriction(true)) {
 		return;
 	} else if (hasCopyMediaRestriction()) {
@@ -3538,7 +3556,7 @@ void OverlayWidget::saveAs() {
 				name,
 				true,
 				alreadyDir);
-			if (_document != document) {
+			if (_document != document || !document->mediaAccessible()) {
 				if (bytes.isEmpty()) {
 					location.accessDisable();
 				}
@@ -3604,10 +3622,13 @@ void OverlayWidget::saveAs() {
 					QString(),
 					false,
 					_photo->date()),
-				crl::guard(_window, [=](const QString &result) {
+				crl::guard(
+					_window,
+					[=](const QString &result) {
 					QFile f(result);
 					if (!result.isEmpty()
 						&& _photo == photo
+						&& photo->mediaAccessible()
 						&& f.open(QIODevice::WriteOnly)
 						&& f.write(bytes) == bytes.size()
 						&& f.flush()) {
@@ -3698,6 +3719,9 @@ void OverlayWidget::shareAtTime() {
 }
 
 void OverlayWidget::downloadMedia() {
+	if (!contentAccessible()) {
+		return;
+	}
 	if (!_photo && !_document) {
 		return;
 	} else if (Core::App().settings().askDownloadPath()) {
@@ -4005,6 +4029,9 @@ void OverlayWidget::recognize() {
 }
 
 void OverlayWidget::draw() {
+	if (!contentAccessible()) {
+		return;
+	}
 	if (!_session) {
 		return;
 	}
@@ -4024,6 +4051,9 @@ void OverlayWidget::draw() {
 }
 
 void OverlayWidget::copyMedia() {
+	if (!contentAccessible()) {
+		return;
+	}
 	if (showCopyMediaRestriction()) {
 		return;
 	}
@@ -4830,6 +4860,7 @@ void OverlayWidget::activate() {
 }
 
 void OverlayWidget::show(OpenRequest request) {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	const auto story = request.story();
 	const auto document = story ? story->document() : request.document();
 	const auto photo = story ? story->photo() : request.photo();
@@ -4859,6 +4890,30 @@ void OverlayWidget::show(OpenRequest request) {
 				|| (_document && (_document == document))) {
 				return close();
 			}
+		}
+	}
+	if (contextItem && contextItem->history()->peer->isSecretChat()) {
+		const auto controller = base::make_weak(request.controller());
+		const auto from = controller
+			? controller->activeChatCurrent()
+			: Dialogs::Key();
+		const auto guard = base::make_weak(&_secretOpenGuard);
+		const auto requested = [=, bound = bool(controller)] {
+			return guard
+				&& (!bound
+					|| (controller
+						&& controller->activeChatCurrent() == from));
+		};
+		const auto resume = [=] {
+			const auto media = contextItem->media();
+			if (media
+				&& ((photo && photo == media->photo())
+					|| (document && document == media->document()))) {
+				show(request);
+			}
+		};
+		if (!SecretChats::OpenTimedMedia(contextItem, resume, requested)) {
+			return;
 		}
 	}
 	const auto continuing = !story
@@ -5356,6 +5411,7 @@ void OverlayWidget::showAndActivate() {
 		_window->showMaximized();
 	}
 	_helper->afterShow(_fullscreen);
+	applyScreenshotProtection();
 	_widget->update();
 	activate();
 }
@@ -5652,6 +5708,9 @@ void OverlayWidget::updatePowerSaveBlocker(
 }
 
 QImage OverlayWidget::transformedShownContent() const {
+	if (!contentAccessible()) {
+		return {};
+	}
 	return transformShownContent(
 		videoShown() ? currentVideoFrameImage() : _staticContent,
 		finalContentRotation());
@@ -6560,8 +6619,12 @@ void OverlayWidget::refreshSystemMediaControls() {
 		return;
 	}
 	const auto self = static_cast<SystemMediaControlsVideoDelegate*>(this);
-	if (!_streamed || !_streamed->withSound) {
-		_smtcSink->videoFinish(self);
+	const auto context = _history ? _history->peer->id : PeerId();
+	if (!_streamed
+		|| !_streamed->withSound
+		|| !AllowSystemMediaControls(_document, context)
+		|| (_photo && _photo->isSecret())) {
+		finishSystemMediaControls();
 		return;
 	}
 	const auto &player = _streamed->instance.player();
@@ -6904,8 +6967,17 @@ Ui::GL::ChosenRenderer OverlayWidget::chooseRenderer(
 	};
 }
 
+bool OverlayWidget::contentAccessible() const {
+	return (!_message || !SecretChats::ExpiredItem(_message))
+		&& (!_document || _document->mediaAccessible())
+		&& (!_photo || _photo->mediaAccessible());
+}
+
 void OverlayWidget::paint(not_null<Renderer*> renderer) {
 	renderer->paintBackground();
+	if (!contentAccessible()) {
+		return;
+	}
 	if (contentShown()) {
 		if (videoShown()) {
 			renderer->paintTransformedVideoFrame(contentGeometry());
@@ -8489,6 +8561,7 @@ void OverlayWidget::setSession(not_null<Main::Session*> session) {
 }
 
 bool OverlayWidget::moveToNext(int delta) {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	if (_stories) {
 		return _stories->subjumpFor(delta);
 	} else if (!_index) {
@@ -8506,10 +8579,29 @@ bool OverlayWidget::moveToNext(int delta) {
 }
 
 bool OverlayWidget::moveToEntity(const Entity &entity, int preloadDelta) {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	if (!entity.valid()) {
 		return false;
 	}
 	if (const auto item = entity.item) {
+		if (item->history()->peer->isSecretChat()) {
+			const auto guard = base::make_weak(&_secretOpenGuard);
+			const auto requested = [=, generation = _displayGeneration] {
+				return guard
+					&& generation == _displayGeneration
+					&& _session
+					&& !isHidden();
+			};
+			const auto resume = [=] {
+				const auto current = entityForItemId(item->fullId());
+				if (current.item == item && current.data == entity.data) {
+					moveToEntity(entity, preloadDelta);
+				}
+			};
+			if (!SecretChats::OpenTimedMedia(item, resume, requested)) {
+				return false;
+			}
+		}
 		setContext(ItemContext{
 			item,
 			entity.topicRootId,
@@ -8740,6 +8832,9 @@ void OverlayWidget::clearRecognitionSelection() {
 }
 
 bool OverlayWidget::copyRecognitionSelection() {
+	if (!contentAccessible()) {
+		return false;
+	}
 	const auto text = activeRecognition().selectedText();
 	if (text.isEmpty()) {
 		return false;
@@ -9458,6 +9553,7 @@ Window::SessionController *OverlayWidget::findWindow(bool switchTo) const {
 
 // #TODO unite and check
 void OverlayWidget::clearBeforeHide() {
+	invalidate_weak_ptrs(&_secretOpenGuard);
 	if (base::take(_retireProtectedWindow)) {
 		_screenshotProtected = true;
 	}
@@ -9664,6 +9760,9 @@ void OverlayWidget::updateHeader() {
 		} else if ((_history && _history->peer->isBroadcast())
 			|| (channel && !channel->isMegagroup())) {
 			_headerText = tr::lng_mediaview_channel_photo(tr::now);
+		} else if (_peer && _peer->asOneOnOne()) {
+			_headerText = tr::lng_mediaview_profile_photo(
+				tr::now);
 		} else if (_peer) {
 			_headerText = tr::lng_mediaview_group_photo(tr::now);
 		} else {

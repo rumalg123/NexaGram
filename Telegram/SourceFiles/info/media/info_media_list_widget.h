@@ -284,6 +284,7 @@ private:
 		const SelectedMap::const_iterator &i);
 	[[nodiscard]] bool hasSelectedText() const;
 	[[nodiscard]] bool hasSelectedItems() const;
+	[[nodiscard]] bool hasCopyRestrictionForSelected() const;
 	void clearSelected();
 	[[nodiscard]] bool downloadSelectionEnabled() const;
 	[[nodiscard]] std::vector<not_null<HistoryItem*>> downloadRows() const;

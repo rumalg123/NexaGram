@@ -79,7 +79,7 @@ enum class OrderedMarkerType {
 		return OrderedMarkerType::Decimal;
 	}
 	const auto &value = *type;
-	if (value.compare(u"a"_q, Qt::CaseInsensitive) == 0
+	if (value == u"a"_q
 		|| value.compare(u"lower-alpha"_q, Qt::CaseInsensitive) == 0
 		|| value.compare(u"lower-latin"_q, Qt::CaseInsensitive) == 0) {
 		return OrderedMarkerType::LowerAlpha;
@@ -3235,7 +3235,9 @@ TextWithEntities FlattenRichPageSummary(
 		: TextWithEntities();
 }
 
-TextWithEntities FlattenRichPageToSimpleText(const RichPage &page) {
+TextWithEntities FlattenRichPageToSimpleText(
+		const RichPage &page,
+		bool emptyFallback) {
 	auto to = SimpleTextBuilder();
 	for (const auto &block : page.blocks) {
 		switch (block.kind) {
@@ -3274,7 +3276,7 @@ TextWithEntities FlattenRichPageToSimpleText(const RichPage &page) {
 	}
 	auto result = std::move(to.result);
 	TextUtilities::Trim(result);
-	if (result.empty()) {
+	if (result.empty() && emptyFallback) {
 		result = TextWithEntities::Simple(tr::lng_message_empty(tr::now));
 	}
 	return result;

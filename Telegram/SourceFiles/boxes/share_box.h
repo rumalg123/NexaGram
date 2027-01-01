@@ -131,6 +131,8 @@ public:
 	struct Descriptor {
 		not_null<Main::Session*> session;
 		CopyCallback copyCallback;
+		Fn<QString()> qrLink;
+		PeerData *qrPeer = nullptr;
 		CountMessagesCallback countMessagesCallback;
 		SubmitCallback submitCallback;
 		FilterCallback filterCallback;
@@ -166,6 +168,7 @@ private:
 
 	void submit(Api::SendOptions options);
 	void copyLink() const;
+	void showLinkQr();
 	bool searchByUsername(bool useCache = false);
 
 	[[nodiscard]] SendMenu::Details sendMenuDetails() const;

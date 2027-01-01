@@ -1,4 +1,4 @@
-﻿/*
+/*
 This file is part of Telegram Desktop,
 the official desktop application for the Telegram messaging service.
 
@@ -98,6 +98,13 @@ void StripExternalLinks(
 
 rpl::producer<TextWithEntities> StringValue(QString text) {
 	return rpl::single(QString("%1").arg(text)) | rpl::map(tr::marked);
+}
+
+not_null<PeerData*> ProfilePeer(not_null<PeerData*> peer) {
+	if (const auto user = peer->secretChatUser()) {
+		return user;
+	}
+	return peer;
 }
 
 rpl::producer<QString> NameValue(not_null<PeerData*> peer) {
@@ -622,6 +629,9 @@ rpl::producer<int> SharedMediaCountValue(
 		PeerId monoforumPeerId,
 		PeerData *migrated,
 		Storage::SharedMediaType type) {
+	if (peer->isSecretChat()) {
+		return rpl::single(0);
+	}
 	auto aroundId = 0;
 	auto limit = 0;
 	auto updated = SharedMediaMergedViewer(

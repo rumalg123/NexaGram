@@ -22,6 +22,10 @@ namespace MTP {
 class Error;
 } // namespace MTP
 
+namespace Core::SecretChatsSelftests {
+struct DownloadAccess;
+} // namespace Core::SecretChatsSelftests
+
 namespace Storage {
 
 // Different part sizes are not supported for now :(
@@ -261,6 +265,8 @@ protected:
 	}
 
 private:
+	friend struct Core::SecretChatsSelftests::DownloadAccess;
+
 	struct RequestData {
 		int64 offset = 0;
 		mutable int sessionIndex = 0;

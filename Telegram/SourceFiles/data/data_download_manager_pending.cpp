@@ -57,7 +57,7 @@ using QueueDisposition = Storage::DownloadQueueDisposition;
 
 void RepaintManagedDocument(not_null<Main::Session*> session, const Job &job) {
 	if (job.queue) {
-		if (const auto document = session->data().documentLoaded(job.document)) {
+		if (const auto document = session->data().documentIfExists(job.document)) {
 			session->data().requestDocumentViewRepaint(document);
 		}
 	}

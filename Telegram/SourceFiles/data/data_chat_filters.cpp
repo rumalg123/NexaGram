@@ -203,6 +203,18 @@ ChatFilter ChatFilter::withColorIndex(std::optional<uint8> c) const {
 	return result;
 }
 
+ChatFilter ChatFilter::withSecretPinnedFrom(const ChatFilter &local) const {
+	auto result = *this;
+	for (const auto &history : local.pinned()) {
+		if (history->peer->isSecretChat()
+			&& !ranges::contains(result._pinned, history)) {
+			result._pinned.push_back(history);
+			result._always.emplace(history);
+		}
+	}
+	return result;
+}
+
 ChatFilter ChatFilter::withChatlist(bool chatlist, bool hasMyLinks) const {
 	auto result = *this;
 	result._flags &= Flag::RulesMask;
@@ -231,13 +243,17 @@ MTPDialogFilter ChatFilter::tl(FilterId replaceId) const {
 	auto pinned = QVector<MTPInputPeer>();
 	pinned.reserve(_pinned.size());
 	for (const auto &history : _pinned) {
-		pinned.push_back(history->peer->input());
+		if (!history->peer->isSecretChat()) {
+			pinned.push_back(history->peer->input());
+		}
 		always.remove(history);
 	}
 	auto include = QVector<MTPInputPeer>();
 	include.reserve(always.size());
 	for (const auto &history : always) {
-		include.push_back(history->peer->input());
+		if (!history->peer->isSecretChat()) {
+			include.push_back(history->peer->input());
+		}
 	}
 	auto title = MTP_textWithEntities(
 		MTP_string(_title.text),
@@ -276,7 +292,9 @@ MTPDialogFilter ChatFilter::tl(FilterId replaceId) const {
 	auto never = QVector<MTPInputPeer>();
 	never.reserve(_never.size());
 	for (const auto &history : _never) {
-		never.push_back(history->peer->input());
+		if (!history->peer->isSecretChat()) {
+			never.push_back(history->peer->input());
+		}
 	}
 	return MTP_dialogFilter(
 		MTP_flags(flags),
@@ -344,9 +362,17 @@ const base::flat_set<not_null<History*>> &ChatFilter::never() const {
 bool ChatFilter::contains(
 		not_null<History*> history,
 		bool ignoreFakeUnread) const {
+	const auto secretUser = history->peer->secretChatUser();
+	const auto listed = secretUser
+		? history->owner().historyLoaded(secretUser)
+		: history.get();
 	const auto flag = [&] {
 		const auto peer = history->peer;
-		if (const auto user = peer->asUser()) {
+		if (const auto user = peer->secretChatUser()) {
+			return user->isContact()
+				? Flag::Contacts
+				: Flag::NonContacts;
+		} else if (const auto user = peer->asUser()) {
 			return user->isBot()
 				? Flag::Bots
 				: user->isContact()
@@ -364,7 +390,7 @@ bool ChatFilter::contains(
 			Unexpected("Peer type in ChatFilter::contains.");
 		}
 	}();
-	if (_never.contains(history)) {
+	if (listed && _never.contains(listed)) {
 		return false;
 	}
 	const auto channel = history->peer->asChannel();
@@ -389,7 +415,7 @@ bool ChatFilter::contains(
 				|| (!ignoreFakeUnread && history->fakeUnreadWhileOpened()))
 			&& (!(_flags & Flag::NoArchived)
 				|| (history->folderKnown() && !history->folder())))
-		|| _always.contains(history);
+		|| (listed && _always.contains(listed));
 }
 
 ChatFilters::ChatFilters(not_null<Session*> owner)
@@ -499,12 +525,14 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 	auto changed = false;
 	auto removed = base::take(_removed);
 	for (const auto &filter : list) {
-		auto parsed = ChatFilter::FromTL(filter, _owner);
+		auto parsed = withLocalSecretPinned(
+			ChatFilter::FromTL(filter, _owner));
 		if (hideAllChats && !parsed.id() && list.size() > 1) {
 			continue;
 		}
 		auto pending = removed.take(parsed.id());
-		if (pending && **pending == parsed) {
+		if (pending
+			&& **pending == parsed.withSecretPinnedFrom(**pending)) {
 			_removed.emplace(parsed.id(), std::move(*pending));
 			continue;
 		}
@@ -543,11 +571,23 @@ void ChatFilters::received(const QVector<MTPDialogFilter> &list) {
 	}
 }
 
+ChatFilter ChatFilters::withLocalSecretPinned(ChatFilter parsed) const {
+	const auto i = ranges::find(_list, parsed.id(), &ChatFilter::id);
+	if (i != end(_list)) {
+		return parsed.withSecretPinnedFrom(*i);
+	}
+	const auto j = _removed.find(parsed.id());
+	return (j != end(_removed))
+		? parsed.withSecretPinnedFrom(*j->second)
+		: parsed;
+}
+
 void ChatFilters::apply(const MTPUpdate &update) {
 	update.match([&](const MTPDupdateDialogFilter &data) {
 		if (const auto filter = data.vfilter()) {
-			auto parsed = ChatFilter::FromTL(*filter, _owner);
-			if (GetEnhancedBool("hide_all_chats") && parsed.id() == 0) {
+			const auto parsed = withLocalSecretPinned(
+				ChatFilter::FromTL(*filter, _owner));
+			if (GetEnhancedBool("hide_all_chats") && !parsed.id()) {
 				return;
 			}
 			set(parsed);
