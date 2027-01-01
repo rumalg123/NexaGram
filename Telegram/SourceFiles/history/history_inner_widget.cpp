@@ -5402,7 +5402,7 @@ auto HistoryInner::prevItem(Element *view) -> Element* {
 	return nullptr;
 }
 
-auto HistoryInner::nextItem(Element *view) -> Element* {
+auto HistoryInner::nextItem(Element *view) const -> Element* {
 	if (!view) {
 		return nullptr;
 	} else if (const auto result = view->nextDisplayedInBlocks()) {

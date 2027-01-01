@@ -491,7 +491,7 @@ private:
 	void adjustCurrent(int32 y) const;
 	void adjustCurrent(int32 y, History *history) const;
 	Element *prevItem(Element *item);
-	Element *nextItem(Element *item);
+	Element *nextItem(Element *item) const;
 	[[nodiscard]] bool hasSelectedText() const;
 	void clearTextSelection();
 	void setTextSelection(
