@@ -2391,88 +2391,72 @@ void ListWidget::selectItemAsGroup(not_null<HistoryItem*> item) {
 	}
 }
 
-std::vector<not_null<HistoryItem*>> ListWidget::collectBetween(
-		not_null<HistoryItem*> from,
-		not_null<HistoryItem*> to,
-		int max) const {
-	const auto fromView = viewForItem(from);
-	const auto toView = viewForItem(to);
-	if (!fromView || !toView) {
+SelectedMap ListWidget::selectionUpTo(not_null<HistoryItem*> item) const {
+	if (_selected.empty() || hasSelectRestriction()) {
 		return {};
 	}
-	const auto fromIt = ranges::find(_items, not_null{ fromView });
-	const auto toIt = ranges::find(_items, not_null{ toView });
-	if (fromIt == end(_items) || toIt == end(_items) || toIt <= fromIt) {
+	const auto &groups = session().data().groups();
+	const auto findRow = [&](not_null<HistoryItem*> item) {
+		const auto visibleView = [&]() -> Element* {
+			if (const auto group = groups.find(item)) {
+				for (const auto &part : group->items) {
+					if (const auto view = viewForItem(part); view && !view->isHidden()) {
+						return view;
+					}
+				}
+			}
+			const auto view = viewForItem(item);
+			return (view && !view->isHidden()) ? view : nullptr;
+		}();
+		return visibleView ? ranges::find(_items, not_null{ visibleView }) : end(_items);
+	};
+	const auto target = findRow(item);
+	if (target == end(_items)) {
 		return {};
 	}
-	auto result = std::vector<not_null<HistoryItem*>>();
-	result.reserve(max);
-	result.push_back(from);
-	result.push_back(to);
-	for (auto i = fromIt + 1; i != toIt; ++i) {
-		if (int(result.size()) > max) {
-			return {};
-		}
-		const auto item = (*i)->data();
-		if (_delegate->listIsItemGoodForSelection(item)) {
-			result.push_back(item);
-		}
-	}
-	if (int(result.size()) > max) {
-		return {};
-	}
-	return result;
-}
-
-std::vector<not_null<HistoryItem*>> ListWidget::selectionUpTo(
-		not_null<HistoryItem*> item) const {
-	if (_selected.empty()) {
-		return {};
-	}
-	const auto group = session().data().groups().find(item);
-	const auto toItem = group ? group->items.front() : item;
-	auto nearestItem = (HistoryItem*)nullptr;
-	auto topToBottom = false;
-	auto minDiff = int64(0);
+	auto nearest = end(_items);
 	for (const auto &entry : _selected) {
-		const auto selected = session().data().message(entry.first);
-		if (!selected) {
-			continue;
-		}
-		const auto diff = entry.first.msg.bare - toItem->fullId().msg.bare;
-		if (!nearestItem || std::abs(diff) < minDiff) {
-			nearestItem = selected;
-			minDiff = std::abs(diff);
-			topToBottom = (diff < 0);
+		const auto item = session().data().message(entry.first);
+		const auto row = item ? findRow(item) : end(_items);
+		if (row != end(_items) && (nearest == end(_items)
+			|| std::abs(row - target) < std::abs(nearest - target))) {
+			nearest = row;
 		}
 	}
-	if (!nearestItem) {
+	if (nearest == end(_items)) {
 		return {};
 	}
-	const auto startItem = topToBottom ? nearestItem : toItem.get();
-	const auto endItem = topToBottom ? toItem.get() : nearestItem;
-	const auto left = MaxSelectedItems
-		- int(_selected.size())
-		+ (topToBottom ? 0 : 1);
-	return collectBetween(startItem, endItem, left);
+	const auto first = std::min(nearest, target);
+	const auto last = std::max(nearest, target);
+	auto result = _selected;
+	for (auto i = first; i != last + 1; ++i) {
+		const auto view = *i;
+		const auto current = view->data();
+		if (!view->isHidden() && _delegate->listIsItemGoodForSelection(current)) {
+			changeSelectionAsGroup(result, current, SelectAction::Select);
+			if (!isSelectedAsGroup(result, current)) {
+				return {};
+			}
+		}
+	}
+	if (result.size() > _selected.size()) {
+		return result;
+	}
+	return {};
 }
 
 bool ListWidget::canSelectItemsUpTo(not_null<HistoryItem*> item) const {
-	return !hasSelectRestriction() && !selectionUpTo(item).empty();
+	return !selectionUpTo(item).empty();
 }
 
 void ListWidget::selectItemsUpTo(not_null<HistoryItem*> item) {
-	if (hasSelectRestriction()) {
-		return;
-	}
-	const auto list = selectionUpTo(item);
-	if (list.empty()) {
+	auto selected = selectionUpTo(item);
+	if (selected.empty()) {
 		return;
 	}
 	clearTextSelection();
-	for (const auto &i : list) {
-		changeSelectionAsGroup(_selected, i, SelectAction::Select);
-	}
+	_selected = std::move(selected);
+	_accessibilitySelectionAnchor = nullptr;
 	pushSelectedItems();
 	update();
 }
@@ -2768,7 +2752,9 @@ void ListWidget::checkMoveToOtherViewer() {
 		: findItemIndexByY(_visibleBottom);
 	auto preloadedHeight = kPreloadedScreensCountFull * visibleHeight;
 	auto preloadedCount = preloadedHeight / _itemAverageHeight;
-	auto preloadIdsLimitMin = (preloadedCount / 2) + 1;
+	const auto preloadIdsLimitMin = std::max(
+		(preloadedCount / 2) + 1,
+		_selected.empty() ? 0 : MaxSelectedItems + 1);
 	auto preloadIdsLimit = preloadIdsLimitMin
 		+ (visibleHeight / _itemAverageHeight);
 

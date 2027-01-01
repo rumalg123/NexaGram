@@ -1004,12 +1004,7 @@ private:
 		SelectAction action) const;
 	void changeAccessibilitySelection(int index, SelectAction action);
 	void extendAccessibilitySelection(int oldIndex, int newIndex);
-	[[nodiscard]] std::vector<not_null<HistoryItem*>> selectionUpTo(
-		not_null<HistoryItem*> item) const;
-	[[nodiscard]] std::vector<not_null<HistoryItem*>> collectBetween(
-		not_null<HistoryItem*> from,
-		not_null<HistoryItem*> to,
-		int max) const;
+	[[nodiscard]] SelectedMap selectionUpTo(not_null<HistoryItem*> item) const;
 
 	SelectedMap::iterator itemUnderPressSelection();
 	SelectedMap::const_iterator itemUnderPressSelection() const;

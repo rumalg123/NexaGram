@@ -3349,88 +3349,20 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 					}
 				}
 			}, &st::menuIconSelect);
-			const auto collectBetween = [=](
-					not_null<HistoryItem*> from,
-					not_null<HistoryItem*> to,
-					int max) -> HistoryItemsList {
-				auto current = from;
-				auto collected = HistoryItemsList();
-				collected.reserve(max);
-				collected.push_back(from);
-				collected.push_back(to);
-				const auto toId = to->fullId();
-				while (true) {
-					if (collected.size() > max) {
-						return {};
-					}
-					const auto view = viewByItem(current);
-					const auto nextView = nextItem(view);
-					if (!nextView) {
-						return {};
-					}
-					const auto nextItem = nextView->data();
-					if (nextItem->fullId() == toId) {
-						return collected;
-					}
-					if (nextItem->canBeSelected()) {
-						collected.push_back(nextItem);
-					}
-					current = nextItem;
-				}
-			};
-
-			[&] { // Select up to this message.
-				if (selectedState.count <= 0) {
-					return;
-				}
-				const auto toItem = groupLeaderOrSelf(item);
-				auto topToBottom = false;
-				auto nearestItem = (HistoryItem*)(nullptr);
-				{
-					auto minDiff = std::numeric_limits<int>::max();
-					for (const auto &item : _selected) {
-						const auto diff = item->fullId().msg.bare
-							- toItem->fullId().msg.bare;
-						if (std::abs(diff) < minDiff) {
-							nearestItem = item;
-							minDiff = std::abs(diff);
-							topToBottom = (diff < 0);
+			if (!selectionUpTo(item).empty()) {
+				_menu->addAction(tr::lng_context_select_msg_bulk(tr::now), [=] {
+					if (const auto item = session->data().message(itemId)) {
+						auto selected = selectionUpTo(item);
+						if (!selected.empty()) {
+							clearTextSelection();
+							_selected = std::move(selected);
+							_accessibilitySelectionAnchor = nullptr;
+							update();
+							_widget->updateTopBarSelection();
 						}
 					}
-				}
-				if (!nearestItem) {
-					return;
-				}
-				const auto start = (topToBottom ? nearestItem : toItem);
-				const auto end = (topToBottom ? toItem : nearestItem);
-				const auto left = MaxSelectedItems
-					- selectedState.count
-					+ (topToBottom ? 0 : 1);
-				if (collectBetween(start, end, left).empty()) {
-					return;
-				}
-				const auto startId = start->fullId();
-				const auto endId = end->fullId();
-				const auto callback = [=] {
-					const auto from = session->data().message(startId);
-					const auto to = session->data().message(endId);
-					if (from && to) {
-						for (const auto &i : collectBetween(from, to, left)) {
-							changeSelectionAsGroup(
-								&_selected,
-								i,
-								SelectAction::Select);
-						}
-						_accessibilitySelectionAnchor = nullptr;
-						update();
-						_widget->updateTopBarSelection();
-					}
-				};
-				_menu->addAction(
-					tr::lng_context_select_msg_bulk(tr::now),
-					callback,
-					&st::menuIconSelect);
-			}();
+				}, &st::menuIconSelect);
+			}
 		}
 	};
 
@@ -5482,6 +5414,63 @@ auto HistoryInner::nextItem(Element *view) -> Element* {
 		return _history->findFirstDisplayed();
 	}
 	return nullptr;
+}
+
+auto HistoryInner::selectionUpTo(not_null<HistoryItem*> item) const
+-> SelectedItems {
+	if (_selected.empty() || hasSelectRestriction()) {
+		return {};
+	}
+	const auto &groups = session().data().groups();
+	const auto displayedView = [&](not_null<HistoryItem*> item) -> Element* {
+		if (const auto group = groups.find(item)) {
+			for (const auto &part : group->items) {
+				if (const auto view = viewByItem(part); view && !view->isHidden()) {
+					return view;
+				}
+			}
+		}
+		const auto view = viewByItem(item);
+		return (view && !view->isHidden()) ? view : nullptr;
+	};
+	const auto target = displayedView(item);
+	const auto targetTop = itemTop(target);
+	if (targetTop < 0) {
+		return {};
+	}
+	auto nearest = static_cast<Element*>(nullptr);
+	auto nearestTop = 0;
+	for (const auto &item : _selected) {
+		const auto view = displayedView(item);
+		const auto top = itemTop(view);
+		if (top >= 0 && (!nearest
+			|| std::abs(top - targetTop) < std::abs(nearestTop - targetTop))) {
+			nearest = view;
+			nearestTop = top;
+		}
+	}
+	if (!nearest) {
+		return {};
+	}
+	const auto first = (nearestTop <= targetTop) ? nearest : target;
+	const auto last = (nearestTop <= targetTop) ? target : nearest;
+	auto result = _selected;
+	for (auto view = first; view; view = nextItem(view)) {
+		const auto current = view->data();
+		if (current->canBeSelected()) {
+			changeSelectionAsGroup(&result, current, SelectAction::Select);
+			if (!isSelectedAsGroup(&result, current)) {
+				return {};
+			}
+		}
+		if (view == last) {
+			if (result.size() > _selected.size()) {
+				return result;
+			}
+			return {};
+		}
+	}
+	return {};
 }
 
 bool HistoryInner::canCopySelected() const {

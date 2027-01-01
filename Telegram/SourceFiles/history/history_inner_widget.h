@@ -523,6 +523,7 @@ private:
 	void keepScrollDateForNow();
 
 	void applyDragSelection();
+	[[nodiscard]] SelectedItems selectionUpTo(not_null<HistoryItem*> item) const;
 	void applyDragSelection(not_null<SelectedItems*> toItems) const;
 	void smartSelectMessages(
 		HistoryView::SmartMessageSelection selection,
